@@ -6,6 +6,19 @@ using HaloDeck.Core.Services;
 
 namespace HaloDeck.App.Native;
 
+public sealed record GamepadInputSnapshot(
+    bool Connected,
+    ushort Buttons,
+    byte LeftTrigger,
+    byte RightTrigger,
+    short ThumbLX,
+    short ThumbLY,
+    short ThumbRX,
+    short ThumbRY)
+{
+    public static readonly GamepadInputSnapshot Empty = new(false, 0, 0, 0, 0, 0, 0, 0);
+}
+
 public sealed class InputHubService : IDisposable
 {
     public const int HotkeyQamId = 0x5101;
@@ -44,6 +57,7 @@ public sealed class InputHubService : IDisposable
     private readonly HashSet<ushort> _recordedBackButtonCodes = new();
     private volatile string? _activeUiTarget;
     private volatile bool _gamepadMouseModeEnabled;
+    private volatile GamepadInputSnapshot _latestGamepadSnapshot = GamepadInputSnapshot.Empty;
     private bool _mouseLeftHeld;
     private bool _mouseRightHeld;
     private double _mouseCarryX;
@@ -107,6 +121,7 @@ public sealed class InputHubService : IDisposable
         }
     }
     public bool IsUiActive => !string.IsNullOrEmpty(_activeUiTarget);
+    public GamepadInputSnapshot LatestGamepadSnapshot => _latestGamepadSnapshot;
 
     public void SuppressUntilGamepadRelease()
     {
@@ -426,6 +441,16 @@ public sealed class InputHubService : IDisposable
             {
                 if (XInputInterop.TryGetCombinedGamepadState(out var gamepad, out int count))
                 {
+                    _latestGamepadSnapshot = new GamepadInputSnapshot(
+                        true,
+                        gamepad.wButtons,
+                        gamepad.bLeftTrigger,
+                        gamepad.bRightTrigger,
+                        gamepad.sThumbLX,
+                        gamepad.sThumbLY,
+                        gamepad.sThumbRX,
+                        gamepad.sThumbRY);
+
                     if (count != ConnectedControllerCount)
                     {
                         ConnectedControllerCount = count;
@@ -670,6 +695,7 @@ public sealed class InputHubService : IDisposable
                 }
                 else if (ConnectedControllerCount != 0)
                 {
+                    _latestGamepadSnapshot = GamepadInputSnapshot.Empty;
                     ConnectedControllerCount = 0;
                     _prevButtons = XInputButtons.None;
                     _suppressNavigationUntilRelease = false;

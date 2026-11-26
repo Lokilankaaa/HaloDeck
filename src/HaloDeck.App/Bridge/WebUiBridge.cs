@@ -48,6 +48,7 @@ public sealed class WebUiBridge : IDisposable
     private readonly HandheldToolboxService _toolbox = new();
     private readonly GameXInputIsolator _xinputIsolator = new();
     private readonly RtssSharedMemoryClient _rtssClient = new();
+    private readonly GyroMotionService _gyroService;
     private readonly PluginStoreService _pluginStore = new();
     private readonly PluginProcessHost _pluginHost = new();
     private readonly PluginRegistryClient _pluginRegistry = new();
@@ -139,6 +140,8 @@ public sealed class WebUiBridge : IDisposable
             }
         }
         _systemControl = new SystemControlService(_powerOptimizer);
+        _gyroService = new GyroMotionService(_inputHub, enableHardware: !IsVerifyOrCaptureCliRun);
+        SyncGyroEffectiveProfile(null);
 
         _inputHub.GamepadCountChanged += count =>
             BroadcastEvent("gamepadStatus", new { connectedCount = count });
@@ -201,6 +204,7 @@ public sealed class WebUiBridge : IDisposable
 
     public void Dispose()
     {
+        _gyroService.Dispose();
         _pluginHost.Dispose();
         _pluginRegistry.Dispose();
         _pluginInstallGate.Dispose();
@@ -238,6 +242,11 @@ public sealed class WebUiBridge : IDisposable
     {
         _cachedGames = await _libraryService.ScanAllAsync(_settings.ExcludedGameIds).ConfigureAwait(false);
         _runningGame = _runningTracker.Poll(_cachedGames);
+        SyncGyroEffectiveProfile(_runningGame);
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            _ = Task.Run(() => _gyroService.InitializeProbe());
+        }
         if (_settings.LaunchAtWindowsStartup && _settings.RunAsAdministrator && Win32Interop.IsCurrentProcessElevated())
         {
             ApplyWindowsStartup(enabled: true, runAsAdmin: true);
@@ -572,6 +581,7 @@ public sealed class WebUiBridge : IDisposable
                         : (_settings.FlatPowerLock ? fallbackWatts : Math.Min(140, fallbackWatts + 2));
                     _systemControl.HardwareClient.SetTdp(fallbackWatts, slowFallback, fastFallback);
                 }
+                SyncGyroEffectiveProfile(null);
             }
             else if (runningId is not null &&
                      _settings.PerGameProfiles.TryGetValue(runningId, out var prof) &&
@@ -593,16 +603,19 @@ public sealed class WebUiBridge : IDisposable
                     int fastProf = _settings.FlatPowerLock ? prof.TdpWatts : Math.Min(140, prof.TdpWatts + 2);
                     _systemControl.HardwareClient.SetTdp(prof.TdpWatts, prof.TdpWatts, fastProf);
                 }
+                SyncGyroEffectiveProfile(running);
                 string hzTag = prof.RefreshRateHz == -1 ? " · 动态Hz" : (prof.RefreshRateHz > 0 ? $" · {prof.RefreshRateHz}Hz" : "");
+                string gyroTag = string.IsNullOrEmpty(prof.GyroModeOverride) ? "" : $" · 陀螺仪:{prof.GyroModeOverride}";
                 BroadcastEvent("toast", new
                 {
                     kind = "info",
-                    message = $"已应用《{running!.Title}》专属档：{prof.TdpWatts}W{hzTag}"
+                    message = $"已应用《{running!.Title}》专属档：{prof.TdpWatts}W{hzTag}{gyroTag}"
                 });
             }
             else
             {
                 _appliedProfileGameId = runningId;
+                SyncGyroEffectiveProfile(running);
             }
         }
 
@@ -806,6 +819,9 @@ public sealed class WebUiBridge : IDisposable
                 "setOverlayHud" => await SetOverlayHudAsync(payload),
                 "ensureRtssReady" => await EnsureRtssReadyAsync(),
                 "setGamepadMouseMode" => SetGamepadMouseMode(payload),
+                "updateGyroSettings" => UpdateGyroSettings(payload),
+                "calibrateGyro" => await CalibrateGyroAsync().ConfigureAwait(false),
+                "getGyroLiveReading" => _gyroService.GetLiveReading(),
                 "installHardwareService" => await InstallHardwareServiceAsync(),
                 "toggleGpdService" => await ToggleGpdServiceAsync(payload),
                 "runToolboxAction" => await RunToolboxActionAsync(payload),
@@ -879,6 +895,7 @@ public sealed class WebUiBridge : IDisposable
             systemControl = sysState,
             frozenGames = _toolbox.GetFrozenGames(),
             gpdController = _gpdController.CachedConfig,
+            gyroStatus = _gyroService.GetStatus(),
             plugins = ListPluginsWithStatus(),
             activePluginTheme = _pluginStore.GetActiveThemeOverride(),
             hardwareProfile = new
@@ -988,6 +1005,11 @@ public sealed class WebUiBridge : IDisposable
     {
         _cachedGames = await _libraryService.ScanAllAsync(_settings.ExcludedGameIds).ConfigureAwait(false);
         _runningGame = _runningTracker.Poll(_cachedGames);
+        SyncGyroEffectiveProfile(_runningGame);
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            _ = Task.Run(() => _gyroService.InitializeProbe());
+        }
         BroadcastStateSnapshot();
         return _cachedGames;
     }
@@ -1307,6 +1329,7 @@ public sealed class WebUiBridge : IDisposable
             SyncInputHubWithGpdConfig(cachedGpd);
         }
         _inputHub.UpdateSettings(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
 
         if (!_settings.MuteGameGamepadInOverlay && _xinputIsolator.HasMutedProcesses)
         {
@@ -2343,6 +2366,7 @@ public sealed class WebUiBridge : IDisposable
         ApplyWindowsStartup(_settings.LaunchAtWindowsStartup, _settings.RunAsAdministrator);
         _inputHub.GamepadMouseModeEnabled = _settings.GamepadMouseModeEnabled;
         _inputHub.UpdateSettings(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
         OverlayHudUpdated?.Invoke();
         BroadcastSystemState(sys);
         BroadcastStateSnapshot();
@@ -2662,6 +2686,7 @@ public sealed class WebUiBridge : IDisposable
         _settingsStore.Save(_settings);
         SyncInputHubWithGpdConfig(updated);
         _inputHub.UpdateSettings(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
 
         BroadcastStateSnapshot();
         return updated;
@@ -2675,6 +2700,14 @@ public sealed class WebUiBridge : IDisposable
             throw new ArgumentException("缺少游戏 ID");
         }
 
+        _settings.PerGameProfiles.TryGetValue(gameId, out var prevProfile);
+        string gyroModeOverride = payload.TryGetProperty("gyroModeOverride", out var gmp) && gmp.ValueKind == JsonValueKind.String
+            ? GyroSignalProcessor.NormalizeModeOverride(gmp.GetString())
+            : GyroSignalProcessor.NormalizeModeOverride(prevProfile?.GyroModeOverride);
+        double gyroSensScale = payload.TryGetProperty("gyroSensitivityScale", out var gsp) && gsp.ValueKind == JsonValueKind.Number
+            ? Math.Clamp(gsp.GetDouble(), 0.3, 2.5)
+            : (prevProfile is { GyroSensitivityScale: > 0 } ? Math.Clamp(prevProfile.GyroSensitivityScale, 0.3, 2.5) : 1.0);
+
         var profile = new GamePerformanceProfile
         {
             GameId = gameId,
@@ -2682,11 +2715,14 @@ public sealed class WebUiBridge : IDisposable
             Enabled = payload.TryGetProperty("enabled", out var ep) && ep.GetBoolean(),
             TdpWatts = payload.TryGetProperty("tdpWatts", out var tp) ? Math.Clamp(tp.GetInt32(), 8, 120) : 25,
             RefreshRateHz = payload.TryGetProperty("refreshRateHz", out var hp) ? hp.GetInt32() : 0,
-            CpuMaxFreqMhz = payload.TryGetProperty("cpuMaxFreqMhz", out var cp) ? (cp.GetInt32() <= 0 ? 0 : Math.Clamp(cp.GetInt32(), 1600, 5500)) : 0
+            CpuMaxFreqMhz = payload.TryGetProperty("cpuMaxFreqMhz", out var cp) ? (cp.GetInt32() <= 0 ? 0 : Math.Clamp(cp.GetInt32(), 1600, 5500)) : 0,
+            GyroModeOverride = gyroModeOverride,
+            GyroSensitivityScale = gyroSensScale
         };
 
         _settings.PerGameProfiles[gameId] = profile;
         _settingsStore.Save(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
 
         if (_runningGame is { IsCurrentlyRunning: true } &&
             string.Equals(_runningGame.Id, gameId, StringComparison.OrdinalIgnoreCase) &&
@@ -2711,6 +2747,95 @@ public sealed class WebUiBridge : IDisposable
 
         BroadcastStateSnapshot();
         return new { ok = true, profile };
+    }
+
+    private void SyncGyroEffectiveProfile(GameEntry? running)
+    {
+        _settings.Gyro ??= new GyroSettings();
+        GamePerformanceProfile? prof = null;
+        if (running is { IsCurrentlyRunning: true })
+        {
+            _settings.PerGameProfiles.TryGetValue(running.Id, out prof);
+        }
+
+        bool hasOverride = prof is { Enabled: true } &&
+            (!string.IsNullOrEmpty(GyroSignalProcessor.NormalizeModeOverride(prof.GyroModeOverride)) ||
+             Math.Abs((prof.GyroSensitivityScale <= 0 ? 1.0 : prof.GyroSensitivityScale) - 1.0) > 0.001);
+
+        var effective = GyroSignalProcessor.ResolveEffectiveSettings(_settings.Gyro, prof);
+        _gyroService.UpdateEffectiveSettings(effective, hasOverride);
+    }
+
+    private object UpdateGyroSettings(JsonElement payload)
+    {
+        _settings.Gyro ??= new GyroSettings();
+        var g = _settings.Gyro;
+
+        if (payload.TryGetProperty("mode", out var modeProp) && modeProp.ValueKind == JsonValueKind.String)
+            g.Mode = modeProp.GetString() ?? g.Mode;
+        if (payload.TryGetProperty("activation", out var actProp) && actProp.ValueKind == JsonValueKind.String)
+            g.Activation = actProp.GetString() ?? g.Activation;
+        if (payload.TryGetProperty("horizontalAxis", out var axisProp) && axisProp.ValueKind == JsonValueKind.String)
+            g.HorizontalAxis = axisProp.GetString() ?? g.HorizontalAxis;
+        if (payload.TryGetProperty("sensitivityX", out var sxProp) && sxProp.ValueKind == JsonValueKind.Number)
+            g.SensitivityX = sxProp.GetDouble();
+        if (payload.TryGetProperty("sensitivityY", out var syProp) && syProp.ValueKind == JsonValueKind.Number)
+            g.SensitivityY = syProp.GetDouble();
+        if (payload.TryGetProperty("deadzoneDegPerSec", out var dzProp) && dzProp.ValueKind == JsonValueKind.Number)
+            g.DeadzoneDegPerSec = dzProp.GetDouble();
+        if (payload.TryGetProperty("smoothing", out var smProp) && smProp.ValueKind == JsonValueKind.Number)
+            g.Smoothing = smProp.GetDouble();
+        if (payload.TryGetProperty("invertX", out var ixProp) && ixProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.InvertX = ixProp.GetBoolean();
+        if (payload.TryGetProperty("invertY", out var iyProp) && iyProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.InvertY = iyProp.GetBoolean();
+        if (payload.TryGetProperty("dsuPort", out var portProp) && portProp.ValueKind == JsonValueKind.Number)
+            g.DsuPort = portProp.GetInt32();
+        if (payload.TryGetProperty("biasX", out var bxProp) && bxProp.ValueKind == JsonValueKind.Number)
+            g.BiasX = bxProp.GetDouble();
+        if (payload.TryGetProperty("biasY", out var byProp) && byProp.ValueKind == JsonValueKind.Number)
+            g.BiasY = byProp.GetDouble();
+        if (payload.TryGetProperty("biasZ", out var bzProp) && bzProp.ValueKind == JsonValueKind.Number)
+            g.BiasZ = bzProp.GetDouble();
+
+        GyroSignalProcessor.NormalizeSettings(g);
+
+        bool deferSave = payload.TryGetProperty("deferSave", out var dsProp) && dsProp.GetBoolean();
+        if (deferSave)
+        {
+            ScheduleSaveSettings();
+        }
+        else
+        {
+            _settingsStore.Save(_settings);
+        }
+
+        SyncGyroEffectiveProfile(_runningGame);
+        BroadcastStateSnapshot();
+        return new { ok = true, gyro = g, gyroStatus = _gyroService.GetStatus() };
+    }
+
+    private async Task<object> CalibrateGyroAsync()
+    {
+        var result = await _gyroService.CalibrateAsync().ConfigureAwait(false);
+        _settings.Gyro ??= new GyroSettings();
+        _settings.Gyro.BiasX = result.BiasX;
+        _settings.Gyro.BiasY = result.BiasY;
+        _settings.Gyro.BiasZ = result.BiasZ;
+        _settingsStore.Save(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
+        BroadcastStateSnapshot();
+
+        return new
+        {
+            ok = true,
+            biasX = result.BiasX,
+            biasY = result.BiasY,
+            biasZ = result.BiasZ,
+            sampleCount = result.SampleCount,
+            gyroStatus = _gyroService.GetStatus(),
+            message = $"陀螺仪零漂校准完成（采样 {result.SampleCount} 帧 · 已持久化）"
+        };
     }
 
     private const string ElevatedStartupTaskName = "HaloDeck_AutoStart";

@@ -5205,3 +5205,112 @@ body[data-theme="frost"] .xefg-live-fg-btn:hover {
   color: var(--text-muted);
   text-align: center;
 }
+
+/* Built-in IMU Gyroscope Controls */
+.gyro-preview-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-subtile);
+  border: 1px solid var(--border);
+}
+
+.gyro-meter-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 56px;
+  align-items: center;
+  gap: 8px;
+}
+
+.gyro-meter-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.gyro-meter-val {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--text-primary);
+}
+
+.gyro-bar-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.gyro-bar-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border-strong);
+}
+
+.gyro-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: left 50ms linear, width 50ms linear;
+}
+
+.gyro-preview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gyro-act-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.gyro-param-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.qam-gyro-act-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+body[data-theme="frost"] .gyro-bar-track {
+  background: rgba(15, 23, 42, 0.10);
+}
+
+.game-perf-cell.is-gyro {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+
+.game-perf-gyro-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.game-perf-cell.is-gyro .seg-group {
+  width: 100%;
+}
+
+.game-perf-cell.is-gyro .seg-group .seg-btn {
+  flex: 1;
+  text-align: center;
+}

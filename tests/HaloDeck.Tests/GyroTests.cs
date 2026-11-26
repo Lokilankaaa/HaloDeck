@@ -1,0 +1,342 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
+using HaloDeck.Core.Config;
+using HaloDeck.Core.Models;
+using HaloDeck.Core.Services;
+using Xunit;
+
+namespace HaloDeck.Tests;
+
+public sealed class GyroTests : IDisposable
+{
+    private readonly string _tempRoot = Path.Combine(Path.GetTempPath(), $"hd_gyro_test_{Guid.NewGuid():N}");
+
+    [Fact]
+    public void GyroSettings_DefaultsAndJsonRoundTripAndNormalization_WorkAsExpected()
+    {
+        var defaults = new GyroSettings();
+        Assert.Equal("off", defaults.Mode);
+        Assert.Equal("lt", defaults.Activation);
+        Assert.Equal("yaw", defaults.HorizontalAxis);
+        Assert.Equal(1.0, defaults.SensitivityX);
+        Assert.Equal(1.0, defaults.SensitivityY);
+        Assert.Equal(0.8, defaults.DeadzoneDegPerSec);
+        Assert.Equal(0.25, defaults.Smoothing);
+        Assert.False(defaults.InvertX);
+        Assert.False(defaults.InvertY);
+        Assert.Equal(26760, defaults.DsuPort);
+
+        var opts = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        string json = JsonSerializer.Serialize(defaults, opts);
+        Assert.Contains("\"dsuPort\":26760", json);
+        Assert.Contains("\"horizontalAxis\":\"yaw\"", json);
+
+        var store = new SettingsStore(_tempRoot);
+        var appSettings = new AppSettings
+        {
+            Gyro = new GyroSettings
+            {
+                Mode = "BOTH",
+                Activation = "invalid_act",
+                HorizontalAxis = "COMBINED",
+                SensitivityX = 99.0,
+                SensitivityY = -2.0,
+                DeadzoneDegPerSec = 42.0,
+                Smoothing = 0.99,
+                DsuPort = 80,
+                BiasX = double.NaN,
+                BiasY = 120.0,
+                BiasZ = -120.0
+            },
+            PerGameProfiles =
+            {
+                ["steam:123"] = new GamePerformanceProfile
+                {
+                    GameId = "steam:123",
+                    GameName = "Test Game",
+                    Enabled = true,
+                    GyroModeOverride = "MOUSE",
+                    GyroSensitivityScale = 8.5
+                }
+            }
+        };
+
+        store.Save(appSettings);
+        var loaded = store.Load();
+
+        Assert.Equal("both", loaded.Gyro.Mode);
+        Assert.Equal("lt", loaded.Gyro.Activation);
+        Assert.Equal("combined", loaded.Gyro.HorizontalAxis);
+        Assert.Equal(5.0, loaded.Gyro.SensitivityX);
+        Assert.Equal(0.1, loaded.Gyro.SensitivityY);
+        Assert.Equal(5.0, loaded.Gyro.DeadzoneDegPerSec);
+        Assert.Equal(0.85, loaded.Gyro.Smoothing);
+        Assert.Equal(1024, loaded.Gyro.DsuPort);
+        Assert.Equal(0.0, loaded.Gyro.BiasX);
+        Assert.Equal(50.0, loaded.Gyro.BiasY);
+        Assert.Equal(-50.0, loaded.Gyro.BiasZ);
+
+        Assert.True(loaded.PerGameProfiles.TryGetValue("steam:123", out var prof));
+        Assert.Equal("mouse", prof!.GyroModeOverride);
+        Assert.Equal(2.5, prof.GyroSensitivityScale);
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_StationaryCalibration_ComputesMeanBias()
+    {
+        var proc = new GyroSignalProcessor();
+        proc.StartCalibration(durationSeconds: 0.25);
+        Assert.True(proc.IsCalibrating);
+
+        GyroCalibrationUpdate last = default;
+        for (int i = 0; i < 30; i++)
+        {
+            last = proc.FeedCalibrationSample(1.2, -0.8, 0.4, 0.01);
+            if (last.Completed) break;
+        }
+
+        Assert.True(last.Completed);
+        Assert.False(proc.IsCalibrating);
+        Assert.Equal(1.0, last.Progress, 3);
+        Assert.True(last.SampleCount >= 10);
+        Assert.Equal(1.2, last.BiasX, 6);
+        Assert.Equal(-0.8, last.BiasY, 6);
+        Assert.Equal(0.4, last.BiasZ, 6);
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_DeadzoneSmoothingAxesInvertAndSubPixelCarry_WorkCorrectly()
+    {
+        var proc = new GyroSignalProcessor();
+        var cfg = new GyroSettings
+        {
+            Mode = "mouse",
+            HorizontalAxis = "yaw",
+            SensitivityX = 1.0,
+            SensitivityY = 1.0,
+            DeadzoneDegPerSec = 1.0,
+            Smoothing = 0.0,
+            BiasX = 0.2,
+            BiasY = -0.3,
+            BiasZ = 0.1
+        };
+
+        // 1. Inside deadzone after bias removal -> zero output
+        var deadOut = proc.ProcessSample(0.9, -1.0, 0.5, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(0, deadOut.Dx);
+        Assert.Equal(0, deadOut.Dy);
+        Assert.Equal(0.0, deadOut.FilteredYawDegPerSec, 6);
+
+        // 2. Tiny slow movement above deadzone accumulates sub-pixel remainder without loss
+        // Raw Y = -1.5 => -( -1.5 - (-0.3) ) = +1.2 deg/s => after 1.0 deadzone => +0.2 deg/s
+        // Per 10ms tick: 0.2 * 0.01 * 14.0 = 0.028 px/tick -> 36 ticks = 1.008 px -> emits dx = 1!
+        int totalDx = 0;
+        for (int i = 0; i < 40; i++)
+        {
+            var step = proc.ProcessSample(0.2, -1.5, 0.1, 0.01, cfg, mouseOutputActive: true);
+            totalDx += step.Dx;
+        }
+        Assert.Equal(1, totalDx);
+
+        // 3. Deactivating mouse output resets sub-pixel remainder immediately
+        var inactiveOut = proc.ProcessSample(0.2, -50.3, 0.1, 0.01, cfg, mouseOutputActive: false);
+        Assert.Equal(0, inactiveOut.Dx);
+        Assert.Equal(0, inactiveOut.Dy);
+
+        // 4. Roll & Combined horizontal axes + InvertX/Y
+        proc.ResetFilterState();
+        cfg.HorizontalAxis = "roll";
+        cfg.DeadzoneDegPerSec = 0.0;
+        // Raw Z = -10.9 => roll = -(-10.9 - 0.1) = +11.0 deg/s => dx = trunc(11 * 0.01 * 14) = +1
+        var rollOut = proc.ProcessSample(0.2, -0.3, -10.9, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(1, rollOut.Dx);
+
+        proc.ResetFilterState();
+        cfg.HorizontalAxis = "combined";
+        cfg.InvertX = true;
+        cfg.InvertY = true;
+        // Raw X = +10.2 => pitch = +10 -> inverted => -10 -> dy = -1
+        // Yaw = +10, Roll = +8 => combined = 10 + 6 = +16 -> inverted => -16 -> dx = trunc(-16 * 0.01 * 14) = -2
+        var combInv = proc.ProcessSample(10.2, -10.3, -7.9, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(-2, combInv.Dx);
+        Assert.Equal(-1, combInv.Dy);
+
+        // 5. Smoothing dampens step response compared to raw
+        proc.ResetFilterState();
+        cfg.HorizontalAxis = "yaw";
+        cfg.InvertX = false;
+        cfg.InvertY = false;
+        cfg.Smoothing = 0.5;
+        var smOut = proc.ProcessSample(0.2, -20.3, 0.1, 0.01, cfg, mouseOutputActive: true);
+        Assert.InRange(smOut.FilteredYawDegPerSec, 9.5, 10.5);
+    }
+
+    [Theory]
+    [InlineData("always", 0x0000, 0, 0, true)]
+    [InlineData("lt", 0x0000, 120, 0, true)]
+    [InlineData("lt", 0x0000, 10, 0, false)]
+    [InlineData("rt", 0x0000, 0, 120, true)]
+    [InlineData("rt", 0x0000, 0, 10, false)]
+    [InlineData("lb", 0x0100, 0, 0, true)]
+    [InlineData("rb", 0x0200, 0, 0, true)]
+    [InlineData("ls", 0x0040, 0, 0, true)]
+    [InlineData("rs", 0x0080, 0, 0, true)]
+    [InlineData("lt_pause", 0x0000, 0, 0, true)]
+    [InlineData("lt_pause", 0x0000, 200, 0, false)]
+    public void GyroSignalProcessor_EvaluateActivation_CoversAllModes(
+        string activation,
+        ushort buttons,
+        byte lt,
+        byte rt,
+        bool expected)
+    {
+        Assert.Equal(expected, GyroSignalProcessor.EvaluateActivation(activation, buttons, lt, rt));
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_ResolveEffectiveSettings_AppliesPerGameOverrideAndScale()
+    {
+        var global = new GyroSettings
+        {
+            Mode = "mouse",
+            SensitivityX = 1.5,
+            SensitivityY = 2.0,
+            DsuPort = 26760
+        };
+
+        var disabledProf = new GamePerformanceProfile
+        {
+            Enabled = false,
+            GyroModeOverride = "off",
+            GyroSensitivityScale = 0.5
+        };
+        var effDisabled = GyroSignalProcessor.ResolveEffectiveSettings(global, disabledProf);
+        Assert.Equal("mouse", effDisabled.Mode);
+        Assert.Equal(1.5, effDisabled.SensitivityX, 4);
+
+        var enabledProf = new GamePerformanceProfile
+        {
+            Enabled = true,
+            GyroModeOverride = "both",
+            GyroSensitivityScale = 2.0
+        };
+        var effEnabled = GyroSignalProcessor.ResolveEffectiveSettings(global, enabledProf);
+        Assert.Equal("both", effEnabled.Mode);
+        Assert.Equal(3.0, effEnabled.SensitivityX, 4);
+        Assert.Equal(4.0, effEnabled.SensitivityY, 4);
+    }
+
+    [Fact]
+    public void DsuProtocolCodec_Crc32AndPackets_MatchCemuhookSpecification()
+    {
+        // Standard IEEE 802.3 CRC32 test vector
+        uint checkCrc = DsuProtocolCodec.ComputeCrc32("123456789"u8);
+        Assert.Equal(0xCBF43926u, checkCrc);
+
+        // Build and verify 0x100000 version response
+        byte[] verResp = DsuProtocolCodec.BuildVersionResponse(0x12345678u);
+        Assert.Equal(22, verResp.Length);
+        Assert.Equal("DSUS", Encoding.ASCII.GetString(verResp, 0, 4));
+        Assert.Equal((ushort)1001, BinaryPrimitives.ReadUInt16LittleEndian(verResp.AsSpan(4, 2)));
+        Assert.Equal((ushort)6, BinaryPrimitives.ReadUInt16LittleEndian(verResp.AsSpan(6, 2)));
+        Assert.Equal(0x00100000u, BinaryPrimitives.ReadUInt32LittleEndian(verResp.AsSpan(16, 4)));
+        Assert.Equal((ushort)1001, BinaryPrimitives.ReadUInt16LittleEndian(verResp.AsSpan(20, 2)));
+        AssertValidServerCrc(verResp);
+
+        // Build and verify 0x100001 controller info response (connected & disconnected)
+        byte[] infoConn = DsuProtocolCodec.BuildControllerInfoResponse(0x12345678u, slot: 0, connected: true);
+        Assert.Equal(32, infoConn.Length);
+        Assert.Equal((ushort)16, BinaryPrimitives.ReadUInt16LittleEndian(infoConn.AsSpan(6, 2)));
+        Assert.Equal(0x00100001u, BinaryPrimitives.ReadUInt32LittleEndian(infoConn.AsSpan(16, 4)));
+        Assert.Equal((byte)0, infoConn[20]);
+        Assert.Equal((byte)2, infoConn[21]); // connected
+        Assert.Equal((byte)2, infoConn[22]); // DS4 model (full gyro)
+        Assert.Equal((byte)1, infoConn[23]); // USB
+        AssertValidServerCrc(infoConn);
+
+        byte[] infoDisc = DsuProtocolCodec.BuildControllerInfoResponse(0x12345678u, slot: 1, connected: false);
+        Assert.Equal((byte)1, infoDisc[20]);
+        Assert.Equal((byte)0, infoDisc[21]);
+        AssertValidServerCrc(infoDisc);
+
+        // Build and verify 0x100002 motion+pad packet byte offsets
+        var motion = new DsuMotionSample(
+            TimestampMicroseconds: 123456789UL,
+            AccelX: 0.125f,
+            AccelY: -0.25f,
+            AccelZ: -0.98f,
+            GyroPitchDegPerSec: 12.5f,
+            GyroYawDegPerSec: -45.25f,
+            GyroRollDegPerSec: 3.75f);
+        var pad = new DsuPadState(
+            ButtonsMask: 0x1110, // Start (0x10) + LB (0x100) + A (0x1000)
+            LeftTrigger: 200,
+            RightTrigger: 0,
+            ThumbLX: 0,
+            ThumbLY: 32767,
+            ThumbRX: -32768,
+            ThumbRY: 0);
+
+        byte[] dataPkt = DsuProtocolCodec.BuildControllerDataPacket(0x12345678u, slot: 0, packetNumber: 77, motion, pad);
+        Assert.Equal(100, dataPkt.Length);
+        Assert.Equal((ushort)84, BinaryPrimitives.ReadUInt16LittleEndian(dataPkt.AsSpan(6, 2)));
+        Assert.Equal(0x00100002u, BinaryPrimitives.ReadUInt32LittleEndian(dataPkt.AsSpan(16, 4)));
+        Assert.Equal((byte)1, dataPkt[31]); // isConnected
+        Assert.Equal(77u, BinaryPrimitives.ReadUInt32LittleEndian(dataPkt.AsSpan(32, 4)));
+        Assert.Equal((byte)0x08, dataPkt[36]); // Start
+        Assert.Equal((byte)(0x01 | 0x04 | 0x40), dataPkt[37]); // L2 + L1 + A
+        Assert.Equal((byte)255, dataPkt[41]); // LY max
+        Assert.Equal((byte)0, dataPkt[42]);   // RX min
+        Assert.Equal((byte)200, dataPkt[55]); // L2 analog
+        Assert.Equal(123456789UL, BinaryPrimitives.ReadUInt64LittleEndian(dataPkt.AsSpan(68, 8)));
+        Assert.Equal(0.125f, BinaryPrimitives.ReadSingleLittleEndian(dataPkt.AsSpan(76, 4)));
+        Assert.Equal(-0.25f, BinaryPrimitives.ReadSingleLittleEndian(dataPkt.AsSpan(80, 4)));
+        Assert.Equal(-0.98f, BinaryPrimitives.ReadSingleLittleEndian(dataPkt.AsSpan(84, 4)));
+        Assert.Equal(12.5f, BinaryPrimitives.ReadSingleLittleEndian(dataPkt.AsSpan(88, 4)));
+        Assert.Equal(-45.25f, BinaryPrimitives.ReadSingleLittleEndian(dataPkt.AsSpan(92, 4)));
+        Assert.Equal(3.75f, BinaryPrimitives.ReadSingleLittleEndian(dataPkt.AsSpan(96, 4)));
+        AssertValidServerCrc(dataPkt);
+
+        // Client packet parsing + bad CRC rejection
+        byte[] clientReq = BuildClientDataSubscriptionPacket(slot: 0);
+        Assert.True(DsuProtocolCodec.TryParseClientPacket(clientReq, out var parsed));
+        Assert.Equal(DsuProtocolCodec.MsgControllerData, parsed.MessageType);
+        Assert.Equal((byte)0, parsed.DataRequestSlot);
+
+        clientReq[20] ^= 0xFF; // corrupt payload without updating CRC
+        Assert.False(DsuProtocolCodec.TryParseClientPacket(clientReq, out _));
+    }
+
+    private static byte[] BuildClientDataSubscriptionPacket(byte slot)
+    {
+        var pkt = new byte[28];
+        "DSUC"u8.CopyTo(pkt);
+        BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(4, 2), DsuProtocolCodec.ProtocolVersion);
+        BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(6, 2), 12);
+        BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(12, 4), 0xABCDEF01u);
+        BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(16, 4), DsuProtocolCodec.MsgControllerData);
+        pkt[20] = 0x01; // subscribe by slot
+        pkt[21] = slot;
+        uint crc = DsuProtocolCodec.ComputeCrc32(pkt);
+        BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(8, 4), crc);
+        return pkt;
+    }
+
+    private static void AssertValidServerCrc(byte[] pkt)
+    {
+        uint recorded = BinaryPrimitives.ReadUInt32LittleEndian(pkt.AsSpan(8, 4));
+        byte[] copy = (byte[])pkt.Clone();
+        Array.Clear(copy, 8, 4);
+        uint computed = DsuProtocolCodec.ComputeCrc32(copy);
+        Assert.Equal(computed, recorded);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempRoot))
+        {
+            Directory.Delete(_tempRoot, recursive: true);
+        }
+    }
+}

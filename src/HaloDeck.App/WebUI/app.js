@@ -275,6 +275,9 @@
     appUpdateChecking: false,
     appUpdateProgress: null,
     appUpdateIncludePrerelease: false,
+    gyroCalibrating: false,
+    gyroLive: null,
+    gyroPollTimer: null,
     focusIndex: 0,
     lastInputModality: "pointer",
     isDraggingRange: false,
@@ -1528,7 +1531,9 @@
       enabled: false,
       tdpWatts: curTdp,
       refreshRateHz: 0,
-      cpuMaxFreqMhz: 0
+      cpuMaxFreqMhz: 0,
+      gyroModeOverride: "",
+      gyroSensitivityScale: 1.0
     }) : null;
 
     const daemonVer = hw.daemonVersion || 0;
@@ -2666,8 +2671,161 @@
             </div>
           </div>
 
-          <!-- Right: Appearance & Layout Studio + System / Power Preferences -->
+          <!-- Right: Built-in Gyroscope + Appearance & Layout Studio + System / Power Preferences -->
           <div class="hh-col">
+            ${(() => {
+              const gs = settings.gyro || {};
+              const gst = snap.gyroStatus || {};
+              const live = state.gyroLive || {};
+              const gMode = gs.mode || "off";
+              const gAct = gs.activation || "lt";
+              const gAxis = gs.horizontalAxis || "yaw";
+              const sensX = Number(gs.sensitivityX ?? 1.0).toFixed(1);
+              const sensY = Number(gs.sensitivityY ?? 1.0).toFixed(1);
+              const dzVal = Number(gs.deadzoneDegPerSec ?? 0.8).toFixed(1);
+              const smVal = Number(gs.smoothing ?? 0.25).toFixed(2);
+              const dsuPort = gs.dsuPort || 26760;
+              const calBusy = state.gyroCalibrating || !!gst.isCalibrating;
+              const hwOk = !!gst.sensorAvailable;
+              const rateHz = live.sampleRateHz || gst.sampleRateHz || 0;
+              const statusText = calBusy
+                ? "平放校准中..."
+                : (!hwOk
+                  ? "未检测到陀螺仪"
+                  : (rateHz > 0 ? `${gst.sensorName || "BMI IMU"} · ${rateHz}Hz` : `${gst.sensorName || "BMI IMU"} · 就绪`));
+              const yawVal = Number(live.yawDegPerSec || 0);
+              const pitchVal = Number(live.pitchDegPerSec || 0);
+              const yawPct = Math.min(50, (Math.abs(yawVal) / 120) * 50);
+              const pitchPct = Math.min(50, (Math.abs(pitchVal) / 120) * 50);
+              const yawLeft = yawVal >= 0 ? 50 : 50 - yawPct;
+              const pitchLeft = pitchVal >= 0 ? 50 : 50 - pitchPct;
+              const gateLabel = calBusy
+                ? "正在采样零漂..."
+                : (live.mouseOutputActive
+                  ? "鼠标输出中"
+                  : (live.activationHeld ? "触发键已按下" : (gMode === "off" ? "未启用" : "待机")));
+              return `
+                <div class="hh-card">
+                  <div class="hh-card-head">
+                    <span class="hh-card-title">内置陀螺仪 (零驱动 IMU)</span>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                      <span id="gyroRateBadge" class="hh-card-badge ${hwOk ? (rateHz > 0 ? "live" : "") : "warn"}">${esc(statusText)}</span>
+                      ${(gMode === "dsu" || gMode === "both") ? `<span class="hh-card-badge ${gst.dsuListening ? "live" : "warn"}">DSU 127.0.0.1:${dsuPort} · ${gst.dsuClientCount || 0}端</span>` : ""}
+                      <button id="btnGyroCalibrate" class="btn btn-sm btn-primary" data-focusable="true" ${!hwOk || calBusy ? "disabled" : ""}>${calBusy ? "校准中..." : "平放静止校准"}</button>
+                    </div>
+                  </div>
+
+                  <div id="gyroLivePreview" class="gyro-preview-grid">
+                    <div class="gyro-meter-row">
+                      <span class="gyro-meter-label">Yaw 左右</span>
+                      <div class="gyro-bar-track">
+                        <div class="gyro-bar-center"></div>
+                        <div id="gyroYawFill" class="gyro-bar-fill" style="left:${yawLeft.toFixed(1)}%;width:${yawPct.toFixed(1)}%;"></div>
+                      </div>
+                      <span id="gyroYawVal" class="gyro-meter-val">${yawVal.toFixed(1)}°/s</span>
+                    </div>
+                    <div class="gyro-meter-row">
+                      <span class="gyro-meter-label">Pitch 俯仰</span>
+                      <div class="gyro-bar-track">
+                        <div class="gyro-bar-center"></div>
+                        <div id="gyroPitchFill" class="gyro-bar-fill" style="left:${pitchLeft.toFixed(1)}%;width:${pitchPct.toFixed(1)}%;"></div>
+                      </div>
+                      <span id="gyroPitchVal" class="gyro-meter-val">${pitchVal.toFixed(1)}°/s</span>
+                    </div>
+                    <div class="gyro-preview-foot">
+                      <span class="cw-row-sub">零漂 Bias: (${Number(gs.biasX || 0).toFixed(2)}, ${Number(gs.biasY || 0).toFixed(2)}, ${Number(gs.biasZ || 0).toFixed(2)}) °/s</span>
+                      <span id="gyroPreviewBadge" class="hh-card-badge ${live.mouseOutputActive ? "live" : ""}">${gateLabel}</span>
+                    </div>
+                  </div>
+
+                  <div style="margin-bottom:8px;">
+                    ${renderSegmented("data-gyro-mode", [
+                      { value: "off", label: "关闭" },
+                      { value: "mouse", label: "模拟鼠标" },
+                      { value: "dsu", label: "DSU 模拟器" },
+                      { value: "both", label: "双开" }
+                    ], gMode, "compact")}
+                  </div>
+
+                  <div class="gyro-act-grid" style="margin-bottom:8px;">
+                    ${[
+                      { v: "lt", l: "LT 开镜" },
+                      { v: "rt", l: "RT" },
+                      { v: "lb", l: "LB" },
+                      { v: "rb", l: "RB" },
+                      { v: "ls", l: "LS" },
+                      { v: "rs", l: "RS" },
+                      { v: "always", l: "常开" },
+                      { v: "lt_pause", l: "LT 暂停" }
+                    ].map((a) => `
+                      <button class="pill-btn small ${gAct === a.v ? "active" : ""}" data-gyro-act="${a.v}" data-focusable="true">${a.l}</button>
+                    `).join("")}
+                  </div>
+
+                  <div style="margin-bottom:8px;">
+                    ${renderSegmented("data-gyro-axis", [
+                      { value: "yaw", label: "水平偏航 Yaw" },
+                      { value: "roll", label: "方向盘 Roll" },
+                      { value: "combined", label: "Yaw + Roll 混合" }
+                    ], gAxis, "compact")}
+                  </div>
+
+                  <div class="gyro-param-grid">
+                    <div class="cw-row" style="min-height:36px;padding:6px 10px;">
+                      <span class="cw-row-title">X 灵敏度</span>
+                      <div class="bento-inline-stepper">
+                        <button id="btnGyroSensXDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${sensX}×</span>
+                        <button id="btnGyroSensXInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    </div>
+                    <div class="cw-row" style="min-height:36px;padding:6px 10px;">
+                      <span class="cw-row-title">Y 灵敏度</span>
+                      <div class="bento-inline-stepper">
+                        <button id="btnGyroSensYDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${sensY}×</span>
+                        <button id="btnGyroSensYInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    </div>
+                    <div class="cw-row" style="min-height:36px;padding:6px 10px;">
+                      <span class="cw-row-title">防抖死区</span>
+                      <div class="bento-inline-stepper">
+                        <button id="btnGyroDzDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${dzVal}°/s</span>
+                        <button id="btnGyroDzInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    </div>
+                    <div class="cw-row" style="min-height:36px;padding:6px 10px;">
+                      <span class="cw-row-title">平滑滤波</span>
+                      <div class="bento-inline-stepper">
+                        <button id="btnGyroSmoothDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${smVal}</span>
+                        <button id="btnGyroSmoothInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    </div>
+                    <div class="cw-row" style="min-height:36px;padding:6px 10px;">
+                      <span class="cw-row-title">反转 X / Y 轴</span>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span style="font-size:11px;color:var(--text-muted);">X</span>
+                        ${renderSwitch("swGyroInvertX", !!gs.invertX)}
+                        <span style="font-size:11px;color:var(--text-muted);">Y</span>
+                        ${renderSwitch("swGyroInvertY", !!gs.invertY)}
+                      </div>
+                    </div>
+                    <div class="cw-row" style="min-height:36px;padding:6px 10px;">
+                      <span class="cw-row-title">DSU UDP 端口</span>
+                      <div style="display:flex;align-items:center;gap:5px;">
+                        <button id="btnGyroPortDec" class="step-btn" data-focusable="true">−</button>
+                        <span style="font-size:11.5px;min-width:44px;text-align:center;">${dsuPort}</span>
+                        <button id="btnGyroPortInc" class="step-btn" data-focusable="true">+</button>
+                        ${dsuPort !== 26760 ? `<button id="btnGyroPortReset" class="pill-btn small" data-focusable="true">26760</button>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })()}
+
             <div class="hh-card">
               <div class="hh-card-head">
                 <span class="hh-card-title">界面外观与布局风格</span>
@@ -2819,7 +2977,9 @@
       enabled: false,
       tdpWatts: curTdp,
       refreshRateHz: 0,
-      cpuMaxFreqMhz: 0
+      cpuMaxFreqMhz: 0,
+      gyroModeOverride: "",
+      gyroSensitivityScale: 1.0
     }) : null;
 
     const inj = active?.injection;
@@ -2900,6 +3060,23 @@
                       { value: "-1", label: "动态" }
                     ], String(gamePerf.refreshRateHz || 0), "compact")}
                   </div>
+                </div>
+                <div class="game-perf-cell is-gyro">
+                  <div class="game-perf-gyro-head">
+                    <span>陀螺仪</span>
+                    <div class="bento-inline-stepper">
+                      <button id="btnGamePerfGyroScaleDec" class="step-btn" data-focusable="true">−</button>
+                      <span>${Number(gamePerf.gyroSensitivityScale > 0 ? gamePerf.gyroSensitivityScale : 1.0).toFixed(1)}×</span>
+                      <button id="btnGamePerfGyroScaleInc" class="step-btn" data-focusable="true">+</button>
+                    </div>
+                  </div>
+                  ${renderSegmented("data-game-perf-gyro", [
+                    { value: "", label: "跟随全局" },
+                    { value: "off", label: "关闭" },
+                    { value: "mouse", label: "鼠标" },
+                    { value: "dsu", label: "DSU" },
+                    { value: "both", label: "双开" }
+                  ], String(gamePerf.gyroModeOverride || ""), "compact")}
                 </div>
               </div>
             </div>
@@ -3690,6 +3867,52 @@
           </div>
 
           <div class="qam-section">
+            <div class="qam-section-title">
+              <span>内置陀螺仪</span>
+              <div style="display:flex;align-items:center;gap:5px;">
+                <span class="hh-card-badge ${snap.gyroStatus?.sensorAvailable ? "live" : ""}">${state.gyroCalibrating ? "校准中" : (snap.gyroStatus?.sensorAvailable ? (snap.gyroStatus?.sampleRateHz > 0 ? `${snap.gyroStatus.sampleRateHz}Hz` : "就绪") : "未检测")}</span>
+                <button id="btnQamGyroCalibrate" class="btn btn-sm" data-focusable="true" ${!snap.gyroStatus?.sensorAvailable || state.gyroCalibrating ? "disabled" : ""}>校准</button>
+              </div>
+            </div>
+            ${(() => {
+              const gs = settings.gyro || {};
+              const gMode = gs.mode || "off";
+              const gAct = gs.activation || "lt";
+              const sensAvg = (((Number(gs.sensitivityX ?? 1.0)) + (Number(gs.sensitivityY ?? 1.0))) / 2).toFixed(1);
+              return `
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  ${renderSegmented("data-gyro-mode", [
+                    { value: "off", label: "关闭" },
+                    { value: "mouse", label: "鼠标" },
+                    { value: "dsu", label: "DSU" },
+                    { value: "both", label: "双开" }
+                  ], gMode, "compact")}
+                  <div class="qam-gyro-act-row">
+                    ${[
+                      { v: "lt", l: "LT" },
+                      { v: "rt", l: "RT" },
+                      { v: "lb", l: "LB" },
+                      { v: "rb", l: "RB" },
+                      { v: "always", l: "常开" },
+                      { v: "lt_pause", l: "LT停" }
+                    ].map((a) => `
+                      <button class="pill-btn small ${gAct === a.v ? "active" : ""}" data-gyro-act="${a.v}" data-focusable="true">${a.l}</button>
+                    `).join("")}
+                  </div>
+                  <div class="cw-row qam-compact-row">
+                    <span class="cw-row-title">体感灵敏度 (${sensAvg}×)</span>
+                    <div class="bento-inline-stepper">
+                      <button id="btnQamGyroSensDec" class="step-btn" data-focusable="true">−</button>
+                      <span>${sensAvg}×</span>
+                      <button id="btnQamGyroSensInc" class="step-btn" data-focusable="true">+</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })()}
+          </div>
+
+          <div class="qam-section">
             <div class="qam-section-title"><span>布局风格与深浅配色</span></div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
               ${UI_LAYOUTS.map((l) => `
@@ -4017,6 +4240,7 @@
     bindViewEvents();
     bindPluginViewEvents();
     applySpatialFocus(false);
+    syncGyroLivePoll();
   }
 
   // ---------------- Decky-Style Community Plugin Center & Sandbox Host ----------------
@@ -5670,7 +5894,9 @@
         enabled: false,
         tdpWatts: state.snapshot?.settings?.currentTdpWatts || 25,
         refreshRateHz: 0,
-        cpuMaxFreqMhz: 0
+        cpuMaxFreqMhz: 0,
+        gyroModeOverride: "",
+        gyroSensitivityScale: 1.0
       };
       await rpc("saveGamePerfProfile", { ...existing, ...patch, gameId: active.id, gameName: active.title });
     };
@@ -5691,6 +5917,21 @@
     });
     document.querySelectorAll("[data-game-perf-hz]").forEach((el) => {
       el.addEventListener("click", () => saveGamePerf({ enabled: true, refreshRateHz: Number(el.dataset.gamePerfHz) }));
+    });
+    document.querySelectorAll("[data-game-perf-gyro]").forEach((el) => {
+      el.addEventListener("click", () => saveGamePerf({ enabled: true, gyroModeOverride: el.dataset.gamePerfGyro ?? "" }));
+    });
+    document.getElementById("btnGamePerfGyroScaleDec")?.addEventListener("click", () => {
+      const active = resolveGamePerfTarget();
+      const curS = state.snapshot?.settings?.perGameProfiles?.[active?.id]?.gyroSensitivityScale || 1.0;
+      const next = Math.max(0.3, Math.round((curS - 0.1) * 10) / 10);
+      saveGamePerf({ enabled: true, gyroSensitivityScale: next });
+    });
+    document.getElementById("btnGamePerfGyroScaleInc")?.addEventListener("click", () => {
+      const active = resolveGamePerfTarget();
+      const curS = state.snapshot?.settings?.perGameProfiles?.[active?.id]?.gyroSensitivityScale || 1.0;
+      const next = Math.min(2.5, Math.round((curS + 0.1) * 10) / 10);
+      saveGamePerf({ enabled: true, gyroSensitivityScale: next });
     });
     document.getElementById("btnHomeGoOpti")?.addEventListener("click", () => {
       state.tab = "opti";
@@ -5906,6 +6147,110 @@
     document.getElementById("btnQamToConsoleControls")?.addEventListener("click", () => {
       rpc("showConsole", { tab: "controls" });
     });
+
+    // Built-in Gyroscope Controls (Tab 4 + QAM Controls)
+    const patchGyro = async (patch) => {
+      try {
+        const res = await rpc("updateGyroSettings", patch);
+        if (state.snapshot?.settings && res?.gyro) {
+          state.snapshot.settings.gyro = res.gyro;
+        }
+        if (state.snapshot && res?.gyroStatus) {
+          state.snapshot.gyroStatus = res.gyroStatus;
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+    document.querySelectorAll("[data-gyro-mode]").forEach((el) => {
+      el.addEventListener("click", () => patchGyro({ mode: el.dataset.gyroMode }));
+    });
+    document.querySelectorAll("[data-gyro-act]").forEach((el) => {
+      el.addEventListener("click", () => patchGyro({ activation: el.dataset.gyroAct }));
+    });
+    document.querySelectorAll("[data-gyro-axis]").forEach((el) => {
+      el.addEventListener("click", () => patchGyro({ horizontalAxis: el.dataset.gyroAxis }));
+    });
+    document.getElementById("btnGyroSensXDec")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.sensitivityX ?? 1.0);
+      patchGyro({ sensitivityX: Math.max(0.1, Math.round((cur - 0.1) * 10) / 10), deferSave: true });
+    });
+    document.getElementById("btnGyroSensXInc")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.sensitivityX ?? 1.0);
+      patchGyro({ sensitivityX: Math.min(5.0, Math.round((cur + 0.1) * 10) / 10), deferSave: true });
+    });
+    document.getElementById("btnGyroSensYDec")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.sensitivityY ?? 1.0);
+      patchGyro({ sensitivityY: Math.max(0.1, Math.round((cur - 0.1) * 10) / 10), deferSave: true });
+    });
+    document.getElementById("btnGyroSensYInc")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.sensitivityY ?? 1.0);
+      patchGyro({ sensitivityY: Math.min(5.0, Math.round((cur + 0.1) * 10) / 10), deferSave: true });
+    });
+    document.getElementById("btnQamGyroSensDec")?.addEventListener("click", () => {
+      const g = state.snapshot?.settings?.gyro || {};
+      const nx = Math.max(0.1, Math.round((Number(g.sensitivityX ?? 1.0) - 0.1) * 10) / 10);
+      const ny = Math.max(0.1, Math.round((Number(g.sensitivityY ?? 1.0) - 0.1) * 10) / 10);
+      patchGyro({ sensitivityX: nx, sensitivityY: ny, deferSave: true });
+    });
+    document.getElementById("btnQamGyroSensInc")?.addEventListener("click", () => {
+      const g = state.snapshot?.settings?.gyro || {};
+      const nx = Math.min(5.0, Math.round((Number(g.sensitivityX ?? 1.0) + 0.1) * 10) / 10);
+      const ny = Math.min(5.0, Math.round((Number(g.sensitivityY ?? 1.0) + 0.1) * 10) / 10);
+      patchGyro({ sensitivityX: nx, sensitivityY: ny, deferSave: true });
+    });
+    document.getElementById("btnGyroDzDec")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.deadzoneDegPerSec ?? 0.8);
+      patchGyro({ deadzoneDegPerSec: Math.max(0.0, Math.round((cur - 0.2) * 10) / 10), deferSave: true });
+    });
+    document.getElementById("btnGyroDzInc")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.deadzoneDegPerSec ?? 0.8);
+      patchGyro({ deadzoneDegPerSec: Math.min(5.0, Math.round((cur + 0.2) * 10) / 10), deferSave: true });
+    });
+    document.getElementById("btnGyroSmoothDec")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.smoothing ?? 0.25);
+      patchGyro({ smoothing: Math.max(0.0, Math.round((cur - 0.05) * 100) / 100), deferSave: true });
+    });
+    document.getElementById("btnGyroSmoothInc")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.smoothing ?? 0.25);
+      patchGyro({ smoothing: Math.min(0.85, Math.round((cur + 0.05) * 100) / 100), deferSave: true });
+    });
+    document.getElementById("swGyroInvertX")?.addEventListener("click", () => {
+      const cur = !!state.snapshot?.settings?.gyro?.invertX;
+      patchGyro({ invertX: !cur });
+    });
+    document.getElementById("swGyroInvertY")?.addEventListener("click", () => {
+      const cur = !!state.snapshot?.settings?.gyro?.invertY;
+      patchGyro({ invertY: !cur });
+    });
+    document.getElementById("btnGyroPortDec")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.dsuPort || 26760);
+      patchGyro({ dsuPort: Math.max(1024, cur - 1) });
+    });
+    document.getElementById("btnGyroPortInc")?.addEventListener("click", () => {
+      const cur = Number(state.snapshot?.settings?.gyro?.dsuPort || 26760);
+      patchGyro({ dsuPort: Math.min(65535, cur + 1) });
+    });
+    document.getElementById("btnGyroPortReset")?.addEventListener("click", () => {
+      patchGyro({ dsuPort: 26760 });
+    });
+    const runGyroCalibration = async () => {
+      if (state.gyroCalibrating) return;
+      state.gyroCalibrating = true;
+      render();
+      showToast("请将掌机平放静止约 1.8 秒，正在校准陀螺仪零漂...", "info");
+      try {
+        const res = await rpc("calibrateGyro");
+        showToast(res?.message || "陀螺仪校准完成", "success");
+      } catch (err) {
+        showToast(err.message || "陀螺仪校准失败", "error");
+      } finally {
+        state.gyroCalibrating = false;
+        render();
+      }
+    };
+    document.getElementById("btnGyroCalibrate")?.addEventListener("click", runGyroCalibration);
+    document.getElementById("btnQamGyroCalibrate")?.addEventListener("click", runGyroCalibration);
     document.getElementById("btnResetGpdFactory")?.addEventListener("click", async () => {
       if (state.gpdSaving) return;
       state.gpdSaving = true;
@@ -7287,6 +7632,73 @@
     else if (e.key === "ArrowRight") { e.preventDefault(); moveSpatial("RIGHT"); }
     else if (e.key === "Escape") handleGamepadAction("B");
   });
+
+  function syncGyroLivePoll() {
+    const shouldPoll = !IS_QAM && state.tab === "controls" && !document.hidden;
+    if (!shouldPoll) {
+      if (state.gyroPollTimer) {
+        clearInterval(state.gyroPollTimer);
+        state.gyroPollTimer = null;
+      }
+      return;
+    }
+    if (state.gyroPollTimer) return;
+
+    const patchLiveMeter = (live) => {
+      if (!live) return;
+      state.gyroLive = live;
+      const yawEl = document.getElementById("gyroYawFill");
+      const pitchEl = document.getElementById("gyroPitchFill");
+      const yawTxt = document.getElementById("gyroYawVal");
+      const pitchTxt = document.getElementById("gyroPitchVal");
+      const badge = document.getElementById("gyroPreviewBadge");
+      const rateBadge = document.getElementById("gyroRateBadge");
+      if (!yawEl || !pitchEl) return;
+
+      const yaw = Number(live.yawDegPerSec || 0);
+      const pitch = Number(live.pitchDegPerSec || 0);
+      const yPct = Math.min(50, (Math.abs(yaw) / 120) * 50);
+      const pPct = Math.min(50, (Math.abs(pitch) / 120) * 50);
+      yawEl.style.left = `${(yaw >= 0 ? 50 : 50 - yPct).toFixed(1)}%`;
+      yawEl.style.width = `${yPct.toFixed(1)}%`;
+      pitchEl.style.left = `${(pitch >= 0 ? 50 : 50 - pPct).toFixed(1)}%`;
+      pitchEl.style.width = `${pPct.toFixed(1)}%`;
+      if (yawTxt) yawTxt.textContent = `${yaw.toFixed(1)}°/s`;
+      if (pitchTxt) pitchTxt.textContent = `${pitch.toFixed(1)}°/s`;
+      if (badge) {
+        const text = (state.gyroCalibrating || live.isCalibrating)
+          ? "正在采样零漂..."
+          : (live.mouseOutputActive
+            ? "鼠标输出中"
+            : (live.activationHeld ? "触发键已按下" : (live.effectiveMode === "off" ? "未启用" : "待机")));
+        badge.textContent = text;
+        badge.classList.toggle("live", !!live.mouseOutputActive);
+      }
+      if (rateBadge && live.sensorAvailable) {
+        rateBadge.textContent = live.sampleRateHz > 0
+          ? `${live.sensorName || "BMI IMU"} · ${live.sampleRateHz}Hz`
+          : `${live.sensorName || "BMI IMU"} · 就绪`;
+        rateBadge.classList.toggle("live", live.sampleRateHz > 0);
+      }
+    };
+
+    const tick = async () => {
+      if (IS_QAM || state.tab !== "controls" || document.hidden) {
+        syncGyroLivePoll();
+        return;
+      }
+      try {
+        const res = await rpc("getGyroLiveReading");
+        patchLiveMeter(res);
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+    tick();
+    state.gyroPollTimer = setInterval(tick, 66);
+  }
+
+  document.addEventListener("visibilitychange", syncGyroLivePoll);
 
   (async function boot() {
     try {

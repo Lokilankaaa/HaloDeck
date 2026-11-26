@@ -21,6 +21,25 @@ public sealed class GamePerformanceProfile
     public int TdpWatts { get; set; } = 25;
     public int RefreshRateHz { get; set; } // 0 = keep current, -1 = dynamic DRR, >0 = fixed Hz (e.g. 60 / 120)
     public int CpuMaxFreqMhz { get; set; } // 0 = keep current, >0 = per-game sub-base/boost cap (e.g. 2800 / 3000)
+    public string GyroModeOverride { get; set; } = string.Empty; // "" (follow global) | "off" | "mouse" | "dsu" | "both"
+    public double GyroSensitivityScale { get; set; } = 1.0; // 0.3 ~ 2.5
+}
+
+public sealed class GyroSettings
+{
+    public string Mode { get; set; } = "off";               // "off" | "mouse" | "dsu" | "both"
+    public string Activation { get; set; } = "lt";          // "lt" | "rt" | "lb" | "rb" | "ls" | "rs" | "always" | "lt_pause"
+    public string HorizontalAxis { get; set; } = "yaw";     // "yaw" | "roll" | "combined"
+    public double SensitivityX { get; set; } = 1.0;         // 0.1 ~ 5.0
+    public double SensitivityY { get; set; } = 1.0;         // 0.1 ~ 5.0
+    public double DeadzoneDegPerSec { get; set; } = 0.8;    // 0.0 ~ 5.0 °/s
+    public double Smoothing { get; set; } = 0.25;           // 0.0 ~ 0.85
+    public bool InvertX { get; set; } = false;
+    public bool InvertY { get; set; } = false;
+    public int DsuPort { get; set; } = 26760;               // 1024 ~ 65535
+    public double BiasX { get; set; } = 0.0;
+    public double BiasY { get; set; } = 0.0;
+    public double BiasZ { get; set; } = 0.0;
 }
 
 public sealed class AppSettings
@@ -116,4 +135,7 @@ public sealed class AppSettings
     public string PluginDownloadMirrorPrefix { get; set; } = string.Empty;
     // Developer mode exposes hot-reload UI, restart backend, open plugin directory, and direct folder import.
     public bool PluginDeveloperMode { get; set; } = false;
+
+    // Built-in zero-driver IMU gyroscope engine (BMI160 / BMI260)
+    public GyroSettings Gyro { get; set; } = new();
 }
