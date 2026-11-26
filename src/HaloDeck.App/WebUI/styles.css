@@ -5289,6 +5289,29 @@ body[data-theme="frost"] .xefg-live-fg-btn:hover {
   gap: 5px;
 }
 
+.gyro-card-title {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gyro-card-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.gyro-seg-full .seg-group {
+  width: 100%;
+  display: flex;
+}
+
+.gyro-seg-full .seg-group .seg-btn {
+  flex: 1;
+  text-align: center;
+}
+
 body[data-theme="frost"] .gyro-bar-track {
   background: rgba(15, 23, 42, 0.10);
 }

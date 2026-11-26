@@ -2688,11 +2688,12 @@
               const calBusy = state.gyroCalibrating || !!gst.isCalibrating;
               const hwOk = !!gst.sensorAvailable;
               const rateHz = live.sampleRateHz || gst.sampleRateHz || 0;
+              const shortSensor = (gst.sensorName || "BMI IMU").replace(/^Sensor\s+/i, "");
               const statusText = calBusy
                 ? "平放校准中..."
                 : (!hwOk
-                  ? "未检测到陀螺仪"
-                  : (rateHz > 0 ? `${gst.sensorName || "BMI IMU"} · ${rateHz}Hz` : `${gst.sensorName || "BMI IMU"} · 就绪`));
+                  ? "未检测陀螺仪"
+                  : (rateHz > 0 ? `${shortSensor} · ${rateHz}Hz` : `${shortSensor} · 就绪`));
               const yawVal = Number(live.yawDegPerSec || 0);
               const pitchVal = Number(live.pitchDegPerSec || 0);
               const yawPct = Math.min(50, (Math.abs(yawVal) / 120) * 50);
@@ -2707,11 +2708,11 @@
               return `
                 <div class="hh-card">
                   <div class="hh-card-head">
-                    <span class="hh-card-title">内置陀螺仪 (零驱动 IMU)</span>
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                    <span class="hh-card-title gyro-card-title">内置陀螺仪</span>
+                    <div class="gyro-card-head-actions">
                       <span id="gyroRateBadge" class="hh-card-badge ${hwOk ? (rateHz > 0 ? "live" : "") : "warn"}">${esc(statusText)}</span>
-                      ${(gMode === "dsu" || gMode === "both") ? `<span class="hh-card-badge ${gst.dsuListening ? "live" : "warn"}">DSU 127.0.0.1:${dsuPort} · ${gst.dsuClientCount || 0}端</span>` : ""}
-                      <button id="btnGyroCalibrate" class="btn btn-sm btn-primary" data-focusable="true" ${!hwOk || calBusy ? "disabled" : ""}>${calBusy ? "校准中..." : "平放静止校准"}</button>
+                      ${(gMode === "dsu" || gMode === "both") ? `<span class="hh-card-badge ${gst.dsuListening ? "live" : "warn"}">DSU :${dsuPort} · ${gst.dsuClientCount || 0}端</span>` : ""}
+                      <button id="btnGyroCalibrate" class="btn btn-sm btn-primary" data-focusable="true" title="平放掌机静止约 1.8 秒校准三轴零漂" ${!hwOk || calBusy ? "disabled" : ""}>${calBusy ? "校准中..." : "平放校准"}</button>
                     </div>
                   </div>
 
@@ -2738,7 +2739,7 @@
                     </div>
                   </div>
 
-                  <div style="margin-bottom:8px;">
+                  <div class="gyro-seg-full" style="margin-bottom:8px;">
                     ${renderSegmented("data-gyro-mode", [
                       { value: "off", label: "关闭" },
                       { value: "mouse", label: "模拟鼠标" },
@@ -2762,7 +2763,7 @@
                     `).join("")}
                   </div>
 
-                  <div style="margin-bottom:8px;">
+                  <div class="gyro-seg-full" style="margin-bottom:8px;">
                     ${renderSegmented("data-gyro-axis", [
                       { value: "yaw", label: "水平偏航 Yaw" },
                       { value: "roll", label: "方向盘 Roll" },
@@ -3881,12 +3882,14 @@
               const sensAvg = (((Number(gs.sensitivityX ?? 1.0)) + (Number(gs.sensitivityY ?? 1.0))) / 2).toFixed(1);
               return `
                 <div style="display:flex;flex-direction:column;gap:6px;">
-                  ${renderSegmented("data-gyro-mode", [
-                    { value: "off", label: "关闭" },
-                    { value: "mouse", label: "鼠标" },
-                    { value: "dsu", label: "DSU" },
-                    { value: "both", label: "双开" }
-                  ], gMode, "compact")}
+                  <div class="gyro-seg-full">
+                    ${renderSegmented("data-gyro-mode", [
+                      { value: "off", label: "关闭" },
+                      { value: "mouse", label: "鼠标" },
+                      { value: "dsu", label: "DSU" },
+                      { value: "both", label: "双开" }
+                    ], gMode, "compact")}
+                  </div>
                   <div class="qam-gyro-act-row">
                     ${[
                       { v: "lt", l: "LT" },
@@ -7675,9 +7678,10 @@
         badge.classList.toggle("live", !!live.mouseOutputActive);
       }
       if (rateBadge && live.sensorAvailable) {
+        const shortName = (live.sensorName || "BMI IMU").replace(/^Sensor\s+/i, "");
         rateBadge.textContent = live.sampleRateHz > 0
-          ? `${live.sensorName || "BMI IMU"} · ${live.sampleRateHz}Hz`
-          : `${live.sensorName || "BMI IMU"} · 就绪`;
+          ? `${shortName} · ${live.sampleRateHz}Hz`
+          : `${shortName} · 就绪`;
         rateBadge.classList.toggle("live", live.sampleRateHz > 0);
       }
     };
