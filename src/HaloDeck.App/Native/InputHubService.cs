@@ -72,7 +72,7 @@ public sealed class InputHubService : IDisposable
     private readonly GpdVendorHidMenuListener _vendorHidListener = new();
     private readonly GpdVendorHidMenuParser _rawHidParser = new();
     private bool _rawInputRegistered;
-    private bool _prevAsyncF13Down;
+    private volatile bool _prevAsyncF13Down;
     private volatile KeyCaptureDiagnosticSession? _activeDiagSession;
 
     public bool LastRegisterF13Success { get; private set; }
@@ -409,7 +409,16 @@ public sealed class InputHubService : IDisposable
     {
         if (e.Mode == PowerModes.Resume)
         {
+            _prevAsyncF13Down = false;
             ReinstallKeyboardHook();
+            if (_uiDispatcher is not null && !_uiDispatcher.CheckAccess())
+            {
+                _uiDispatcher.BeginInvoke(RegisterGlobalHotkeys);
+            }
+            else
+            {
+                RegisterGlobalHotkeys();
+            }
         }
     }
 

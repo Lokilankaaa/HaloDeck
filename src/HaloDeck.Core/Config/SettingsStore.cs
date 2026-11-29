@@ -36,6 +36,7 @@ public sealed class SettingsStore
             string raw = File.ReadAllText(_settingsPath);
             bool hasCustomTdp = raw.Contains("\"CustomTdpPresets\"", StringComparison.OrdinalIgnoreCase);
             bool hasBackHotkeySchema = raw.Contains("\"BackButtonHotkeysSchemaVersion\"", StringComparison.OrdinalIgnoreCase);
+            bool hasGuideMenuSchema = raw.Contains("\"GuideMenuButtonSchemaVersion\"", StringComparison.OrdinalIgnoreCase);
             var settings = JsonSerializer.Deserialize<AppSettings>(raw, JsonOptions) ?? new AppSettings();
             if (!hasBackHotkeySchema)
             {
@@ -43,6 +44,15 @@ public sealed class SettingsStore
                 // and silently hijacked GPD Win 5 firmware's built-in F14/F15 back-button signals.
                 settings.EnableBackButtonHotkeys = false;
                 settings.BackButtonHotkeysSchemaVersion = 1;
+            }
+            if (!hasGuideMenuSchema)
+            {
+                // One-time migration from <= v0.6.3.2 where the merged "机身菜单键呼出侧栏" toggle forced
+                // InterceptGuideMenuButton = true (or disabled F13 when users tried to turn off Guide).
+                // Decouple cleanly: keep physical mouse-toggle key (F13) enabled and default Guide (0x0400) off.
+                settings.InterceptPhysicalMenuButton = true;
+                settings.InterceptGuideMenuButton = false;
+                settings.GuideMenuButtonSchemaVersion = 1;
             }
             Normalize(settings, hasCustomTdp);
             return settings;

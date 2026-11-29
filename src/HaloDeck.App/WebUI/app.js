@@ -2855,7 +2855,7 @@
       `硬件守护与驱动: HaloDeckHardwareSvc running=${!!hw.serviceRunning} v${hw.daemonVersion || 0} | PawnIO/SMU=${!!hw.smuReady} | EC=${!!hw.ecReady}`,
       `功耗与散热: TDP=${settings.currentTdpWatts || 40}W (PM SPL=${hw.hwStapmLimitWatts ?? "--"}W) | Fan=${settings.fanMode || "auto"} (${hw.fanRpm || 0} RPM)`,
       `显示与显存: ${sys.screenWidth || 1920}x${sys.screenHeight || 1080}@${sys.refreshRateHz || 120}Hz${sys.isDynamicRefreshRate ? " DRR" : ""} | VRAM=${vramTotalGb}GB | RAM=${sys.totalRamGb || "--"}GB`,
-      `手柄与菜单键: connected=${!!gpd.connected} FW=X${gpd.firmwareX || "?"}/K${gpd.firmwareK || "?"} | 0xFF00/F13=${settings.interceptPhysicalMenuButton !== false} | Guide=${settings.interceptGuideMenuButton !== false}`,
+      `手柄与菜单键: connected=${!!gpd.connected} FW=X${gpd.firmwareX || "?"}/K${gpd.firmwareK || "?"} | 0xFF00/F13=${settings.interceptPhysicalMenuButton !== false} | Guide=${settings.interceptGuideMenuButton === true}`,
       `核心组件 (${installedComps.length}/${comps.length}, 默认 ${settings.activeOptiScalerSlot || "OptiScalerNightly"}): ${installedComps.join(", ") || "无"}`,
       `社区插件 (${enabledPlugins.length}/${plugins.length} 已启用): ${enabledPlugins.join(", ") || "无"}`,
       `全局下载线路: ${mirror.prefix || "GitHub 官方直连"}`
@@ -2909,7 +2909,7 @@
       const insButtons = Array.isArray(settings.insertGamepadCombo?.buttons) ? settings.insertGamepadCombo.buttons : ["BACK", "START"];
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
       const interceptMenuBtn = settings.interceptPhysicalMenuButton !== false;
-      const interceptGuideBtn = settings.interceptGuideMenuButton !== false;
+      const interceptGuideBtn = !!settings.interceptGuideMenuButton;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
 
       paneHtml = `
@@ -2978,10 +2978,10 @@
           <div class="cw-group">
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
               <div class="cw-row-copy">
-                <span class="cw-row-title">机身菜单键呼出侧栏</span>
-                <span class="cw-row-sub">短按机身快捷菜单键直接呼出或收起 HaloDeck 快捷侧栏，保留长按与 Steam 组合键原生功能</span>
+                <span class="cw-row-title">机身切换鼠标键呼出侧栏</span>
+                <span class="cw-row-sub">短按机身切换鼠标键直接呼出或收起 HaloDeck 快捷侧栏，不占用手柄 Menu 键</span>
               </div>
-              ${renderSwitch("swPhysicalMenuQam", interceptMenuBtn || interceptGuideBtn)}
+              ${renderSwitch("swPhysicalMenuQam", interceptMenuBtn)}
             </div>
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -3049,6 +3049,13 @@
                 </div>
               </div>
               <div class="cw-group">
+                <div class="cw-row" style="min-height:40px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">手柄 Menu / Guide 键呼出侧栏</span>
+                    <span class="cw-row-sub">默认关闭；开启后单独短按手柄 Menu / Guide 键也可呼出侧栏（保留长按与组合键功能）</span>
+                  </div>
+                  ${renderSwitch("swInterceptGuideBtn", interceptGuideBtn)}
+                </div>
                 <div class="cw-row" style="min-height:40px;padding:8px 12px;">
                   <div class="cw-row-copy">
                     <span class="cw-row-title">启用背键快捷热键 (F14–F16)</span>
@@ -3385,7 +3392,7 @@
         <div class="settings-section-head">
           <div>
             <h2>更新与诊断</h2>
-            <p>版本更新、全局下载线路配置、问题反馈与实体菜单键抓包诊断</p>
+            <p>版本更新、全局下载线路配置、问题反馈与实体按键抓包诊断</p>
           </div>
         </div>
 
@@ -3483,11 +3490,11 @@
           <div class="cw-group">
             <div class="cw-row" style="min-height:44px;padding:8px 12px;">
               <div class="cw-row-copy">
-                <span class="cw-row-title">5 秒实体菜单键信号抓包</span>
-                <span class="cw-row-sub">实时采集 GPD 0xFF00 HID / RawInput / XInputEx 原始报文，用于排查实体菜单键触发</span>
+                <span class="cw-row-title">5 秒实体按键信号抓包</span>
+                <span class="cw-row-sub">实时采集 GPD 0xFF00 HID / RawInput / XInputEx 原始报文，用于排查切换鼠标键与实体按键触发</span>
               </div>
               <button id="btnMenuKeyDiag" class="btn btn-sm ${state.menuKeyDiagRunning ? "btn-primary" : ""}" data-focusable="true" ${state.menuKeyDiagRunning ? "disabled" : ""}>
-                ${state.menuKeyDiagRunning ? `抓包中 (${state.menuKeyDiagSecLeft || 5}s)... 请按菜单键` : "开始 5 秒抓包"}
+                ${state.menuKeyDiagRunning ? `抓包中 (${state.menuKeyDiagSecLeft || 5}s)... 请按切换鼠标键` : "开始 5 秒抓包"}
               </button>
             </div>
 
@@ -3500,7 +3507,7 @@
                     <div class="diag-capture-head">
                       <span class="diag-capture-title">正在监听实体按键原始信号（剩余 ${state.menuKeyDiagSecLeft || 5}s）...</span>
                     </div>
-                    <div class="diag-empty-hint">请在 5 秒内短按一次机身快捷菜单键（或 L4/R4），抓包期间已自动暂停侧栏弹出以免遮挡。</div>
+                    <div class="diag-empty-hint">请在 5 秒内短按一次机身切换鼠标键（或 L4/R4），抓包期间已自动暂停侧栏弹出以免遮挡。</div>
                   </div>
                 `;
               }
@@ -4498,7 +4505,7 @@
       const gpd = snap.gpdController || {};
       const draft = state.gpdDraft;
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
-      const physicalMenuQam = (settings.interceptPhysicalMenuButton !== false) || (settings.interceptGuideMenuButton !== false);
+      const physicalMenuQam = settings.interceptPhysicalMenuButton !== false;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
       const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
@@ -4531,7 +4538,7 @@
               <span>常用快捷开关</span>
             </div>
             <div class="cw-row qam-compact-row">
-              <span class="cw-row-title">机身菜单键呼出侧栏</span>
+              <span class="cw-row-title">切换鼠标键呼出侧栏</span>
               ${renderSwitch("swInterceptMenuBtn", physicalMenuQam)}
             </div>
             <div class="cw-row qam-compact-row">
@@ -6691,19 +6698,19 @@
     const togglePhysicalMenuQam = async () => {
       const s = state.snapshot?.settings;
       if (!s) return;
-      const curOn = (s.interceptPhysicalMenuButton !== false) || (s.interceptGuideMenuButton !== false);
+      const curOn = s.interceptPhysicalMenuButton !== false;
       const next = !curOn;
-      await rpc("saveSettings", { ...s, interceptPhysicalMenuButton: next, interceptGuideMenuButton: next });
-      showToast(next ? "已开启机身菜单键短按呼出快捷侧栏" : "已关闭机身菜单键呼出侧栏", "info");
+      await rpc("saveSettings", { ...s, interceptPhysicalMenuButton: next });
+      showToast(next ? "已开启机身切换鼠标键短按呼出快捷侧栏" : "已关闭机身切换鼠标键呼出侧栏", "info");
     };
     document.getElementById("swPhysicalMenuQam")?.addEventListener("click", togglePhysicalMenuQam);
     document.getElementById("swInterceptMenuBtn")?.addEventListener("click", togglePhysicalMenuQam);
     document.getElementById("swInterceptGuideBtn")?.addEventListener("click", async () => {
       const s = state.snapshot?.settings;
       if (!s) return;
-      const next = s.interceptGuideMenuButton === false;
+      const next = !s.interceptGuideMenuButton;
       await rpc("saveSettings", { ...s, interceptGuideMenuButton: next });
-      showToast(next ? "已开启手柄菜单 / Guide 键 (0x0400) 单独短按呼出侧栏" : "已关闭手柄 Guide 键 (0x0400) 接管", "info");
+      showToast(next ? "已开启手柄 Menu / Guide 键短按呼出侧栏" : "已关闭手柄 Menu / Guide 键接管", "info");
     });
     document.getElementById("btnMenuKeyDiag")?.addEventListener("click", async () => {
       if (state.menuKeyDiagRunning) return;
@@ -6711,7 +6718,7 @@
       state.menuKeyDiagSecLeft = 5;
       state.menuKeyDiagReport = null;
       render();
-      showToast("开始 5 秒抓包：请立即短按一次机身快捷菜单键", "info");
+      showToast("开始 5 秒抓包：请立即短按一次机身切换鼠标键", "info");
       const timer = setInterval(() => {
         if (!state.menuKeyDiagRunning) {
           clearInterval(timer);
@@ -6719,7 +6726,7 @@
         }
         state.menuKeyDiagSecLeft = Math.max(1, (state.menuKeyDiagSecLeft || 1) - 1);
         const btn = document.getElementById("btnMenuKeyDiag");
-        if (btn) btn.textContent = `抓包中 (${state.menuKeyDiagSecLeft}s)... 请按菜单键`;
+        if (btn) btn.textContent = `抓包中 (${state.menuKeyDiagSecLeft}s)... 请按切换鼠标键`;
         const ttl = document.querySelector("#menuKeyDiagPanel .diag-capture-title");
         if (ttl) ttl.textContent = `正在监听实体按键原始信号（剩余 ${state.menuKeyDiagSecLeft}s）...`;
       }, 1000);
