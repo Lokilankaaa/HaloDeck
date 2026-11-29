@@ -5621,6 +5621,10 @@ body[data-theme="frost"] .diag-log-trigger {
   gap: 12px;
 }
 
+.settings-pane-scroll > * {
+  flex-shrink: 0;
+}
+
 .settings-section-head {
   display: flex;
   align-items: center;
@@ -5650,6 +5654,7 @@ body[data-theme="frost"] .diag-log-trigger {
 }
 
 .settings-disclosure-card {
+  flex-shrink: 0;
   overflow: hidden;
 }
 

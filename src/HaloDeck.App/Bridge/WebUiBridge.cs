@@ -1486,6 +1486,7 @@ public sealed class WebUiBridge : IDisposable
                               updated.RunAsAdministrator != _settings.RunAsAdministrator;
         _settings = updated;
         _settings.BackButtonHotkeysSchemaVersion = 1;
+        _settings.GuideMenuButtonSchemaVersion = 1;
         _settingsStore.Save(_settings);
         if (backHotkeyToggledOn && CollectAssignedBackButtonFnCodes(_gpdController.CachedConfig).Count == 0)
         {

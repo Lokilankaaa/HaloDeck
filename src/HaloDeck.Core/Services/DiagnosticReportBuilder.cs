@@ -45,7 +45,7 @@ public sealed class DiagnosticReportInput
     public string GpdFirmwareX { get; set; } = string.Empty;
     public string GpdFirmwareK { get; set; } = string.Empty;
     public bool InterceptPhysicalMenuButton { get; set; } = true;
-    public bool InterceptGuideMenuButton { get; set; } = true;
+    public bool InterceptGuideMenuButton { get; set; } = false;
     public string ActiveOptiScalerSlot { get; set; } = nameof(ComponentSlot.OptiScalerNightly);
     public string DownloadMirrorPrefix { get; set; } = string.Empty;
     public string UserDataDirectory { get; set; } = string.Empty;
