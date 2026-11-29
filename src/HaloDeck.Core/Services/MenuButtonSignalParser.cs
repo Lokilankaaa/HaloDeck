@@ -164,7 +164,7 @@ public sealed class KeyCaptureDiagnosticSession
         sb.AppendLine("=== HaloDeck 实体菜单键抓包诊断报告 ===");
         sb.AppendLine($"抓包时长: {durationMs} ms | 捕获事件数: {snapshot.Count}");
         sb.AppendLine($"HaloDeck 权限: {(env.SelfElevated ? "管理员 (High IL)" : "普通用户态 (Medium IL)")}");
-        sb.AppendLine($"硬件开关: 菜单键拦截={(env.InterceptPhysicalMenuButton ? "开" : "关")} | Guide(0x0400)={(env.InterceptGuideMenuButton ? "开" : "关")}");
+        sb.AppendLine($"硬件开关: 切换鼠标键(F13)拦截={(env.InterceptPhysicalMenuButton ? "开" : "关")} | Guide(0x0400)={(env.InterceptGuideMenuButton ? "开" : "关")}");
         sb.AppendLine($"GPD Vendor HID (0xFF00): {(env.GpdVendorHidConnected ? $"已连接 ({env.GpdVendorHidDevice})" : $"未连接 ({(string.IsNullOrWhiteSpace(env.GpdVendorHidError) ? "未找到设备" : env.GpdVendorHidError)})")}");
         sb.AppendLine($"RegisterHotKey(F13): {(env.RegisterHotKeyF13Ok ? "注册成功" : $"被占用或失败 (Win32={env.RegisterHotKeyF13Error})")}");
         sb.AppendLine($"WH_KEYBOARD_LL 钩子: {(env.KeyboardHookInstalled ? $"运行中 (handle=0x{env.KeyboardHookHandle:X}, 累计命中={env.KeyboardHookHitCount}次)" : $"未安装/失败 (Win32={env.KeyboardHookLastError})")}");
