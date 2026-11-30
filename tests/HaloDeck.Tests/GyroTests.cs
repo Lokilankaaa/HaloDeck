@@ -301,6 +301,44 @@ public sealed class GyroTests : IDisposable
     }
 
     [Fact]
+    public void GyroSignalProcessor_SelectSampleSource_NeverFreezesWhenCallbacksStopOrNeverFire()
+    {
+        // Regression for ACPI\BMI0160\1: before callbacks ever arrive, obey brief initial grace then continuously PollGetData
+        Assert.Equal(SensorSampleSource.WaitForCallback, GyroSignalProcessor.SelectSampleSource(false, long.MaxValue, 50));
+        Assert.Equal(SensorSampleSource.PollGetData, GyroSignalProcessor.SelectSampleSource(false, long.MaxValue, 150));
+        Assert.Equal(SensorSampleSource.PollGetData, GyroSignalProcessor.SelectSampleSource(false, long.MaxValue, 1800));
+
+        // When a real OnDataUpdated callback arrives recently (<120ms), use cache
+        Assert.Equal(SensorSampleSource.UseCallbackCache, GyroSignalProcessor.SelectSampleSource(true, 10, 500));
+
+        // If callbacks later stop firing (>=120ms stale), drop back to PollGetData instead of freezing the last sample
+        Assert.Equal(SensorSampleSource.PollGetData, GyroSignalProcessor.SelectSampleSource(true, 120, 500));
+        Assert.Equal(SensorSampleSource.PollGetData, GyroSignalProcessor.SelectSampleSource(true, 1000, 1500));
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_EvaluateMouseOutputGate_AllowsHoldInUiAndPausesContinuousModes()
+    {
+        // 1. Disabled / trigger released / recording always suppress output without UI-focus pause badge
+        Assert.Equal(new GyroMouseGateResult(false, false), GyroSignalProcessor.EvaluateMouseOutputGate(false, true, false, false, "lt", "hold"));
+        Assert.Equal(new GyroMouseGateResult(false, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, false, false, false, "lt", "hold"));
+        Assert.Equal(new GyroMouseGateResult(false, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, true, true, "lt", "hold"));
+
+        // 2. Hold trigger (LT / custom F17) stays active even inside HaloDeck UI for live sensitivity testing
+        Assert.Equal(new GyroMouseGateResult(true, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, true, false, "lt", "hold"));
+        Assert.Equal(new GyroMouseGateResult(true, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, true, false, "vk:0x80", "hold"));
+
+        // 3. Continuous modes (always / hold_pause / toggle) pause cleanly while UI is focused and resume in game/desktop
+        Assert.Equal(new GyroMouseGateResult(false, true), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, true, false, "always", "hold"));
+        Assert.Equal(new GyroMouseGateResult(false, true), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, true, false, "lt", "hold_pause"));
+        Assert.Equal(new GyroMouseGateResult(false, true), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, true, false, "vk:0x80", "toggle"));
+
+        Assert.Equal(new GyroMouseGateResult(true, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, false, false, "always", "hold"));
+        Assert.Equal(new GyroMouseGateResult(true, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, false, false, "lt", "hold_pause"));
+        Assert.Equal(new GyroMouseGateResult(true, false), GyroSignalProcessor.EvaluateMouseOutputGate(true, true, false, false, "vk:0x80", "toggle"));
+    }
+
+    [Fact]
     public void GyroSignalProcessor_ResolveEffectiveSettings_AppliesPerGameOverrideAndScale()
     {
         var global = new GyroSettings
