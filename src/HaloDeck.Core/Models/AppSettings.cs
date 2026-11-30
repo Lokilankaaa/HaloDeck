@@ -37,6 +37,7 @@ public sealed class GyroSettings
     public double Smoothing { get; set; } = 0.25;           // 0.0 ~ 0.85
     public bool InvertX { get; set; } = false;
     public bool InvertY { get; set; } = false;
+    public bool SwapXY { get; set; } = true;
     public int DsuPort { get; set; } = 26760;               // 1024 ~ 65535
     public double BiasX { get; set; } = 0.0;
     public double BiasY { get; set; } = 0.0;

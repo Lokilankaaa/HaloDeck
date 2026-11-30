@@ -2917,6 +2917,7 @@
       smoothing: Math.max(0, Math.min(0.85, Number(raw.smoothing ?? 0.25) || 0)),
       invertX: !!raw.invertX,
       invertY: !!raw.invertY,
+      swapXY: raw.swapXY !== false,
       dsuPort: Math.max(1024, Math.min(65535, Number(raw.dsuPort || 26760) || 26760)),
       biasX: Number(raw.biasX || 0),
       biasY: Number(raw.biasY || 0),
@@ -3212,6 +3213,7 @@
                 <div class="gyro-axis-right">
                   <button id="btnGyroInvertX" class="pill-btn small ${gyro.invertX ? "active" : ""}" data-focusable="true">反转 X</button>
                   <button id="btnGyroInvertY" class="pill-btn small ${gyro.invertY ? "active" : ""}" data-focusable="true">反转 Y</button>
+                  <button id="btnGyroSwapXY" class="pill-btn small ${gyro.swapXY ? "active" : ""}" data-focusable="true">交换 X/Y</button>
                 </div>
               </div>
             ` : ""}
@@ -7281,6 +7283,9 @@
     });
     document.getElementById("btnGyroInvertY")?.addEventListener("click", () => {
       commitGyroPatch({ invertY: !getGyroSettings().invertY }, false);
+    });
+    document.getElementById("btnGyroSwapXY")?.addEventListener("click", () => {
+      commitGyroPatch({ swapXY: !getGyroSettings().swapXY }, false);
     });
 
     const wireGyroRange = (id, computePatch, updateLabel) => {

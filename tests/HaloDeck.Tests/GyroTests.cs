@@ -25,6 +25,7 @@ public sealed class GyroTests : IDisposable
         Assert.Equal(0.25, defaults.Smoothing);
         Assert.False(defaults.InvertX);
         Assert.False(defaults.InvertY);
+        Assert.True(defaults.SwapXY);
         Assert.Equal(26760, defaults.DsuPort);
 
         var opts = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -117,6 +118,7 @@ public sealed class GyroTests : IDisposable
             SensitivityY = 1.0,
             DeadzoneDegPerSec = 1.0,
             Smoothing = 0.0,
+            SwapXY = false,
             BiasX = 0.2,
             BiasY = -0.3,
             BiasZ = 0.1
@@ -450,6 +452,57 @@ public sealed class GyroTests : IDisposable
 
         clientReq[20] ^= 0xFF; // corrupt payload without updating CRC
         Assert.False(DsuProtocolCodec.TryParseClientPacket(clientReq, out _));
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_SwapXY_MapsAxesAndPreservesRawSensorBias()
+    {
+        var proc = new GyroSignalProcessor();
+        var cfg = new GyroSettings
+        {
+            Mode = "mouse",
+            HorizontalAxis = "yaw",
+            SensitivityX = 1.0,
+            SensitivityY = 1.0,
+            DeadzoneDegPerSec = 0.0,
+            Smoothing = 0.0,
+            SwapXY = true,
+            BiasX = 0.4,
+            BiasY = -0.6,
+            BiasZ = 0.2
+        };
+
+        // 1. Resting raw sensor reading equals stored raw bias: zero output regardless of SwapXY
+        var restSwapped = proc.ProcessSample(0.4, -0.6, 0.2, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(0, restSwapped.Dx);
+        Assert.Equal(0, restSwapped.Dy);
+        Assert.Equal(0.0, restSwapped.FilteredPitchDegPerSec, 6);
+        Assert.Equal(0.0, restSwapped.FilteredYawDegPerSec, 6);
+
+        proc.ResetFilterState();
+        cfg.SwapXY = false;
+        var restNative = proc.ProcessSample(0.4, -0.6, 0.2, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(0, restNative.Dx);
+        Assert.Equal(0, restNative.Dy);
+        Assert.Equal(0.0, restNative.FilteredPitchDegPerSec, 6);
+        Assert.Equal(0.0, restNative.FilteredYawDegPerSec, 6);
+
+        // 2. Pure raw X excitation (adjX = +10, adjY = 0) drives yaw when SwapXY=true and pitch when SwapXY=false
+        proc.ResetFilterState();
+        cfg.SwapXY = true;
+        var swappedX = proc.ProcessSample(10.4, -0.6, 0.2, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(0.0, swappedX.FilteredPitchDegPerSec, 6);
+        Assert.Equal(-10.0, swappedX.FilteredYawDegPerSec, 6);
+        Assert.Equal(-1, swappedX.Dx);
+        Assert.Equal(0, swappedX.Dy);
+
+        proc.ResetFilterState();
+        cfg.SwapXY = false;
+        var nativeX = proc.ProcessSample(10.4, -0.6, 0.2, 0.01, cfg, mouseOutputActive: true);
+        Assert.Equal(10.0, nativeX.FilteredPitchDegPerSec, 6);
+        Assert.Equal(0.0, nativeX.FilteredYawDegPerSec, 6);
+        Assert.Equal(0, nativeX.Dx);
+        Assert.NotEqual(0, nativeX.Dy);
     }
 
     private static byte[] BuildClientDataSubscriptionPacket(byte slot)
