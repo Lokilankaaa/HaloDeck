@@ -8,6 +8,19 @@ using Microsoft.Win32;
 
 namespace HaloDeck.App.Native;
 
+public sealed record GamepadInputSnapshot(
+    bool Connected,
+    ushort Buttons,
+    byte LeftTrigger,
+    byte RightTrigger,
+    short ThumbLX,
+    short ThumbLY,
+    short ThumbRX,
+    short ThumbRY)
+{
+    public static readonly GamepadInputSnapshot Empty = new(false, 0, 0, 0, 0, 0, 0, 0);
+}
+
 public sealed class InputHubService : IDisposable
 {
     public const int HotkeyQamId = 0x5101;
@@ -44,8 +57,10 @@ public sealed class InputHubService : IDisposable
     private volatile bool _recordingBackButtonGamepad;
     private volatile bool _recordBackWaitRelease;
     private readonly HashSet<ushort> _recordedBackButtonCodes = new();
+    private volatile bool _recordingGyroTrigger;
     private volatile string? _activeUiTarget;
     private volatile bool _gamepadMouseModeEnabled;
+    private volatile GamepadInputSnapshot _latestGamepadSnapshot = GamepadInputSnapshot.Empty;
     private bool _mouseLeftHeld;
     private bool _mouseRightHeld;
     private double _mouseCarryX;
@@ -128,6 +143,21 @@ public sealed class InputHubService : IDisposable
         }
     }
     public bool IsUiActive => !string.IsNullOrEmpty(_activeUiTarget);
+    public GamepadInputSnapshot LatestGamepadSnapshot => _latestGamepadSnapshot;
+
+    public bool IsRecordingGyroTrigger
+    {
+        get => _recordingGyroTrigger;
+        set
+        {
+            if (_recordingGyroTrigger == value) return;
+            _recordingGyroTrigger = value;
+            if (!value)
+            {
+                SuppressUntilGamepadRelease();
+            }
+        }
+    }
 
     public void SuppressUntilGamepadRelease()
     {
@@ -1002,6 +1032,16 @@ public sealed class InputHubService : IDisposable
 
                 if (XInputInterop.TryGetCombinedGamepadState(out var gamepad, out int count))
                 {
+                    _latestGamepadSnapshot = new GamepadInputSnapshot(
+                        true,
+                        gamepad.wButtons,
+                        gamepad.bLeftTrigger,
+                        gamepad.bRightTrigger,
+                        gamepad.sThumbLX,
+                        gamepad.sThumbLY,
+                        gamepad.sThumbRX,
+                        gamepad.sThumbRY);
+
                     if (count != ConnectedControllerCount)
                     {
                         ConnectedControllerCount = count;
@@ -1218,7 +1258,7 @@ public sealed class InputHubService : IDisposable
 
                     // 3. When HaloDeck UI is active, translate buttons + sticks to UI navigation;
                     //    otherwise if Desktop Mouse Mode is enabled, drive pointer/wheel/clicks.
-                    if (IsUiActive && !_suppressNavigationUntilRelease)
+                    if (IsUiActive && !_suppressNavigationUntilRelease && !_recordingGyroTrigger)
                     {
                         var pressed = buttons & ~_prevButtons;
                         DispatchButtonAction(pressed, XInputButtons.A, "A");
@@ -1247,7 +1287,7 @@ public sealed class InputHubService : IDisposable
                             _prevButtons.HasFlag(XInputButtons.DPadRight),
                             now);
                     }
-                    else if (!IsUiActive && _gamepadMouseModeEnabled && !_suppressNavigationUntilRelease)
+                    else if (!IsUiActive && _gamepadMouseModeEnabled && !_suppressNavigationUntilRelease && !_recordingGyroTrigger)
                     {
                         ProcessDesktopMouseTick(gamepad, buttons);
                     }
@@ -1256,6 +1296,7 @@ public sealed class InputHubService : IDisposable
                 }
                 else if (ConnectedControllerCount != 0)
                 {
+                    _latestGamepadSnapshot = GamepadInputSnapshot.Empty;
                     ConnectedControllerCount = 0;
                     _prevButtons = XInputButtons.None;
                     _suppressNavigationUntilRelease = false;
