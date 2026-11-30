@@ -71,6 +71,8 @@ public sealed class WebUiBridge : IDisposable
     private string? _selectedInspectGameId;
 
     private bool? _lastObservedAcOnline;
+    private bool? _pendingAcOnline;
+    private int _pendingAcConfirmCount;
     private string? _appliedProfileGameId;
     private int? _preProfileRefreshRateHz;
     private bool? _preProfileDynamicRefreshRate;
@@ -85,6 +87,9 @@ public sealed class WebUiBridge : IDisposable
     private readonly SemaphoreSlim _tdpFastGate = new(1, 1);
     private readonly SemaphoreSlim _brightFastGate = new(1, 1);
     private readonly SemaphoreSlim _volFastGate = new(1, 1);
+    private readonly TdpLockReconciler _tdpReconciler = new();
+    private bool _wasHardwareServiceReady;
+    private DateTime _lastPollTickUtc = DateTime.MinValue;
     private readonly object _saveLock = new();
     private CancellationTokenSource? _saveCts;
 
@@ -157,6 +162,11 @@ public sealed class WebUiBridge : IDisposable
 
         _pluginHost.PluginBackendEvent += (pluginId, eventName, data) =>
             BroadcastEvent("pluginEvent", new { pluginId, eventName, data });
+
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+        }
     }
 
     public AppSettings Settings => _settings;
@@ -202,8 +212,32 @@ public sealed class WebUiBridge : IDisposable
         _xinputIsolator.RestoreAll();
     }
 
+    public void NotifySystemPowerResume(string source)
+    {
+        if (IsVerifyOrCaptureCliRun)
+        {
+            return;
+        }
+
+        _tdpReconciler.NotifyPowerResume(DateTime.UtcNow, source);
+        _systemControl.InvalidatePowerSchemeCache();
+        _lastFanCurvePushUtc = DateTime.MinValue;
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            NotifySystemPowerResume("SystemEvents.Resume");
+        }
+    }
+
     public void Dispose()
     {
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
+        }
         _gyroService.Dispose();
         _pluginHost.Dispose();
         _pluginRegistry.Dispose();
@@ -419,6 +453,13 @@ public sealed class WebUiBridge : IDisposable
 
     public void PollRunningAndAutoInjectTick(bool runAutoInjectPass, bool uiVisible = true, bool osdVisible = false)
     {
+        DateTime nowUtc = DateTime.UtcNow;
+        if (!IsVerifyOrCaptureCliRun && TdpLockPolicy.IsSleepTimeGap(_lastPollTickUtc, nowUtc))
+        {
+            NotifySystemPowerResume("PollTimeGap");
+        }
+        _lastPollTickUtc = nowUtc;
+
         var updatedRunning = _runningTracker.Poll(_cachedGames, allowBackgroundScan: uiVisible);
         bool changed = !Equals(updatedRunning?.Id, _runningGame?.Id) ||
                        updatedRunning?.IsCurrentlyRunning != _runningGame?.IsCurrentlyRunning ||
@@ -475,6 +516,12 @@ public sealed class WebUiBridge : IDisposable
 
         // Handle per-game performance profile & AC/Battery power linkage transitions
         ApplyDynamicPowerAutomation(sys, updatedRunning);
+
+        // Ensure hardware SMU TDP lock stays active on startup, after sleep/hibernate resume, and on SMU drift
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            ReconcileHardwareTdpLock(sys, updatedRunning, nowUtc);
+        }
 
         // Notify enabled plugins subscribed to game lifecycle events & reap idle plugin backends
         DispatchPluginGameLifecycleTransitions(updatedRunning);
@@ -575,11 +622,20 @@ public sealed class WebUiBridge : IDisposable
                     : _settings.CurrentTdpWatts;
                 if (sys.HardwareService.ServiceRunning)
                 {
-                    int slowFallback = _settings.UnlockThreeStagePower ? _settings.SlowPptWatts : fallbackWatts;
-                    int fastFallback = _settings.UnlockThreeStagePower
-                        ? _settings.FastPptWatts
-                        : (_settings.FlatPowerLock ? fallbackWatts : Math.Min(140, fallbackWatts + 2));
-                    _systemControl.HardwareClient.SetTdp(fallbackWatts, slowFallback, fastFallback);
+                    var fallbackTarget = TdpLockPolicy.ComputeStageLimits(
+                        fallbackWatts,
+                        _settings.FlatPowerLock,
+                        _settings.UnlockThreeStagePower,
+                        _settings.SlowPptWatts,
+                        _settings.FastPptWatts);
+                    var (okFallback, _, _) = _systemControl.HardwareClient.SetTdp(
+                        fallbackTarget.StapmWatts,
+                        fallbackTarget.SlowWatts,
+                        fallbackTarget.FastWatts);
+                    if (okFallback)
+                    {
+                        _tdpReconciler.RecordApplied(DateTime.UtcNow, fallbackTarget);
+                    }
                 }
                 SyncGyroEffectiveProfile(null);
             }
@@ -600,8 +656,20 @@ public sealed class WebUiBridge : IDisposable
                 }
                 if (sys.HardwareService.ServiceRunning && prof.TdpWatts is >= 8 and <= 120)
                 {
-                    int fastProf = _settings.FlatPowerLock ? prof.TdpWatts : Math.Min(140, prof.TdpWatts + 2);
-                    _systemControl.HardwareClient.SetTdp(prof.TdpWatts, prof.TdpWatts, fastProf);
+                    var profTarget = TdpLockPolicy.ComputeStageLimits(
+                        prof.TdpWatts,
+                        _settings.FlatPowerLock,
+                        unlockThreeStagePower: false,
+                        prof.TdpWatts,
+                        prof.TdpWatts);
+                    var (okProf, _, _) = _systemControl.HardwareClient.SetTdp(
+                        profTarget.StapmWatts,
+                        profTarget.SlowWatts,
+                        profTarget.FastWatts);
+                    if (okProf)
+                    {
+                        _tdpReconciler.RecordApplied(DateTime.UtcNow, profTarget);
+                    }
                 }
                 SyncGyroEffectiveProfile(running);
                 string hzTag = prof.RefreshRateHz == -1 ? " · 动态Hz" : (prof.RefreshRateHz > 0 ? $" · {prof.RefreshRateHz}Hz" : "");
@@ -619,34 +687,143 @@ public sealed class WebUiBridge : IDisposable
             }
         }
 
-        // 2. AC/Battery Power Linkage when not overridden by an active per-game TDP profile
-        if (_lastObservedAcOnline != sys.IsAcOnline)
+        // 2. AC/Battery Power Linkage when not overridden by an active per-game TDP profile.
+        // Require 2 consecutive polls (~1.6s) on an AC/Battery flip so transient USB-C PD renegotiation
+        // blips during Modern Standby wake never spuriously overwrite the user's manual TDP.
+        if (_lastObservedAcOnline is null)
         {
-            bool isInitial = _lastObservedAcOnline is null;
             _lastObservedAcOnline = sys.IsAcOnline;
-
-            bool hasActiveGameTdp = _appliedProfileGameId is not null &&
-                                    _settings.PerGameProfiles.TryGetValue(_appliedProfileGameId, out var gp) &&
-                                    gp.Enabled;
-
-            if (!isInitial && _settings.PowerLinkageEnabled && !hasActiveGameTdp)
+            _pendingAcOnline = null;
+            _pendingAcConfirmCount = 0;
+        }
+        else if (_lastObservedAcOnline == sys.IsAcOnline)
+        {
+            _pendingAcOnline = null;
+            _pendingAcConfirmCount = 0;
+        }
+        else
+        {
+            if (_pendingAcOnline == sys.IsAcOnline)
             {
-                int targetWatts = sys.IsAcOnline ? _settings.AcTdpWatts : _settings.BatteryTdpWatts;
-                _settings.CurrentTdpWatts = targetWatts;
-                _settingsStore.Save(_settings);
-                if (sys.HardwareService.ServiceRunning)
-                {
-                    _systemControl.HardwareClient.SetTdp(targetWatts);
-                }
-                BroadcastEvent("toast", new
-                {
-                    kind = "info",
-                    message = sys.IsAcOnline
-                        ? $"已切换至外接电源模式 · TDP 自动调至 {targetWatts}W"
-                        : $"已切换至电池续航模式 · TDP 自动调至 {targetWatts}W"
-                });
-                BroadcastStateSnapshot();
+                _pendingAcConfirmCount++;
             }
+            else
+            {
+                _pendingAcOnline = sys.IsAcOnline;
+                _pendingAcConfirmCount = 1;
+            }
+
+            if (_pendingAcConfirmCount >= 2)
+            {
+                _lastObservedAcOnline = sys.IsAcOnline;
+                _pendingAcOnline = null;
+                _pendingAcConfirmCount = 0;
+
+                bool hasActiveGameTdp = _appliedProfileGameId is not null &&
+                                        _settings.PerGameProfiles.TryGetValue(_appliedProfileGameId, out var gp) &&
+                                        gp.Enabled;
+
+                if (_settings.PowerLinkageEnabled && !hasActiveGameTdp)
+                {
+                    int targetWatts = sys.IsAcOnline ? _settings.AcTdpWatts : _settings.BatteryTdpWatts;
+                    _settings.CurrentTdpWatts = targetWatts;
+                    _settingsStore.Save(_settings);
+                    if (sys.HardwareService.ServiceRunning)
+                    {
+                        var linkTarget = TdpLockPolicy.ComputeStageLimits(
+                            targetWatts,
+                            _settings.FlatPowerLock,
+                            _settings.UnlockThreeStagePower,
+                            _settings.SlowPptWatts,
+                            _settings.FastPptWatts);
+                        var (okLink, _, _) = _systemControl.HardwareClient.SetTdp(
+                            linkTarget.StapmWatts,
+                            linkTarget.SlowWatts,
+                            linkTarget.FastWatts);
+                        if (okLink)
+                        {
+                            _tdpReconciler.RecordApplied(DateTime.UtcNow, linkTarget);
+                        }
+                    }
+                    BroadcastEvent("toast", new
+                    {
+                        kind = "info",
+                        message = sys.IsAcOnline
+                            ? $"已切换至外接电源模式 · TDP 自动调至 {targetWatts}W"
+                            : $"已切换至电池续航模式 · TDP 自动调至 {targetWatts}W"
+                    });
+                    BroadcastStateSnapshot();
+                }
+            }
+        }
+    }
+
+    private void ReconcileHardwareTdpLock(SystemControlState sys, GameEntry? running, DateTime nowUtc)
+    {
+        if (!(sys.HardwareService.ServiceRunning && sys.HardwareService.SmuReady))
+        {
+            _wasHardwareServiceReady = false;
+            return;
+        }
+
+        if (!_wasHardwareServiceReady)
+        {
+            _wasHardwareServiceReady = true;
+            _tdpReconciler.RequestInitialSync();
+        }
+
+        var target = TdpLockPolicy.ResolveEffectiveTarget(_settings, running, sys.IsAcOnline);
+        bool daemonUnlocked = sys.HardwareService.DaemonVersion >= 5 && !sys.HardwareService.TdpLockActive;
+        var decision = _tdpReconciler.Evaluate(
+            nowUtc,
+            target,
+            sys.HardwareService.HwStapmLimitWatts,
+            sys.HardwareService.HwSlowLimitWatts,
+            sys.HardwareService.HwFastLimitWatts,
+            forceSyncRequired: daemonUnlocked);
+        if (!decision.ShouldApply)
+        {
+            return;
+        }
+
+        if (!_tdpFastGate.Wait(0))
+        {
+            return;
+        }
+
+        try
+        {
+            target = TdpLockPolicy.ResolveEffectiveTarget(_settings, _runningGame, sys.IsAcOnline);
+
+            var (ok, _, nextHw) = _systemControl.HardwareClient.SetTdp(
+                target.StapmWatts,
+                target.SlowWatts,
+                target.FastWatts);
+            if (!ok)
+            {
+                return;
+            }
+
+            _tdpReconciler.RecordApplied(
+                nowUtc,
+                target,
+                decision.Reason,
+                sys.HardwareService.HwStapmLimitWatts,
+                sys.HardwareService.HwSlowLimitWatts,
+                sys.HardwareService.HwFastLimitWatts);
+
+            sys.HardwareService.AppliedTdpWatts = nextHw.AppliedTdpWatts;
+            sys.HardwareService.AppliedSlowWatts = nextHw.AppliedSlowWatts;
+            sys.HardwareService.AppliedFastWatts = nextHw.AppliedFastWatts;
+            sys.HardwareService.TdpLockActive = nextHw.TdpLockActive;
+            sys.HardwareService.HwStapmLimitWatts = nextHw.HwStapmLimitWatts ?? nextHw.AppliedTdpWatts;
+            sys.HardwareService.HwSlowLimitWatts = nextHw.HwSlowLimitWatts ?? nextHw.AppliedSlowWatts;
+            sys.HardwareService.HwFastLimitWatts = nextHw.HwFastLimitWatts ?? nextHw.AppliedFastWatts;
+            OverlayHudUpdated?.Invoke();
+        }
+        finally
+        {
+            _tdpFastGate.Release();
         }
     }
 
@@ -791,6 +968,7 @@ public sealed class WebUiBridge : IDisposable
                 "cancelRecordGamepadCombo" => CancelRecordGamepadCombo(),
                 "beginRecordBackButton" => InvokeBeginRecordBackButton(),
                 "cancelRecordBackButton" => InvokeCancelRecordBackButton(),
+                "runMenuKeyDiagnostic" => await RunMenuKeyDiagnosticAsync(payload),
                 "sendInsertKey" => await TriggerInsertFromUiAsync(),
                 "toggleLiveFg" => await TriggerFgToggleFromUiAsync(),
                 "hideQam" => InvokeUiAction(() => RequestHideQam?.Invoke()),
@@ -849,6 +1027,11 @@ public sealed class WebUiBridge : IDisposable
                 "addPluginStoreUrl" => AddPluginStoreUrl(payload),
                 "removePluginStoreUrl" => RemovePluginStoreUrl(payload),
                 "updatePluginPreferences" => UpdatePluginPreferences(payload),
+                "setDownloadMirror" => SetDownloadMirror(payload),
+                "getDiagnosticReport" => BuildDiagnosticReport(),
+                "openLogsDirectory" => OpenLogsDirectory(),
+                "openUserDataDirectory" => OpenUserDataDirectory(),
+                "openComponentsDirectory" => OpenComponentsDirectory(),
                 "openExternalUrl" => OpenExternalUrl(payload),
                 "checkAppUpdate" => await CheckAppUpdateAsync(payload),
                 "downloadAndApplyAppUpdate" => await DownloadAndApplyAppUpdateAsync(payload),
@@ -885,6 +1068,10 @@ public sealed class WebUiBridge : IDisposable
             customExtensions = _componentManager.GetCustomExtensions(_settings.DisabledCustomDlls),
             settings = _settings,
             settingsFilePath = _settingsStore.SettingsFilePath,
+            userDataDirectory = HaloDeckPaths.ResolveAppDataRoot(),
+            logDirectory = HaloDeckPaths.ResolveLogsDirectory(),
+            componentsDirectory = _componentManager.ComponentsRoot,
+            dedicatedVramMb = DxgiVramDetector.TryDetectDedicatedVramMb(),
             proxyOptions = InjectionEngine.SupportedProxyNames,
             connectedControllers = _inputHub.ConnectedControllerCount,
             isElevated = Win32Interop.IsCurrentProcessElevated(),
@@ -1214,14 +1401,18 @@ public sealed class WebUiBridge : IDisposable
             throw new ArgumentException($"未知组件槽位: {slotStr}");
         }
 
-        var progress = new Progress<double>(pct =>
+        string mirrorPrefix = _settings.PluginDownloadMirrorPrefix;
+        return await Task.Run(async () =>
         {
-            BroadcastEvent("componentProgress", new { slot = slot.ToString(), percent = Math.Round(pct, 1) });
-        });
+            var progress = new ThrottledProgress(pct =>
+            {
+                BroadcastEvent("componentProgress", new { slot = slot.ToString(), percent = Math.Round(pct, 1) });
+            });
 
-        var info = await _componentManager.InstallOrUpdateAsync(slot, progress, _settings.PluginDownloadMirrorPrefix).ConfigureAwait(false);
-        BroadcastStateSnapshot();
-        return info;
+            var info = await _componentManager.InstallOrUpdateAsync(slot, progress, mirrorPrefix).ConfigureAwait(false);
+            BroadcastStateSnapshot();
+            return info;
+        }).ConfigureAwait(false);
     }
 
     private async Task<ComponentInfo?> ImportComponentFileAsync(JsonElement payload)
@@ -1317,6 +1508,7 @@ public sealed class WebUiBridge : IDisposable
                               updated.RunAsAdministrator != _settings.RunAsAdministrator;
         _settings = updated;
         _settings.BackButtonHotkeysSchemaVersion = 1;
+        _settings.GuideMenuButtonSchemaVersion = 1;
         _settingsStore.Save(_settings);
         if (backHotkeyToggledOn && CollectAssignedBackButtonFnCodes(_gpdController.CachedConfig).Count == 0)
         {
@@ -2055,15 +2247,21 @@ public sealed class WebUiBridge : IDisposable
 
             if (hw.ServiceRunning)
             {
-                int? slowArg = _settings.UnlockThreeStagePower ? _settings.SlowPptWatts : watts;
-                int? fastArg = _settings.UnlockThreeStagePower
-                    ? _settings.FastPptWatts
-                    : (_settings.FlatPowerLock ? watts : Math.Min(140, watts + 2));
-                var (ok, err, nextHw) = await Task.Run(() => _systemControl.HardwareClient.SetTdp(watts, slowArg, fastArg)).ConfigureAwait(false);
+                var stageTarget = TdpLockPolicy.ComputeStageLimits(
+                    watts,
+                    _settings.FlatPowerLock,
+                    _settings.UnlockThreeStagePower,
+                    _settings.SlowPptWatts,
+                    _settings.FastPptWatts);
+                var (ok, err, nextHw) = await Task.Run(() => _systemControl.HardwareClient.SetTdp(
+                    stageTarget.StapmWatts,
+                    stageTarget.SlowWatts,
+                    stageTarget.FastWatts)).ConfigureAwait(false);
                 if (!ok)
                 {
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? "下发 SMU TDP 失败" : err);
                 }
+                _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
                 hardwareApplied = true;
                 appliedW = nextHw.AppliedTdpWatts;
                 appliedSlow = nextHw.AppliedSlowWatts;
@@ -2074,12 +2272,13 @@ public sealed class WebUiBridge : IDisposable
                     snap.HardwareService.AppliedTdpWatts = nextHw.AppliedTdpWatts;
                     snap.HardwareService.AppliedSlowWatts = nextHw.AppliedSlowWatts;
                     snap.HardwareService.AppliedFastWatts = nextHw.AppliedFastWatts;
+                    snap.HardwareService.TdpLockActive = nextHw.TdpLockActive;
                     snap.HardwareService.HwStapmLimitWatts = nextHw.HwStapmLimitWatts ?? nextHw.AppliedTdpWatts;
                     snap.HardwareService.HwSlowLimitWatts = nextHw.HwSlowLimitWatts ?? nextHw.AppliedSlowWatts;
                     snap.HardwareService.HwFastLimitWatts = nextHw.HwFastLimitWatts ?? nextHw.AppliedFastWatts;
                 }
 
-                bool v1Clamped = nextHw.DaemonVersion < PawnIoHardwareDaemon.CurrentDaemonVersion && (watts < 12 || watts > 85);
+                bool v1Clamped = nextHw.DaemonVersion < 2 && (watts < 12 || watts > 85);
                 note = v1Clamped
                     ? $"旧版硬件服务已钳位应用 {nextHw.AppliedTdpWatts}W（点击「升级重启硬件服务」解锁 8–120W 与三段功耗读回）"
                     : (_settings.UnlockThreeStagePower
@@ -2176,15 +2375,21 @@ public sealed class WebUiBridge : IDisposable
             var hw = _systemControl.HardwareClient.GetStatus(forceRefresh: true);
             if (hw.ServiceRunning)
             {
-                int slowArg = _settings.UnlockThreeStagePower ? _settings.SlowPptWatts : _settings.CurrentTdpWatts;
-                int fastArg = _settings.UnlockThreeStagePower
-                    ? _settings.FastPptWatts
-                    : (_settings.FlatPowerLock ? _settings.CurrentTdpWatts : Math.Min(140, _settings.CurrentTdpWatts + 2));
-                var (ok, err, _) = _systemControl.HardwareClient.SetTdp(_settings.CurrentTdpWatts, slowArg, fastArg);
+                var stageTarget = TdpLockPolicy.ComputeStageLimits(
+                    _settings.CurrentTdpWatts,
+                    _settings.FlatPowerLock,
+                    _settings.UnlockThreeStagePower,
+                    _settings.SlowPptWatts,
+                    _settings.FastPptWatts);
+                var (ok, err, _) = _systemControl.HardwareClient.SetTdp(
+                    stageTarget.StapmWatts,
+                    stageTarget.SlowWatts,
+                    stageTarget.FastWatts);
                 if (!ok)
                 {
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? "下发 SMU 三段功耗失败" : err);
                 }
+                _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
             }
         }
 
@@ -2211,7 +2416,20 @@ public sealed class WebUiBridge : IDisposable
             _settings.CurrentTdpWatts = target;
             if (curSys.HardwareService.ServiceRunning)
             {
-                _systemControl.HardwareClient.SetTdp(target);
+                var linkTarget = TdpLockPolicy.ComputeStageLimits(
+                    target,
+                    _settings.FlatPowerLock,
+                    _settings.UnlockThreeStagePower,
+                    _settings.SlowPptWatts,
+                    _settings.FastPptWatts);
+                var (okLink, _, _) = _systemControl.HardwareClient.SetTdp(
+                    linkTarget.StapmWatts,
+                    linkTarget.SlowWatts,
+                    linkTarget.FastWatts);
+                if (okLink)
+                {
+                    _tdpReconciler.RecordApplied(DateTime.UtcNow, linkTarget);
+                }
             }
         }
 
@@ -2354,9 +2572,19 @@ public sealed class WebUiBridge : IDisposable
         var sys = _systemControl.GetState(includeHardwareRefresh: true);
         if (sys.HardwareService.ServiceRunning)
         {
-            int slowArg = _settings.UnlockThreeStagePower ? _settings.SlowPptWatts : _settings.CurrentTdpWatts;
-            int fastArg = _settings.UnlockThreeStagePower ? _settings.FastPptWatts : Math.Min(140, _settings.CurrentTdpWatts + 2);
-            try { _systemControl.HardwareClient.SetTdp(_settings.CurrentTdpWatts, slowArg, fastArg); } catch { }
+            var stageTarget = TdpLockPolicy.ResolveEffectiveTarget(_settings, _runningGame, sys.IsAcOnline);
+            try
+            {
+                var (okReload, _, _) = _systemControl.HardwareClient.SetTdp(
+                    stageTarget.StapmWatts,
+                    stageTarget.SlowWatts,
+                    stageTarget.FastWatts);
+                if (okReload)
+                {
+                    _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
+                }
+            }
+            catch { }
 
             var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
             try { _systemControl.HardwareClient.SetFan(_settings.FanMode, _settings.ManualFanPercent, Math.Max(sys.GpuTempC, sys.CpuTempC), activeCurve.Points); } catch { }
@@ -2500,9 +2728,15 @@ public sealed class WebUiBridge : IDisposable
         var sys = _systemControl.GetState(includeHardwareRefresh: true);
         if (sys.HardwareService.ServiceRunning)
         {
-            int slowArg = _settings.UnlockThreeStagePower ? _settings.SlowPptWatts : _settings.CurrentTdpWatts;
-            int fastArg = _settings.UnlockThreeStagePower ? _settings.FastPptWatts : Math.Min(140, _settings.CurrentTdpWatts + 2);
-            _systemControl.HardwareClient.SetTdp(Math.Clamp(_settings.CurrentTdpWatts, 8, 120), slowArg, fastArg);
+            var stageTarget = TdpLockPolicy.ResolveEffectiveTarget(_settings, _runningGame, sys.IsAcOnline);
+            var (okInstall, _, _) = _systemControl.HardwareClient.SetTdp(
+                stageTarget.StapmWatts,
+                stageTarget.SlowWatts,
+                stageTarget.FastWatts);
+            if (okInstall)
+            {
+                _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
+            }
             var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
             _systemControl.HardwareClient.SetFan(_settings.FanMode, _settings.ManualFanPercent, Math.Max(sys.GpuTempC, sys.CpuTempC), activeCurve.Points);
             sys = _systemControl.GetState(includeHardwareRefresh: true);
@@ -2585,7 +2819,7 @@ public sealed class WebUiBridge : IDisposable
 
         bool? forceCloseOsk = action == "osk" ? HandheldToolboxService.ShouldCloseOnUiClick() : null;
 
-        if (fromQam && ((action == "osk" && forceCloseOsk != true) || action is "show_desktop" or "task_view" or "screenshot"))
+        if (fromQam && action is "show_desktop" or "task_view" or "screenshot")
         {
             InvokeUiAction(() => RequestHideQam?.Invoke());
             await Task.Delay(95).ConfigureAwait(false);
@@ -3139,95 +3373,102 @@ public sealed class WebUiBridge : IDisposable
     {
         bool includePrerelease = payload.TryGetProperty("includePrerelease", out var pp) &&
                                  pp.ValueKind == JsonValueKind.True;
+        string mirrorPrefix = _settings.PluginDownloadMirrorPrefix;
 
-        await _appUpdateGate.WaitAsync().ConfigureAwait(false);
-        try
+        return await Task.Run<object>(async () =>
         {
-            var info = _latestUpdateInfo;
-            if (info is null || !info.HasUpdate || string.IsNullOrWhiteSpace(info.DownloadUrl))
-            {
-                info = await _appUpdater.CheckForUpdateAsync(
-                    CurrentAppVersion,
-                    includePrerelease,
-                    mirrorPrefix: _settings.PluginDownloadMirrorPrefix).ConfigureAwait(false);
-                _latestUpdateInfo = info;
-            }
-            if (!info.HasUpdate || string.IsNullOrWhiteSpace(info.DownloadUrl))
-            {
-                return new { ok = false, message = "当前已是最新版本或未找到便携包附件" };
-            }
-
-            string targetDir = AppContext.BaseDirectory;
-            // Verify target directory is writable before downloading ~70MB
+            await _appUpdateGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                string probe = Path.Combine(targetDir, $".update_probe_{Guid.NewGuid():N}");
-                File.WriteAllText(probe, "ok");
-                File.Delete(probe);
+                var info = _latestUpdateInfo;
+                if (info is null || !info.HasUpdate || string.IsNullOrWhiteSpace(info.DownloadUrl))
+                {
+                    info = await _appUpdater.CheckForUpdateAsync(
+                        CurrentAppVersion,
+                        includePrerelease,
+                        mirrorPrefix: mirrorPrefix).ConfigureAwait(false);
+                    _latestUpdateInfo = info;
+                }
+                if (!info.HasUpdate || string.IsNullOrWhiteSpace(info.DownloadUrl))
+                {
+                    BroadcastEvent("appUpdateProgress", new { version = "", percent = 0.0, status = "idle" });
+                    return new { ok = false, message = "当前已是最新版本或未找到便携包附件" };
+                }
+
+                string targetDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                // Verify target directory is writable before downloading ~70MB
+                try
+                {
+                    string probe = Path.Combine(targetDir, $".update_probe_{Guid.NewGuid():N}");
+                    File.WriteAllText(probe, "ok");
+                    File.Delete(probe);
+                }
+                catch
+                {
+                    throw new InvalidOperationException("当前安装目录无写入权限，请点击「查看更新说明」前往 GitHub 手动下载覆盖");
+                }
+
+                BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = 0.0, status = "downloading" });
+                var progress = new ThrottledProgress(pct =>
+                {
+                    BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = Math.Round(pct, 1), status = "downloading" });
+                });
+
+                var staged = await _appUpdater.DownloadAndStageUpdateAsync(
+                    info,
+                    mirrorPrefix: mirrorPrefix,
+                    progress: progress).ConfigureAwait(false);
+
+                BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = 100.0, status = "applying" });
+
+                string updaterScript = AppUpdateService.WritePortableUpdaterScript(staged, targetDir, Environment.ProcessId);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = $"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{updaterScript}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+
+                SuppressHardwareCleanupOnDispose = true;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(350).ConfigureAwait(false);
+                    if (RequestExitForRelaunch is { } exitHandler)
+                    {
+                        exitHandler.Invoke();
+                    }
+                    else
+                    {
+                        await _dispatcher.InvokeAsync(() => System.Windows.Application.Current?.Shutdown());
+                    }
+                });
+
+                return new
+                {
+                    ok = true,
+                    version = info.LatestVersion,
+                    verifiedSha256 = staged.VerifiedSha256,
+                    message = $"v{info.LatestVersion} 校验通过，正在重启并原地更新..."
+                };
             }
             catch
             {
-                throw new InvalidOperationException("当前安装目录无写入权限，请点击「查看更新说明」前往 GitHub 手动下载覆盖");
+                BroadcastEvent("appUpdateProgress", new { version = "", percent = 0.0, status = "idle" });
+                throw;
             }
-
-            BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = 0.0, status = "downloading" });
-            var progress = new Progress<double>(pct =>
+            finally
             {
-                BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = Math.Round(pct, 1), status = "downloading" });
-            });
-
-            var staged = await _appUpdater.DownloadAndStageUpdateAsync(
-                info,
-                mirrorPrefix: _settings.PluginDownloadMirrorPrefix,
-                progress: progress).ConfigureAwait(false);
-
-            BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = 100.0, status = "applying" });
-
-            string updaterScript = AppUpdateService.WritePortableUpdaterScript(staged, targetDir, Environment.ProcessId);
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{updaterScript}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-
-            SuppressHardwareCleanupOnDispose = true;
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(350).ConfigureAwait(false);
-                await _dispatcher.InvokeAsync(() => System.Windows.Application.Current?.Shutdown());
-            });
-
-            return new
-            {
-                ok = true,
-                version = info.LatestVersion,
-                verifiedSha256 = staged.VerifiedSha256,
-                message = $"v{info.LatestVersion} 校验通过，正在重启并原地更新..."
-            };
-        }
-        catch
-        {
-            BroadcastEvent("appUpdateProgress", new { version = "", percent = 0.0, status = "idle" });
-            throw;
-        }
-        finally
-        {
-            _appUpdateGate.Release();
-        }
+                _appUpdateGate.Release();
+            }
+        }).ConfigureAwait(false);
     }
 
     private object UpdatePluginPreferences(JsonElement payload)
     {
         if (payload.TryGetProperty("pluginDownloadMirrorPrefix", out var mp) && mp.ValueKind == JsonValueKind.String)
         {
-            string raw = (mp.GetString() ?? "").Trim();
-            if (!string.IsNullOrEmpty(raw) && !PluginRegistryClient.IsAllowedHttpsUrl(raw))
-            {
-                throw new ArgumentException("GitHub 下载镜像前缀必须留空或为合法的 https:// 地址");
-            }
-            _settings.PluginDownloadMirrorPrefix = raw;
+            _settings.PluginDownloadMirrorPrefix = PluginRegistryClient.NormalizeMirrorPrefix(mp.GetString());
         }
         if (payload.TryGetProperty("pluginDeveloperMode", out var dm) && (dm.ValueKind == JsonValueKind.True || dm.ValueKind == JsonValueKind.False))
         {
@@ -3242,6 +3483,129 @@ public sealed class WebUiBridge : IDisposable
             pluginDeveloperMode = _settings.PluginDeveloperMode
         };
     }
+
+    private object SetDownloadMirror(JsonElement payload)
+    {
+        string raw = string.Empty;
+        if (payload.ValueKind == JsonValueKind.Object)
+        {
+            if (payload.TryGetProperty("prefix", out var p) && p.ValueKind == JsonValueKind.String)
+            {
+                raw = p.GetString() ?? string.Empty;
+            }
+            else if (payload.TryGetProperty("preset", out var pr) && pr.ValueKind == JsonValueKind.String)
+            {
+                raw = pr.GetString() ?? string.Empty;
+            }
+            else if (payload.TryGetProperty("pluginDownloadMirrorPrefix", out var mp) && mp.ValueKind == JsonValueKind.String)
+            {
+                raw = mp.GetString() ?? string.Empty;
+            }
+        }
+
+        string normalized = PluginRegistryClient.NormalizeMirrorPrefix(raw);
+        _settings.PluginDownloadMirrorPrefix = normalized;
+        _settingsStore.Save(_settings);
+        BroadcastStateSnapshot();
+        return new
+        {
+            ok = true,
+            pluginDownloadMirrorPrefix = normalized
+        };
+    }
+
+    private object BuildDiagnosticReport()
+    {
+        var sys = _latestSystemState ?? _systemControl.GetState(targetPid: ResolveTargetRenderPid());
+        var hw = sys.HardwareService;
+        var gpd = _gpdController.CachedConfig;
+        int dedicatedVramMb = DxgiVramDetector.TryDetectDedicatedVramMb();
+        if (dedicatedVramMb <= 0)
+        {
+            dedicatedVramMb = sys.VramTotalMb;
+        }
+
+        string userDataDir = HaloDeckPaths.ResolveAppDataRoot();
+        string logsDir = HaloDeckPaths.ResolveLogsDirectory();
+
+        var input = new DiagnosticReportInput
+        {
+            AppVersion = CurrentAppVersion,
+            IsElevated = Win32Interop.IsCurrentProcessElevated(),
+            OsVersion = Environment.OSVersion.VersionString,
+            CpuName = sys.CpuName ?? string.Empty,
+            DedicatedVramMb = dedicatedVramMb,
+            TotalRamGb = sys.TotalRamGb,
+            ScreenWidth = sys.ScreenWidth,
+            ScreenHeight = sys.ScreenHeight,
+            RefreshRateHz = sys.RefreshRateHz,
+            IsDynamicRefreshRate = sys.IsDynamicRefreshRate,
+            HardwareServiceRunning = hw.ServiceRunning,
+            HardwareDaemonVersion = hw.DaemonVersion,
+            SmuReady = hw.SmuReady,
+            EcReady = hw.EcReady,
+            CurrentTdpWatts = _settings.CurrentTdpWatts,
+            HwStapmLimitWatts = hw.HwStapmLimitWatts,
+            FanMode = _settings.FanMode,
+            FanRpm = hw.FanRpm,
+            GpdConnected = gpd?.Connected ?? false,
+            GpdFirmwareX = gpd?.FirmwareX ?? string.Empty,
+            GpdFirmwareK = gpd?.FirmwareK ?? string.Empty,
+            InterceptPhysicalMenuButton = _settings.InterceptPhysicalMenuButton,
+            InterceptGuideMenuButton = _settings.InterceptGuideMenuButton,
+            ActiveOptiScalerSlot = _settings.ActiveOptiScalerSlot,
+            DownloadMirrorPrefix = _settings.PluginDownloadMirrorPrefix,
+            UserDataDirectory = userDataDir,
+            LogsDirectory = logsDir,
+            Components = _componentManager.GetComponents()
+                .Select(c => new DiagnosticComponentEntry
+                {
+                    Name = c.DisplayName,
+                    Installed = c.IsInstalled,
+                    Version = c.InstalledVersion ?? string.Empty
+                })
+                .ToList(),
+            Plugins = ListPluginsWithStatus()
+                .Select(p => new DiagnosticPluginEntry
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    Version = p.Version,
+                    Enabled = p.Enabled,
+                    IsValid = p.IsValid
+                })
+                .ToList(),
+            UpdateLogTail = DiagnosticReportBuilder.ReadUpdateLogTail()
+        };
+
+        string report = DiagnosticReportBuilder.Build(input);
+        return new
+        {
+            ok = true,
+            report,
+            dedicatedVramMb,
+            logsDirectory = logsDir,
+            userDataDirectory = userDataDir
+        };
+    }
+
+    private static object OpenDirectorySafe(string directoryPath)
+    {
+        Directory.CreateDirectory(directoryPath);
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = $"\"{directoryPath}\"",
+            UseShellExecute = true
+        });
+        return new { ok = true, opened = true, path = directoryPath };
+    }
+
+    private object OpenLogsDirectory() => OpenDirectorySafe(HaloDeckPaths.ResolveLogsDirectory());
+
+    private object OpenUserDataDirectory() => OpenDirectorySafe(HaloDeckPaths.ResolveAppDataRoot());
+
+    private object OpenComponentsDirectory() => OpenDirectorySafe(_componentManager.ComponentsRoot);
 
     private object SetPluginEnabled(JsonElement payload)
     {
@@ -3378,128 +3742,143 @@ public sealed class WebUiBridge : IDisposable
         string label = payload.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String
             ? (np.GetString() ?? url)
             : url;
+        string mirrorPrefix = _settings.PluginDownloadMirrorPrefix;
 
-        await _pluginInstallGate.WaitAsync().ConfigureAwait(false);
-        try
+        return await Task.Run<object>(async () =>
         {
-            BroadcastEvent("pluginDownloadProgress", new { label, percent = 0.0, status = "downloading" });
-            var progress = new Progress<double>(pct =>
+            await _pluginInstallGate.WaitAsync().ConfigureAwait(false);
+            try
             {
-                BroadcastEvent("pluginDownloadProgress", new { label, percent = Math.Round(pct, 1), status = "downloading" });
-            });
+                BroadcastEvent("pluginDownloadProgress", new { label, percent = 0.0, status = "downloading" });
+                var progress = new ThrottledProgress(pct =>
+                {
+                    BroadcastEvent("pluginDownloadProgress", new { label, percent = Math.Round(pct, 1), status = "downloading" });
+                });
 
-            var installed = await _pluginRegistry.DownloadAndInstallAsync(
-                _pluginStore,
-                url,
-                sha256,
-                progress,
-                mirrorPrefix: _settings.PluginDownloadMirrorPrefix,
-                beforeOverwrite: id => _pluginHost.StopPlugin(id)).ConfigureAwait(false);
+                var installed = await _pluginRegistry.DownloadAndInstallAsync(
+                    _pluginStore,
+                    url,
+                    sha256,
+                    progress,
+                    mirrorPrefix: mirrorPrefix,
+                    beforeOverwrite: id => _pluginHost.StopPlugin(id)).ConfigureAwait(false);
 
-            _pluginHost.StopPlugin(installed.Id);
-            BroadcastEvent("pluginDownloadProgress", new { label, percent = 100.0, status = "done" });
-            BroadcastStateSnapshot();
-            return new
+                _pluginHost.StopPlugin(installed.Id);
+                BroadcastEvent("pluginDownloadProgress", new { label, percent = 100.0, status = "done" });
+                BroadcastStateSnapshot();
+                return new
+                {
+                    ok = true,
+                    plugin = installed,
+                    message = installed.Enabled
+                        ? $"已更新插件「{installed.Name}」至 v{installed.Version}"
+                        : $"已安装插件「{installed.Name}」v{installed.Version}，请在「已安装」页确认权限后启用"
+                };
+            }
+            catch
             {
-                ok = true,
-                plugin = installed,
-                message = installed.Enabled
-                    ? $"已更新插件「{installed.Name}」至 v{installed.Version}"
-                    : $"已安装插件「{installed.Name}」v{installed.Version}，请在「已安装」页确认权限后启用"
-            };
-        }
-        finally
-        {
-            _pluginInstallGate.Release();
-        }
+                BroadcastEvent("pluginDownloadProgress", new { label, percent = 0.0, status = "done" });
+                throw;
+            }
+            finally
+            {
+                _pluginInstallGate.Release();
+            }
+        }).ConfigureAwait(false);
     }
 
     private async Task<object> UpdateAllPluginsAsync()
     {
-        var catalogs = await _pluginRegistry.FetchAllCatalogsAsync(_settings.PluginStoreUrls).ConfigureAwait(false);
-        var officialRevoked = new HashSet<string>(
-            catalogs.Where(c => c.IsOfficial && c.RevokedIds is { Count: > 0 }).SelectMany(c => c.RevokedIds),
-            StringComparer.OrdinalIgnoreCase);
+        var storeUrls = _settings.PluginStoreUrls.ToList();
+        string mirrorPrefix = _settings.PluginDownloadMirrorPrefix;
 
-        var installedMap = _pluginStore.ListPlugins()
-            .Where(p => p.IsValid)
-            .ToDictionary(p => p.Id, p => p, StringComparer.OrdinalIgnoreCase);
-
-        var targets = new List<PluginStoreCatalogItem>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var cat in catalogs)
+        return await Task.Run<object>(async () =>
         {
-            foreach (var p in cat.Plugins)
+            var catalogs = await _pluginRegistry.FetchAllCatalogsAsync(storeUrls).ConfigureAwait(false);
+            var officialRevoked = new HashSet<string>(
+                catalogs.Where(c => c.IsOfficial && c.RevokedIds is { Count: > 0 }).SelectMany(c => c.RevokedIds),
+                StringComparer.OrdinalIgnoreCase);
+
+            var installedMap = _pluginStore.ListPlugins()
+                .Where(p => p.IsValid)
+                .ToDictionary(p => p.Id, p => p, StringComparer.OrdinalIgnoreCase);
+
+            var targets = new List<PluginStoreCatalogItem>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cat in catalogs)
             {
-                if (!seen.Add(p.Id)) continue;
-                if (officialRevoked.Contains(p.Id)) continue;
-                if (installedMap.TryGetValue(p.Id, out var inst) &&
-                    PluginRegistryClient.IsNewerVersion(p.Version, inst.Version))
+                foreach (var p in cat.Plugins)
                 {
-                    targets.Add(p);
-                }
-            }
-        }
-
-        if (targets.Count == 0)
-        {
-            return new { ok = true, updatedCount = 0, failedCount = 0, escalatedIds = Array.Empty<string>(), message = "所有已安装插件均已是最新版本" };
-        }
-
-        int updatedCount = 0;
-        int failedCount = 0;
-        var escalatedIds = new List<string>();
-        var errors = new List<string>();
-
-        await _pluginInstallGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            for (int i = 0; i < targets.Count; i++)
-            {
-                var item = targets[i];
-                string label = $"({i + 1}/{targets.Count}) {item.Name}";
-                BroadcastEvent("pluginDownloadProgress", new { label, percent = 0.0, status = "downloading" });
-                try
-                {
-                    var progress = new Progress<double>(pct =>
+                    if (!seen.Add(p.Id)) continue;
+                    if (officialRevoked.Contains(p.Id)) continue;
+                    if (installedMap.TryGetValue(p.Id, out var inst) &&
+                        PluginRegistryClient.IsNewerVersion(p.Version, inst.Version))
                     {
-                        BroadcastEvent("pluginDownloadProgress", new { label, percent = Math.Round(pct, 1), status = "downloading" });
-                    });
-                    var installed = await _pluginRegistry.DownloadAndInstallAsync(
-                        _pluginStore,
-                        item.ZipUrl,
-                        item.Sha256,
-                        progress,
-                        mirrorPrefix: _settings.PluginDownloadMirrorPrefix,
-                        beforeOverwrite: id => _pluginHost.StopPlugin(id)).ConfigureAwait(false);
-                    _pluginHost.StopPlugin(installed.Id);
-                    updatedCount++;
-                    if (!installed.ConsentAccepted)
-                    {
-                        escalatedIds.Add(installed.Id);
+                        targets.Add(p);
                     }
                 }
-                catch (Exception ex)
-                {
-                    failedCount++;
-                    errors.Add($"{item.Name}: {ex.Message}");
-                }
             }
-            BroadcastEvent("pluginDownloadProgress", new { label = "更新完成", percent = 100.0, status = "done" });
-            BroadcastStateSnapshot();
-        }
-        finally
-        {
-            _pluginInstallGate.Release();
-        }
 
-        string msg = failedCount == 0
-            ? (escalatedIds.Count > 0
-                ? $"已更新 {updatedCount} 个插件（其中 {escalatedIds.Count} 个因新增权限已自动暂停，请在「已安装」页重新确认）"
-                : $"已全部更新完成（共 {updatedCount} 个插件）")
-            : $"更新完成：成功 {updatedCount} 个，失败 {failedCount} 个（{string.Join("；", errors.Take(2))}）";
+            if (targets.Count == 0)
+            {
+                return new { ok = true, updatedCount = 0, failedCount = 0, escalatedIds = Array.Empty<string>(), message = "所有已安装插件均已是最新版本" };
+            }
 
-        return new { ok = failedCount == 0, updatedCount, failedCount, escalatedIds, errors, message = msg };
+            int updatedCount = 0;
+            int failedCount = 0;
+            var escalatedIds = new List<string>();
+            var errors = new List<string>();
+
+            await _pluginInstallGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var item = targets[i];
+                    string label = $"({i + 1}/{targets.Count}) {item.Name}";
+                    BroadcastEvent("pluginDownloadProgress", new { label, percent = 0.0, status = "downloading" });
+                    try
+                    {
+                        var progress = new ThrottledProgress(pct =>
+                        {
+                            BroadcastEvent("pluginDownloadProgress", new { label, percent = Math.Round(pct, 1), status = "downloading" });
+                        });
+                        var installed = await _pluginRegistry.DownloadAndInstallAsync(
+                            _pluginStore,
+                            item.ZipUrl,
+                            item.Sha256,
+                            progress,
+                            mirrorPrefix: mirrorPrefix,
+                            beforeOverwrite: id => _pluginHost.StopPlugin(id)).ConfigureAwait(false);
+                        _pluginHost.StopPlugin(installed.Id);
+                        updatedCount++;
+                        if (!installed.ConsentAccepted)
+                        {
+                            escalatedIds.Add(installed.Id);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failedCount++;
+                        errors.Add($"{item.Name}: {ex.Message}");
+                    }
+                }
+                BroadcastEvent("pluginDownloadProgress", new { label = "更新完成", percent = 100.0, status = "done" });
+                BroadcastStateSnapshot();
+            }
+            finally
+            {
+                _pluginInstallGate.Release();
+            }
+
+            string msg = failedCount == 0
+                ? (escalatedIds.Count > 0
+                    ? $"已更新 {updatedCount} 个插件（其中 {escalatedIds.Count} 个因新增权限已自动暂停，请在「已安装」页重新确认）"
+                    : $"已全部更新完成（共 {updatedCount} 个插件）")
+                : $"更新完成：成功 {updatedCount} 个，失败 {failedCount} 个（{string.Join("；", errors.Take(2))}）";
+
+            return new { ok = failedCount == 0, updatedCount, failedCount, escalatedIds, errors, message = msg };
+        }).ConfigureAwait(false);
     }
 
     private object AddPluginStoreUrl(JsonElement payload)
@@ -3819,5 +4198,17 @@ public sealed class WebUiBridge : IDisposable
                 }
             }
         });
+    }
+
+    private async Task<object> RunMenuKeyDiagnosticAsync(JsonElement payload)
+    {
+        int durationMs = payload.ValueKind == JsonValueKind.Object &&
+                         payload.TryGetProperty("durationMs", out var dp) &&
+                         dp.ValueKind == JsonValueKind.Number
+            ? dp.GetInt32()
+            : 5000;
+
+        var report = await _inputHub.RunMenuKeyDiagnosticAsync(durationMs, _gpdController.CachedConfig).ConfigureAwait(false);
+        return report;
     }
 }

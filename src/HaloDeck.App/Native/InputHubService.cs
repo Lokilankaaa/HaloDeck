@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using HaloDeck.Core.Models;
 using HaloDeck.Core.Services;
+using Microsoft.Win32;
 
 namespace HaloDeck.App.Native;
 
@@ -64,12 +66,31 @@ public sealed class InputHubService : IDisposable
     private double _mouseCarryY;
     private double _wheelCarry;
     private Dispatcher? _uiDispatcher;
+    private readonly object _keyboardHookLifecycleLock = new();
+    private Thread? _keyboardHookThread;
+    private uint _keyboardHookNativeThreadId;
+    private volatile bool _keyboardHookStopRequested;
+    private bool _powerEventsSubscribed;
     private nint _keyboardHook;
     private Win32Interop.LowLevelKeyboardProc? _keyboardHookProc;
-    private bool _ctrlWinOSwallowedDown;
-    private DateTime _lastOskTriggerAtUtc = DateTime.MinValue;
+    private readonly PhysicalOskChordTracker _oskChordTracker = new();
+    private readonly OskRawFallbackGuard _oskRawFallbackGuard = new();
+    private long _lastKeyboardHookHitTickMs;
+    private long _keyboardHookHitCount;
+    private int _lastKeyboardHookError;
+    private int _hookWatchdogPending;
+    private int _rawOskWatchPending;
+    private long _lastOskTriggerTickMs = -1000;
     private int _oskReleaseDispatchPending;
     private readonly GuideMenuTriggerGuard _guideMenuGuard = new();
+    private readonly GpdVendorHidMenuListener _vendorHidListener = new();
+    private readonly GpdVendorHidMenuParser _rawHidParser = new();
+    private bool _rawInputRegistered;
+    private volatile bool _prevAsyncF13Down;
+    private volatile KeyCaptureDiagnosticSession? _activeDiagSession;
+
+    public bool LastRegisterF13Success { get; private set; }
+    public int LastRegisterF13Error { get; private set; }
 
     public event Action? ToggleQamRequested;
     public event Action? ToggleConsoleRequested;
@@ -133,6 +154,50 @@ public sealed class InputHubService : IDisposable
     {
         _settings = settings;
         _gamepadMouseModeEnabled = settings.GamepadMouseModeEnabled;
+        _vendorHidListener.RawReportReceived += OnVendorHidRawReport;
+        _vendorHidListener.MenuButtonPressed += OnVendorHidMenuButtonPressed;
+    }
+
+    private void OnVendorHidRawReport(byte[] packet)
+    {
+        if (_activeDiagSession is { } diag)
+        {
+            int len = Math.Min(16, packet.Length);
+            string hex = BitConverter.ToString(packet, 0, len);
+            byte magic = packet.Length > 1 ? packet[1] : (byte)0;
+            byte keyByte = packet.Length >= 9 ? packet[8] : (byte)0;
+            diag.Record(
+                Environment.TickCount64,
+                "GpdVendorHid",
+                $"len={packet.Length} magic=0x{magic:X2} key[8]=0x{keyByte:X2}",
+                hex,
+                wouldTriggerQam: false);
+        }
+    }
+
+    private void OnVendorHidMenuButtonPressed()
+    {
+        if (!_settings.InterceptPhysicalMenuButton)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (_activeDiagSession is { } diag)
+        {
+            diag.Record(
+                now,
+                "GpdVendorHid",
+                "GPD 0xFF00 物理菜单键上升沿 (01 A5/B4 ... [8]=0x68)",
+                "01-A5/B4-...-68",
+                wouldTriggerQam: true);
+            return;
+        }
+
+        if (_guideMenuGuard.TryClaimQamMenuToggle(now))
+        {
+            _ = Task.Run(() => ToggleQamRequested?.Invoke());
+        }
     }
 
     public void UpdateSettings(AppSettings settings)
@@ -179,10 +244,39 @@ public sealed class InputHubService : IDisposable
         _hwndSource?.AddHook(WndProc);
         EnsureKeyboardHookInstalled();
         RegisterGlobalHotkeys();
+        RegisterRawInputChannels(hwnd);
+    }
+
+    private void RegisterRawInputChannels(nint hwnd)
+    {
+        if (hwnd == 0 || _rawInputRegistered)
+        {
+            return;
+        }
+
+        var devices = new Win32Interop.RAWINPUTDEVICE[]
+        {
+            new() { usUsagePage = 0x0001, usUsage = 0x0006, dwFlags = Win32Interop.RIDEV_INPUTSINK, hwndTarget = hwnd },
+            new() { usUsagePage = 0x000C, usUsage = 0x0001, dwFlags = Win32Interop.RIDEV_INPUTSINK, hwndTarget = hwnd },
+            new() { usUsagePage = 0xFF00, usUsage = 0x0001, dwFlags = Win32Interop.RIDEV_INPUTSINK, hwndTarget = hwnd }
+        };
+
+        try
+        {
+            _rawInputRegistered = Win32Interop.RegisterRawInputDevices(
+                devices,
+                (uint)devices.Length,
+                (uint)Marshal.SizeOf<Win32Interop.RAWINPUTDEVICE>());
+        }
+        catch
+        {
+            _rawInputRegistered = false;
+        }
     }
 
     public void StartPolling()
     {
+        _vendorHidListener.Start();
         _ = Task.Run(() => PollLoopAsync(_cts.Token), _cts.Token);
     }
 
@@ -231,7 +325,13 @@ public sealed class InputHubService : IDisposable
         bool backF13 = _settings.EnableBackButtonHotkeys && (!filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x0068));
         if (_settings.InterceptPhysicalMenuButton || backF13)
         {
-            Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleQamF13Id, Win32Interop.MOD_NOREPEAT, 0x7C);
+            LastRegisterF13Success = Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleQamF13Id, Win32Interop.MOD_NOREPEAT, 0x7C);
+            LastRegisterF13Error = LastRegisterF13Success ? 0 : Marshal.GetLastWin32Error();
+        }
+        else
+        {
+            LastRegisterF13Success = false;
+            LastRegisterF13Error = 0;
         }
 
         // Bare paddle bindings for GPD Win 5 L4/R4 (HID 0x69..0x6B -> VK_F14..VK_F16).
@@ -252,45 +352,316 @@ public sealed class InputHubService : IDisposable
 
     private void EnsureKeyboardHookInstalled()
     {
-        if (_keyboardHook != 0) return;
-        _keyboardHookProc = KeyboardHookCallback;
+        lock (_keyboardHookLifecycleLock)
+        {
+            if (!_powerEventsSubscribed)
+            {
+                try
+                {
+                    SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+                    _powerEventsSubscribed = true;
+                }
+                catch
+                {
+                    // Ignore in non-interactive test environments
+                }
+            }
+
+            if (!_keyboardHookStopRequested &&
+                _keyboardHookThread is { IsAlive: true } &&
+                _keyboardHookNativeThreadId != 0)
+            {
+                return;
+            }
+
+            if (_keyboardHookThread is { IsAlive: true })
+            {
+                uint prevTid = _keyboardHookNativeThreadId;
+                if (prevTid != 0)
+                {
+                    Win32Interop.PostThreadMessageW(prevTid, Win32Interop.WM_QUIT, 0, 0);
+                }
+                try { _keyboardHookThread.Join(300); } catch { }
+            }
+
+            _keyboardHookStopRequested = false;
+            _keyboardHookProc ??= KeyboardHookCallback;
+
+            using var ready = new ManualResetEventSlim(false);
+            var thread = new Thread(() => KeyboardHookThreadMain(ready))
+            {
+                Name = "HaloDeck.KeyboardHookLL",
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal
+            };
+            _keyboardHookThread = thread;
+            thread.Start();
+            ready.Wait(1000);
+        }
+    }
+
+    public void ReinstallKeyboardHook()
+    {
+        lock (_keyboardHookLifecycleLock)
+        {
+            if (_keyboardHookStopRequested)
+            {
+                return;
+            }
+
+            uint tid = _keyboardHookNativeThreadId;
+            if (_keyboardHookThread is { IsAlive: true } && tid != 0)
+            {
+                Win32Interop.PostThreadMessageW(tid, Win32Interop.WM_APP_REINSTALL_KBD_HOOK, 0, 0);
+                return;
+            }
+        }
+
+        EnsureKeyboardHookInstalled();
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            _prevAsyncF13Down = false;
+            ReinstallKeyboardHook();
+            if (_uiDispatcher is not null && !_uiDispatcher.CheckAccess())
+            {
+                _uiDispatcher.BeginInvoke(RegisterGlobalHotkeys);
+            }
+            else
+            {
+                RegisterGlobalHotkeys();
+            }
+        }
+    }
+
+    private void KeyboardHookThreadMain(ManualResetEventSlim ready)
+    {
+        _keyboardHookNativeThreadId = Win32Interop.GetCurrentThreadId();
+        // Force Win32 message queue creation before signaling ready so PostThreadMessageW never races.
+        _ = Win32Interop.PeekMessageW(out _, 0, 0, 0, 0);
+        InstallKeyboardHookOnCurrentThread();
+        try { ready.Set(); } catch { }
+
+        try
+        {
+            while (!_keyboardHookStopRequested)
+            {
+                int gm = Win32Interop.GetMessageW(out var msg, 0, 0, 0);
+                if (gm <= 0)
+                {
+                    break;
+                }
+
+                if (msg.hwnd == 0 && msg.message == Win32Interop.WM_APP_REINSTALL_KBD_HOOK)
+                {
+                    ReinstallKeyboardHookOnCurrentThread();
+                    continue;
+                }
+
+                Win32Interop.TranslateMessage(ref msg);
+                Win32Interop.DispatchMessageW(ref msg);
+            }
+        }
+        finally
+        {
+            UnhookKeyboardHookOnCurrentThread();
+            _keyboardHookNativeThreadId = 0;
+        }
+    }
+
+    private void InstallKeyboardHookOnCurrentThread()
+    {
+        _oskChordTracker.Reset();
+        _keyboardHookProc ??= KeyboardHookCallback;
         nint mod = Win32Interop.GetModuleHandleW(null);
-        _keyboardHook = Win32Interop.SetWindowsHookExW(Win32Interop.WH_KEYBOARD_LL, _keyboardHookProc, mod, 0);
+        nint hook = Win32Interop.SetWindowsHookExW(Win32Interop.WH_KEYBOARD_LL, _keyboardHookProc, mod, 0);
+        int err = hook != 0 ? 0 : Marshal.GetLastWin32Error();
+        Volatile.Write(ref _lastKeyboardHookError, err);
+        Volatile.Write(ref _keyboardHook, hook);
+    }
+
+    private void UnhookKeyboardHookOnCurrentThread()
+    {
+        nint hook = Interlocked.Exchange(ref _keyboardHook, 0);
+        if (hook != 0)
+        {
+            Win32Interop.UnhookWindowsHookEx(hook);
+        }
+        _oskChordTracker.Reset();
+    }
+
+    private void ReinstallKeyboardHookOnCurrentThread()
+    {
+        UnhookKeyboardHookOnCurrentThread();
+        InstallKeyboardHookOnCurrentThread();
     }
 
     private void RemoveKeyboardHook()
     {
-        if (_keyboardHook != 0)
+        Thread? thread;
+        uint tid;
+        lock (_keyboardHookLifecycleLock)
         {
-            Win32Interop.UnhookWindowsHookEx(_keyboardHook);
-            _keyboardHook = 0;
+            if (_powerEventsSubscribed)
+            {
+                try
+                {
+                    SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
+                }
+                catch
+                {
+                    // Ignore
+                }
+                _powerEventsSubscribed = false;
+            }
+
+            _keyboardHookStopRequested = true;
+            tid = _keyboardHookNativeThreadId;
+            thread = _keyboardHookThread;
         }
-        _keyboardHookProc = null;
+
+        if (tid != 0)
+        {
+            Win32Interop.PostThreadMessageW(tid, Win32Interop.WM_QUIT, 0, 0);
+        }
+
+        if (thread is { IsAlive: true } && Thread.CurrentThread != thread)
+        {
+            try { thread.Join(500); } catch { }
+        }
+
+        lock (_keyboardHookLifecycleLock)
+        {
+            if (_keyboardHookThread == thread)
+            {
+                _keyboardHookThread = null;
+            }
+            if (_keyboardHookThread is null)
+            {
+                _keyboardHookProc = null;
+            }
+        }
     }
 
     private nint KeyboardHookCallback(int nCode, nint wParam, nint lParam)
     {
+        nint hookHandle = Volatile.Read(ref _keyboardHook);
         if (nCode >= 0 && lParam != 0)
         {
             var kb = Marshal.PtrToStructure<Win32Interop.KBDLLHOOKSTRUCT>(lParam);
-            if (kb.dwExtraInfo == Win32Interop.SyntheticChordBreakExtraInfo ||
-                (kb.flags & Win32Interop.LLKHF_INJECTED) != 0)
+            if (kb.dwExtraInfo == Win32Interop.SyntheticChordBreakExtraInfo)
             {
-                return Win32Interop.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+                return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
             }
 
-            // Fallback capture for GPD Win 5 physical menu key VK_F13 (0x7C) in WH_KEYBOARD_LL
-            // so firmware/drivers whose F13 does not trigger RegisterHotKey still reliably summon QAM.
+            long nowMs = Environment.TickCount64;
+            Volatile.Write(ref _lastKeyboardHookHitTickMs, nowMs);
+            Interlocked.Increment(ref _keyboardHookHitCount);
+
+            bool isInjected = (kb.flags & Win32Interop.LLKHF_INJECTED) != 0;
+            int msgHook = wParam.ToInt32();
+            bool isKeyDownHook = msgHook is Win32Interop.WM_KEYDOWN or Win32Interop.WM_SYSKEYDOWN;
+            bool isKeyUpHook = msgHook is Win32Interop.WM_KEYUP or Win32Interop.WM_SYSKEYUP;
+
+            if (isKeyDownHook && _activeDiagSession is { } diag)
+            {
+                bool isF13Diag = kb.vkCode == 0x7C && _settings.InterceptPhysicalMenuButton;
+                diag.Record(
+                    nowMs,
+                    "KeyboardHookLL",
+                    $"vk=0x{kb.vkCode:X2} scan=0x{kb.scanCode:X2} flags=0x{kb.flags:X2} injected={isInjected}",
+                    $"{kb.vkCode:X2}-{kb.scanCode:X2}-{kb.flags:X2}",
+                    wouldTriggerQam: isF13Diag);
+            }
+
+            // Capture GPD Win 5 physical menu key VK_F13 (0x7C) BEFORE LLKHF_INJECTED skip
+            // so driver/helper-injected F13 or non-RegisterHotKey firmware both reliably summon QAM.
             if (kb.vkCode == 0x7C && _settings.InterceptPhysicalMenuButton)
             {
-                int msgF13 = wParam.ToInt32();
-                if (msgF13 is Win32Interop.WM_KEYDOWN or Win32Interop.WM_SYSKEYDOWN)
+                if (isKeyDownHook && _activeDiagSession is null && _guideMenuGuard.TryClaimQamMenuToggle(nowMs))
                 {
-                    if (_guideMenuGuard.TryClaimQamMenuToggle(Environment.TickCount64))
-                    {
-                        _ = Task.Run(() => ToggleQamRequested?.Invoke());
-                    }
+                    _ = Task.Run(() => ToggleQamRequested?.Invoke());
                 }
+                return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
+            }
+
+            // Track Ctrl/Win modifiers and intercept physical OSK key (Ctrl+Win+O) BEFORE LLKHF_INJECTED skip.
+            // Pure lock-free execution on the dedicated hook thread prevents 300ms LowLevelHooksTimeout eviction
+            // and catches single-packet HID [LCtrl, LWin, O] bursts where GetAsyncKeyState lags behind the hook.
+            bool asyncCtrl = false;
+            bool asyncWin = false;
+            if (kb.vkCode == Win32Interop.VK_O && isKeyDownHook && _settings.InterceptPhysicalOskButton)
+            {
+                asyncCtrl = (Win32Interop.GetAsyncKeyState(Win32Interop.VK_CONTROL) & 0x8000) != 0 ||
+                            (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LCONTROL) & 0x8000) != 0 ||
+                            (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RCONTROL) & 0x8000) != 0;
+                asyncWin = (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LWIN) & 0x8000) != 0 ||
+                           (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RWIN) & 0x8000) != 0;
+            }
+
+            var oskAction = _oskChordTracker.ProcessKeyEvent(
+                kb.vkCode,
+                isKeyDownHook,
+                isKeyUpHook,
+                kb.dwExtraInfo,
+                isInjected,
+                _settings.InterceptPhysicalOskButton,
+                asyncCtrl,
+                asyncWin,
+                nowMs);
+
+            if (oskAction == PhysicalOskChordAction.SwallowKeyDownAndTrigger)
+            {
+                // Lock-free snapshot read BEFORE Ctrl/Win or synthetic chord break auto-dismisses Gamepad TabTip.
+                bool shouldClose = HandheldToolboxService.ShouldCloseFromHookSnapshotFast();
+                // Queue chord-break asynchronously so WH_KEYBOARD_LL never blocks or re-enters SendInput (< 0.05ms return).
+                ThreadPool.UnsafeQueueUserWorkItem(_ => Win32Interop.SendSyntheticChordBreak(), null);
+
+                long lastTriggerMs = Interlocked.Read(ref _lastOskTriggerTickMs);
+                if (nowMs - lastTriggerMs >= 420 &&
+                    Interlocked.CompareExchange(ref _oskReleaseDispatchPending, 1, 0) == 0)
+                {
+                    Interlocked.Exchange(ref _lastOskTriggerTickMs, nowMs);
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            // Match GPD Tool 1.66: wait for physical Ctrl+Win+O keys to release + 50ms settle
+                            for (int elapsed = 0; elapsed < 600; elapsed += 15)
+                            {
+                                bool anyHeld =
+                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_O) & 0x8000) != 0 ||
+                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_CONTROL) & 0x8000) != 0 ||
+                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LCONTROL) & 0x8000) != 0 ||
+                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RCONTROL) & 0x8000) != 0 ||
+                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LWIN) & 0x8000) != 0 ||
+                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RWIN) & 0x8000) != 0;
+                                if (!anyHeld) break;
+                                await Task.Delay(15).ConfigureAwait(false);
+                            }
+                            await Task.Delay(50).ConfigureAwait(false);
+                            ToggleOnScreenKeyboardRequested?.Invoke(shouldClose);
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _oskReleaseDispatchPending, 0);
+                        }
+                    });
+                }
+                return 1;
+            }
+
+            if (oskAction is PhysicalOskChordAction.SwallowKeyDownRepeat or PhysicalOskChordAction.SwallowKeyUp)
+            {
+                return 1;
+            }
+
+            if (isInjected)
+            {
+                return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
             }
 
             // Suppress GPD Win 5 firmware's unconditional raw F14 (0x7D) / F15 (0x7E) duplicate keystrokes
@@ -303,73 +674,8 @@ public sealed class InputHubService : IDisposable
             {
                 return 1;
             }
-
-            if (_settings.InterceptPhysicalOskButton && kb.vkCode == Win32Interop.VK_O)
-            {
-                int msg = wParam.ToInt32();
-                bool isDown = msg is Win32Interop.WM_KEYDOWN or Win32Interop.WM_SYSKEYDOWN;
-                bool isUp = msg is Win32Interop.WM_KEYUP or Win32Interop.WM_SYSKEYUP;
-
-                if (isDown)
-                {
-                    bool ctrlDown = (Win32Interop.GetAsyncKeyState(Win32Interop.VK_CONTROL) & 0x8000) != 0 ||
-                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LCONTROL) & 0x8000) != 0 ||
-                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RCONTROL) & 0x8000) != 0;
-                    bool winDown = (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LWIN) & 0x8000) != 0 ||
-                                   (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RWIN) & 0x8000) != 0;
-
-                    if (ctrlDown && winDown)
-                    {
-                        if (!_ctrlWinOSwallowedDown)
-                        {
-                            _ctrlWinOSwallowedDown = true;
-                            // Capture pre-chord TabTip state BEFORE Ctrl/Win or synthetic chord break auto-dismisses Gamepad TabTip.
-                            bool shouldClose = HandheldToolboxService.ShouldCloseFromHookSnapshot();
-                            // Break LWin solo-tap Start Menu trigger before swallowing VK_O.
-                            Win32Interop.SendSyntheticChordBreak();
-
-                            if ((DateTime.UtcNow - _lastOskTriggerAtUtc).TotalMilliseconds >= 420 &&
-                                Interlocked.CompareExchange(ref _oskReleaseDispatchPending, 1, 0) == 0)
-                            {
-                                _lastOskTriggerAtUtc = DateTime.UtcNow;
-                                _ = Task.Run(async () =>
-                                {
-                                    try
-                                    {
-                                        // Match GPD Tool 1.66: wait for physical Ctrl+Win+O keys to release + 50ms settle
-                                        for (int elapsed = 0; elapsed < 600; elapsed += 15)
-                                        {
-                                            bool anyHeld =
-                                                (Win32Interop.GetAsyncKeyState(Win32Interop.VK_O) & 0x8000) != 0 ||
-                                                (Win32Interop.GetAsyncKeyState(Win32Interop.VK_CONTROL) & 0x8000) != 0 ||
-                                                (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LCONTROL) & 0x8000) != 0 ||
-                                                (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RCONTROL) & 0x8000) != 0 ||
-                                                (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LWIN) & 0x8000) != 0 ||
-                                                (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RWIN) & 0x8000) != 0;
-                                            if (!anyHeld) break;
-                                            await Task.Delay(15).ConfigureAwait(false);
-                                        }
-                                        await Task.Delay(50).ConfigureAwait(false);
-                                        ToggleOnScreenKeyboardRequested?.Invoke(shouldClose);
-                                    }
-                                    finally
-                                    {
-                                        Interlocked.Exchange(ref _oskReleaseDispatchPending, 0);
-                                    }
-                                });
-                            }
-                        }
-                        return 1;
-                    }
-                }
-                else if (isUp && _ctrlWinOSwallowedDown)
-                {
-                    _ctrlWinOSwallowedDown = false;
-                    return 1;
-                }
-            }
         }
-        return Win32Interop.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+        return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
     }
 
     private void TryRegisterHotkey(int id, HotkeyBinding binding)
@@ -395,10 +701,27 @@ public sealed class InputHubService : IDisposable
 
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
+        if (msg == Win32Interop.WM_INPUT)
+        {
+            HandleRawInput(lParam);
+            return 0;
+        }
+
         if (msg == Win32Interop.WM_HOTKEY)
         {
             int id = wParam.ToInt32();
             long now = Environment.TickCount64;
+            if (_activeDiagSession is { } diagHot)
+            {
+                bool isMenuHk = id is HotkeyQamId or HotkeyPaddleQamF13Id;
+                diagHot.Record(now, "RegisterHotKey", $"WM_HOTKEY id=0x{id:X}", $"{id:X4}", wouldTriggerQam: isMenuHk);
+                if (isMenuHk)
+                {
+                    handled = true;
+                    return 0;
+                }
+            }
+
             if (_lastHotkeyTickMs.TryGetValue(id, out long prev) && now - prev < 280)
             {
                 handled = true;
@@ -433,12 +756,265 @@ public sealed class InputHubService : IDisposable
         return 0;
     }
 
+    private void HandleRawInput(nint hRawInput)
+    {
+        if (hRawInput == 0)
+        {
+            return;
+        }
+
+        uint headerSize = (uint)Marshal.SizeOf<Win32Interop.RAWINPUTHEADER>();
+        uint dwSize = 0;
+        if (Win32Interop.GetRawInputData(hRawInput, Win32Interop.RID_INPUT, 0, ref dwSize, headerSize) != 0 ||
+            dwSize < headerSize ||
+            dwSize > 4096)
+        {
+            return;
+        }
+
+        nint buf = Marshal.AllocHGlobal((int)dwSize);
+        try
+        {
+            uint read = Win32Interop.GetRawInputData(hRawInput, Win32Interop.RID_INPUT, buf, ref dwSize, headerSize);
+            if (read == uint.MaxValue || read < headerSize)
+            {
+                return;
+            }
+
+            var header = Marshal.PtrToStructure<Win32Interop.RAWINPUTHEADER>(buf);
+            if (header.dwType == Win32Interop.RIM_TYPEKEYBOARD)
+            {
+                if (read < headerSize + (uint)Marshal.SizeOf<Win32Interop.RAWKEYBOARD>())
+                {
+                    return;
+                }
+
+                var rk = Marshal.PtrToStructure<Win32Interop.RAWKEYBOARD>(buf + (int)headerSize);
+                if ((rk.Flags & Win32Interop.RI_KEY_BREAK) != 0)
+                {
+                    return;
+                }
+
+                bool matches = RawKeyboardMenuMatcher.IsF13KeyDown(rk.VKey, rk.MakeCode, rk.Flags);
+                long now = Environment.TickCount64;
+                if (_activeDiagSession is { } diag)
+                {
+                    diag.Record(
+                        now,
+                        "RawInputKbd",
+                        $"vk=0x{rk.VKey:X2} make=0x{rk.MakeCode:X2} flags=0x{rk.Flags:X2}",
+                        $"{rk.VKey:X2}-{rk.MakeCode:X2}-{rk.Flags:X2}",
+                        wouldTriggerQam: matches && _settings.InterceptPhysicalMenuButton);
+                    return;
+                }
+
+                if (_settings.InterceptPhysicalMenuButton && matches && _guideMenuGuard.TryClaimQamMenuToggle(now))
+                {
+                    _ = Task.Run(() => ToggleQamRequested?.Invoke());
+                }
+
+                // Self-healing WH_KEYBOARD_LL dropout watchdog: if hardware RawInput sees keystrokes
+                // while WH_KEYBOARD_LL has been silent for >400ms, recheck after 80ms and reinstall if needed.
+                if (_oskRawFallbackGuard.ShouldScheduleWatchdogCheck(now, Volatile.Read(ref _lastKeyboardHookHitTickMs)) &&
+                    Interlocked.CompareExchange(ref _hookWatchdogPending, 1, 0) == 0)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(80).ConfigureAwait(false);
+                            long recheckNow = Environment.TickCount64;
+                            string fgClass = Win32Interop.GetForegroundWindowClassName();
+                            bool isUiAccessKbd =
+                                string.Equals(fgClass, "OSKMainClass", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(fgClass, "IPTip_Main_Window", StringComparison.OrdinalIgnoreCase);
+
+                            if (_oskRawFallbackGuard.TryClaimWatchdogReinstall(
+                                    recheckNow,
+                                    Volatile.Read(ref _lastKeyboardHookHitTickMs),
+                                    isUiAccessKbd))
+                            {
+                                ReinstallKeyboardHook();
+                            }
+                        }
+                        catch
+                        {
+                            // Ignore transient watchdog errors
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _hookWatchdogPending, 0);
+                        }
+                    });
+                }
+
+                // RawInput Ctrl+Win fallback guard: catches physical OSK chord bursts (e.g. 0x11 -> 0x5B within 150ms)
+                // so any leaked legacy osk.exe is terminated immediately and TabTip is toggled seamlessly without double-firing.
+                bool wantModernOsk = _settings.InterceptPhysicalOskButton &&
+                                     !string.Equals((_settings.PreferredOskMode ?? "tabtip").Trim(), "osk", StringComparison.OrdinalIgnoreCase);
+                if (wantModernOsk && _oskRawFallbackGuard.ProcessRawKeyDown(rk.VKey, now))
+                {
+                    bool shouldCloseSnapshot = HandheldToolboxService.ShouldCloseFromHookSnapshotFast();
+                    if (Interlocked.CompareExchange(ref _rawOskWatchPending, 1, 0) == 0)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                bool hadOskBefore = HandheldToolboxService.IsLegacyOskProcessRunning();
+                                for (int elapsed = 0; elapsed <= 500; elapsed += 35)
+                                {
+                                    if (HandheldToolboxService.IsLegacyOskProcessRunning())
+                                    {
+                                        HandheldToolboxService.TryDismissLegacyOsk();
+                                        long detectNow = Environment.TickCount64;
+                                        var resolution = _oskRawFallbackGuard.EvaluateLeakedOskAction(
+                                            detectNow,
+                                            Interlocked.Read(ref _lastOskTriggerTickMs));
+
+                                        if (resolution == LeakedOskResolution.DismissLegacyOskAndTriggerTabTip)
+                                        {
+                                            ReinstallKeyboardHook();
+                                            Interlocked.Exchange(ref _lastOskTriggerTickMs, detectNow);
+                                            for (int relElapsed = 0; relElapsed < 600; relElapsed += 15)
+                                            {
+                                                bool anyHeld =
+                                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_O) & 0x8000) != 0 ||
+                                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_CONTROL) & 0x8000) != 0 ||
+                                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LCONTROL) & 0x8000) != 0 ||
+                                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RCONTROL) & 0x8000) != 0 ||
+                                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LWIN) & 0x8000) != 0 ||
+                                                    (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RWIN) & 0x8000) != 0;
+                                                if (!anyHeld) break;
+                                                await Task.Delay(15).ConfigureAwait(false);
+                                            }
+                                            await Task.Delay(50).ConfigureAwait(false);
+                                            ToggleOnScreenKeyboardRequested?.Invoke(shouldCloseSnapshot);
+                                        }
+                                        else
+                                        {
+                                            _ = hadOskBefore;
+                                        }
+                                        break;
+                                    }
+                                    await Task.Delay(35).ConfigureAwait(false);
+                                }
+                            }
+                            catch
+                            {
+                                // Ignore transient RawInput OSK fallback errors
+                            }
+                            finally
+                            {
+                                Interlocked.Exchange(ref _rawOskWatchPending, 0);
+                            }
+                        });
+                    }
+                }
+            }
+            else if (header.dwType == Win32Interop.RIM_TYPEHID)
+            {
+                uint rawHidSize = (uint)Marshal.SizeOf<Win32Interop.RAWHID>();
+                if (read < headerSize + rawHidSize)
+                {
+                    return;
+                }
+
+                var rawHid = Marshal.PtrToStructure<Win32Interop.RAWHID>(buf + (int)headerSize);
+                int dataOffset = (int)(headerSize + rawHidSize);
+                int avail = (int)read - dataOffset;
+                long totalRaw = (long)rawHid.dwSizeHid * rawHid.dwCount;
+                if (avail <= 0 || totalRaw <= 0)
+                {
+                    return;
+                }
+
+                int copyLen = (int)Math.Min(avail, Math.Min(totalRaw, 256));
+                var rawBytes = new byte[copyLen];
+                Marshal.Copy(buf + dataOffset, rawBytes, 0, copyLen);
+
+                uint vid = 0, pid = 0;
+                ushort up = 0, u = 0;
+                if (header.hDevice != 0)
+                {
+                    uint devInfoSize = (uint)Marshal.SizeOf<Win32Interop.RID_DEVICE_INFO>();
+                    nint devInfoBuf = Marshal.AllocHGlobal((int)devInfoSize);
+                    try
+                    {
+                        Marshal.WriteInt32(devInfoBuf, (int)devInfoSize);
+                        if (Win32Interop.GetRawInputDeviceInfoW(header.hDevice, Win32Interop.RIDI_DEVICEINFO, devInfoBuf, ref devInfoSize) != uint.MaxValue)
+                        {
+                            var info = Marshal.PtrToStructure<Win32Interop.RID_DEVICE_INFO>(devInfoBuf);
+                            if (info.dwType == Win32Interop.RIM_TYPEHID)
+                            {
+                                vid = info.hid.dwVendorId;
+                                pid = info.hid.dwProductId;
+                                up = info.hid.usUsagePage;
+                                u = info.hid.usUsage;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(devInfoBuf);
+                    }
+                }
+
+                bool isGpdVendorMenu = up == 0xFF00 &&
+                                       vid == 0x2F24 &&
+                                       !GpdControllerService.IsConfigTransferActive &&
+                                       _rawHidParser.ProcessReport(rawBytes);
+
+                long now = Environment.TickCount64;
+                if (_activeDiagSession is { } diag)
+                {
+                    string hex = BitConverter.ToString(rawBytes, 0, Math.Min(16, rawBytes.Length));
+                    diag.Record(
+                        now,
+                        "RawInputHid",
+                        $"VID={vid:X4} PID={pid:X4} UP=0x{up:X4} U=0x{u:X4} len={rawBytes.Length}",
+                        hex,
+                        wouldTriggerQam: isGpdVendorMenu && _settings.InterceptPhysicalMenuButton);
+                    return;
+                }
+
+                if (_settings.InterceptPhysicalMenuButton && isGpdVendorMenu && _guideMenuGuard.TryClaimQamMenuToggle(now))
+                {
+                    _ = Task.Run(() => ToggleQamRequested?.Invoke());
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed or transient raw input packets
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
     private async Task PollLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             try
             {
+                bool f13AsyncDown = (Win32Interop.GetAsyncKeyState(0x7C) & 0x8000) != 0;
+                if (f13AsyncDown && !_prevAsyncF13Down && _settings.InterceptPhysicalMenuButton)
+                {
+                    long nowTick = Environment.TickCount64;
+                    if (_activeDiagSession is { } diagAsync)
+                    {
+                        diagAsync.Record(nowTick, "AsyncKeyState", "GetAsyncKeyState(VK_F13 0x7C) 上升沿", "7C", wouldTriggerQam: true);
+                    }
+                    else if (_guideMenuGuard.TryClaimQamMenuToggle(nowTick))
+                    {
+                        ToggleQamRequested?.Invoke();
+                    }
+                }
+                _prevAsyncF13Down = f13AsyncDown;
+
                 if (XInputInterop.TryGetCombinedGamepadState(out var gamepad, out int count))
                 {
                     _latestGamepadSnapshot = new GamepadInputSnapshot(
@@ -528,12 +1104,22 @@ public sealed class InputHubService : IDisposable
                         continue;
                     }
 
+                    if (_activeDiagSession is { } diagX && buttons != _prevButtons)
+                    {
+                        diagX.Record(
+                            Environment.TickCount64,
+                            "XInputEx",
+                            $"wButtons=0x{(ushort)buttons:X4} Guide={(buttons.HasFlag(XInputButtons.Guide) ? 1 : 0)} LT={gamepad.bLeftTrigger} RT={gamepad.bRightTrigger}",
+                            $"{(ushort)buttons:X4}",
+                            wouldTriggerQam: buttons.HasFlag(XInputButtons.Guide) && _settings.InterceptGuideMenuButton);
+                    }
+
                     // 0. Check solo short-press of XInput hidden Guide/Menu button (0x0400 via XInputGetStateEx #100)
                     // Matches GPDTool's dual-channel 0x0400007C (Guide + F13) while preserving Steam Guide+Button chords.
-                    if (_settings.InterceptGuideMenuButton)
+                    if (_settings.InterceptGuideMenuButton && _activeDiagSession is null)
                     {
                         bool guideDown = buttons.HasFlag(XInputButtons.Guide);
-                        bool otherActive = (buttons & ~XInputButtons.Guide) != XInputButtons.None ||
+                        bool otherActive = (buttons & XInputInterop.KnownNonGuideButtonsMask) != XInputButtons.None ||
                                            gamepad.bLeftTrigger > 30 || gamepad.bRightTrigger > 30;
                         if (_guideMenuGuard.UpdateGuideState(guideDown, otherActive, Environment.TickCount64))
                         {
@@ -542,7 +1128,7 @@ public sealed class InputHubService : IDisposable
                             ToggleQamRequested?.Invoke();
                         }
                     }
-                    else
+                    else if (!_settings.InterceptGuideMenuButton)
                     {
                         _guideMenuGuard.Reset();
                     }
@@ -853,10 +1439,82 @@ public sealed class InputHubService : IDisposable
         _wheelCarry = 0;
     }
 
+    public async Task<KeyCaptureSessionReport> RunMenuKeyDiagnosticAsync(
+        int durationMs = 5000,
+        GpdControllerConfig? gpdConfig = null,
+        CancellationToken ct = default)
+    {
+        int clampedMs = Math.Clamp(durationMs, 2000, 10000);
+        var session = new KeyCaptureDiagnosticSession(Environment.TickCount64);
+        _activeDiagSession = session;
+        try
+        {
+            await Task.Delay(clampedMs, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _activeDiagSession = null;
+            _guideMenuGuard.Reset();
+        }
+
+        bool gpdToolRunning = false;
+        bool gpdToolElevated = false;
+        try
+        {
+            var procs = Process.GetProcessesByName("GPDTool");
+            foreach (var proc in procs)
+            {
+                using (proc)
+                {
+                    gpdToolRunning = true;
+                    try
+                    {
+                        if (Win32Interop.IsProcessElevated((uint)proc.Id))
+                        {
+                            gpdToolElevated = true;
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        var (_, gpdSvcRunning) = PawnIoHardwareDaemon.ProbeWindowsServiceState("GPDToolService");
+
+        nint activeHook = Volatile.Read(ref _keyboardHook);
+        var env = new KeyCaptureEnvironmentInfo(
+            SelfElevated: Win32Interop.IsCurrentProcessElevated(),
+            RegisterHotKeyF13Ok: LastRegisterF13Success,
+            RegisterHotKeyF13Error: LastRegisterF13Error,
+            GpdVendorHidConnected: _vendorHidListener.IsConnected,
+            GpdVendorHidDevice: _vendorHidListener.ConnectedDeviceLabel,
+            GpdVendorHidError: _vendorHidListener.LastOpenError,
+            XInputBackend: XInputInterop.ActiveBackendName,
+            ConnectedXInputCount: ConnectedControllerCount,
+            GpdToolRunning: gpdToolRunning,
+            GpdToolElevated: gpdToolElevated,
+            GpdToolServiceRunning: gpdSvcRunning,
+            FirmwareX: gpdConfig?.FirmwareX ?? string.Empty,
+            FirmwareK: gpdConfig?.FirmwareK ?? string.Empty,
+            InterceptPhysicalMenuButton: _settings.InterceptPhysicalMenuButton,
+            InterceptGuideMenuButton: _settings.InterceptGuideMenuButton,
+            KeyboardHookInstalled: activeHook != 0,
+            KeyboardHookHandle: activeHook.ToInt64(),
+            KeyboardHookHitCount: Interlocked.Read(ref _keyboardHookHitCount),
+            KeyboardHookLastError: Volatile.Read(ref _lastKeyboardHookError));
+
+        return session.BuildReport(env, clampedMs);
+    }
+
     public void Dispose()
     {
+        _activeDiagSession = null;
         ReleaseHeldMouseButtons();
         _cts.Cancel();
+        _vendorHidListener.RawReportReceived -= OnVendorHidRawReport;
+        _vendorHidListener.MenuButtonPressed -= OnVendorHidMenuButtonPressed;
+        _vendorHidListener.Dispose();
         RemoveKeyboardHook();
         UnregisterGlobalHotkeys();
         _hwndSource?.RemoveHook(WndProc);

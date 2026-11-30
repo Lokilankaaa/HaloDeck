@@ -15,6 +15,7 @@ using HaloDeck.Core.Models;
 using HaloDeck.Core.Process;
 using HaloDeck.Core.Services;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
 
 namespace HaloDeck.App;
 
@@ -43,6 +44,10 @@ public partial class App : System.Windows.Application
     private double _savedMainTop;
     private WindowState _savedMainState = WindowState.Normal;
     private uint _lastElevatedQamHintPid;
+    private nint _suspendResumeNotifyHandle;
+    private nint _displayPowerNotifyHandle;
+    private int _lastConsoleDisplayState = -1;
+    private bool _sessionSwitchSubscribed;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -167,8 +172,34 @@ public partial class App : System.Windows.Application
             WindowStyle = 0
         };
         _hiddenHotkeyHost = new HwndSource(hostParams);
-        _inputHub.AttachHotkeyWindow(_hiddenHotkeyHost.Handle);
         HandheldToolboxService.AttachInputPaneWatcher(_hiddenHotkeyHost.Handle);
+        _inputHub.AttachHotkeyWindow(_hiddenHotkeyHost.Handle);
+        if (!isVerifyMode)
+        {
+            _hiddenHotkeyHost.AddHook(PowerBroadcastWndProc);
+            try
+            {
+                _suspendResumeNotifyHandle = Win32Interop.RegisterSuspendResumeNotification(
+                    _hiddenHotkeyHost.Handle,
+                    Win32Interop.DEVICE_NOTIFY_WINDOW_HANDLE);
+            }
+            catch { }
+            try
+            {
+                var displayGuid = Win32Interop.GUID_CONSOLE_DISPLAY_STATE;
+                _displayPowerNotifyHandle = Win32Interop.RegisterPowerSettingNotification(
+                    _hiddenHotkeyHost.Handle,
+                    ref displayGuid,
+                    Win32Interop.DEVICE_NOTIFY_WINDOW_HANDLE);
+            }
+            catch { }
+            try
+            {
+                SystemEvents.SessionSwitch += OnSystemSessionSwitch;
+                _sessionSwitchSubscribed = true;
+            }
+            catch { }
+        }
 
         if (verifyStartup)
         {
@@ -406,13 +437,13 @@ public partial class App : System.Windows.Application
         {
             Dispatcher.InvokeAsync(async () =>
             {
-                if (!forceClose && _qamWindow != null && _qamWindow.IsInteractiveVisible)
-                {
-                    await _qamWindow.HideAndRestoreGameFocusAsync();
-                    UpdateUiActiveFlag();
-                    await Task.Delay(75);
-                }
                 _bridge?.TriggerPhysicalOskToggle(forceClose);
+                UpdateUiActiveFlag();
+                await Task.Delay(250);
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    UpdateUiActiveFlag();
+                }
             });
         };
 
@@ -649,6 +680,50 @@ public partial class App : System.Windows.Application
         ScheduleOverlayTopmostBurst(forceReband: true);
     }
 
+    private static bool IsTouchKeyboardForegroundWindow(nint hwnd, uint pid)
+    {
+        try
+        {
+            if (hwnd != 0)
+            {
+                var sb = new System.Text.StringBuilder(128);
+                int len = Win32Interop.GetClassNameW(hwnd, sb, sb.Capacity);
+                if (len > 0)
+                {
+                    string className = sb.ToString(0, len);
+                    if (string.Equals(className, "IPTip_Main_Window", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient window class query failures
+        }
+
+        if (pid != 0 && pid <= int.MaxValue)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById((int)pid);
+                string procName = proc.ProcessName;
+                if (string.Equals(procName, "TextInputHost", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(procName, "TabTip", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // Ignore exited or inaccessible process
+            }
+        }
+
+        return false;
+    }
+
     private void CheckAutoDismissQamOnExternalFocus()
     {
         if (_qamWindow is null || !_qamWindow.IsInteractiveVisible) return;
@@ -660,7 +735,8 @@ public partial class App : System.Windows.Application
         if (fg == qamHwnd || Win32Interop.IsChild(qamHwnd, fg)) return;
 
         Win32Interop.GetWindowThreadProcessId(fg, out uint fgPid);
-        bool tabTipVisible = HandheldToolboxService.QueryTabTipVisible();
+        bool tabTipVisible = HandheldToolboxService.QueryTabTipVisible() ||
+                             IsTouchKeyboardForegroundWindow(fg, fgPid);
         double msSinceShown = (DateTime.UtcNow - _qamWindow.ShownAtUtc).TotalMilliseconds;
         bool selfElevated = Win32Interop.IsCurrentProcessElevated();
         bool fgElevated = !selfElevated && fgPid != 0 && fgPid != (uint)Environment.ProcessId && Win32Interop.IsProcessElevated(fgPid);
@@ -693,7 +769,8 @@ public partial class App : System.Windows.Application
             ? new WindowInteropHelper(_overlayHudWindow).Handle
             : 0;
 
-        if (_qamWindow is { IsInteractiveVisible: true })
+        bool tabTipOpen = HandheldToolboxService.ShouldCloseFromHookSnapshotFast();
+        if (_qamWindow is { IsInteractiveVisible: true } && !tabTipOpen)
         {
             _qamWindow.EnsureTopmostAboveGame(hudHwnd, forceReband);
         }
@@ -824,17 +901,20 @@ public partial class App : System.Windows.Application
         bool mainFocused = mainVisible &&
                            (_mainWindow!.IsActive || Win32Interop.IsWindowOrChildForeground(mainHwnd));
 
+        bool tabTipVisible = HandheldToolboxService.ShouldCloseFromHookSnapshotFast();
+
         string? nextTarget = FrontendFocusArbitrator.ResolveActiveUiTarget(
             qamInteractive,
             qamFocused,
             mainVisible,
             mainFocused,
             desktopHasNoForeground,
-            qamFocusBlockedByElevation);
+            qamFocusBlockedByElevation,
+            tabTipVisible: tabTipVisible);
 
         _inputHub.ActiveUiTarget = nextTarget;
 
-        if (nextTarget is not null)
+        if (nextTarget is not null || (tabTipVisible && (qamInteractive || mainVisible)))
         {
             nint targetGameHwnd = qamInteractive && _qamWindow is { PreviousForegroundHwnd: not 0 }
                 ? _qamWindow.PreviousForegroundHwnd
@@ -998,6 +1078,22 @@ public partial class App : System.Windows.Application
         _winEventProc = null;
         HandheldToolboxService.DetachInputPaneWatcher();
         _inputHub?.Dispose();
+        if (_suspendResumeNotifyHandle != 0)
+        {
+            try { Win32Interop.UnregisterSuspendResumeNotification(_suspendResumeNotifyHandle); } catch { }
+            _suspendResumeNotifyHandle = 0;
+        }
+        if (_displayPowerNotifyHandle != 0)
+        {
+            try { Win32Interop.UnregisterPowerSettingNotification(_displayPowerNotifyHandle); } catch { }
+            _displayPowerNotifyHandle = 0;
+        }
+        if (_sessionSwitchSubscribed)
+        {
+            try { SystemEvents.SessionSwitch -= OnSystemSessionSwitch; } catch { }
+            _sessionSwitchSubscribed = false;
+        }
+        _hiddenHotkeyHost?.RemoveHook(PowerBroadcastWndProc);
         _hiddenHotkeyHost?.Dispose();
         _overlayHudWindow?.Close();
         _bridge?.Dispose();
@@ -1013,6 +1109,92 @@ public partial class App : System.Windows.Application
         _qamWindow?.Close();
         _singleInstanceMutex?.Dispose();
         Shutdown(exitCode);
+    }
+
+    private bool ShouldSuppressLegacyOsk()
+    {
+        var settings = _bridge?.Settings;
+        return settings is not null &&
+               settings.InterceptPhysicalOskButton &&
+               !string.Equals((settings.PreferredOskMode ?? "tabtip").Trim(), "osk", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OnSystemSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock)
+        {
+            if (ShouldSuppressLegacyOsk())
+            {
+                HandheldToolboxService.ClearLegacyOskPersistenceState();
+                HandheldToolboxService.TryDismissLegacyOsk();
+            }
+        }
+        else if (e.Reason == SessionSwitchReason.SessionUnlock)
+        {
+            _inputHub?.ReinstallKeyboardHook();
+            if (ShouldSuppressLegacyOsk())
+            {
+                _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
+            }
+        }
+    }
+
+    private nint PowerBroadcastWndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (msg != Win32Interop.WM_POWERBROADCAST)
+        {
+            return 0;
+        }
+
+        uint wp = unchecked((uint)wParam.ToInt64());
+        if (wp == Win32Interop.PBT_APMSUSPEND)
+        {
+            if (ShouldSuppressLegacyOsk())
+            {
+                HandheldToolboxService.ClearLegacyOskPersistenceState();
+                HandheldToolboxService.TryDismissLegacyOsk();
+            }
+            return 0;
+        }
+
+        if (wp is Win32Interop.PBT_APMRESUMESUSPEND
+            or Win32Interop.PBT_APMRESUMEAUTOMATIC
+            or Win32Interop.PBT_APMRESUMECRITICAL)
+        {
+            _inputHub?.ReinstallKeyboardHook();
+            _bridge?.NotifySystemPowerResume($"WM_POWERBROADCAST:0x{wp:X}");
+            if (ShouldSuppressLegacyOsk())
+            {
+                _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
+            }
+        }
+        else if (wp == Win32Interop.PBT_POWERSETTINGCHANGE && lParam != 0)
+        {
+            try
+            {
+                var setting = System.Runtime.InteropServices.Marshal.PtrToStructure<Win32Interop.POWERBROADCAST_SETTING>(lParam);
+                if (setting.PowerSetting == Win32Interop.GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1)
+                {
+                    int state = setting.Data;
+                    if (TdpLockPolicy.IsDisplayWakeTransition(_lastConsoleDisplayState, state))
+                    {
+                        _inputHub?.ReinstallKeyboardHook();
+                        _bridge?.NotifySystemPowerResume("DisplayWake");
+                        if (ShouldSuppressLegacyOsk())
+                        {
+                            _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
+                        }
+                    }
+                    _lastConsoleDisplayState = state;
+                }
+            }
+            catch
+            {
+                // Ignore malformed power setting payloads
+            }
+        }
+
+        return 0;
     }
 
     private static async Task<bool> WaitUntilAsync(CoreWebView2 core, string boolExpr, int timeoutMs = 8000)
@@ -1680,7 +1862,7 @@ public partial class App : System.Windows.Application
                 await qamCore.ExecuteScriptAsync("document.querySelector('.qam-rail-btn[data-qam-tab=\"controls\"]').click()");
                 qamControlsOk = await WaitUntilAsync(
                     qamCore,
-                    "document.querySelector('.qam-rail-btn[data-qam-tab=\"controls\"]')?.classList.contains('active') && Boolean(document.getElementById('swQamMouseMode')) && Boolean(document.getElementById('swInterceptOsk')) && Boolean(document.getElementById('btnPickL4')) && Boolean(document.getElementById('btnPickR4')) && document.querySelectorAll('[data-ui-layout]').length === 2 && document.querySelectorAll('[data-ui-theme]').length === 2 && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2");
+                    "document.querySelector('.qam-rail-btn[data-qam-tab=\"controls\"]')?.classList.contains('active') && Boolean(document.getElementById('swInterceptMenuBtn')) && Boolean(document.getElementById('swInterceptOsk')) && Boolean(document.getElementById('btnPickL4')) && Boolean(document.getElementById('btnPickR4')) && document.querySelectorAll('[data-ui-layout]').length === 2 && document.querySelectorAll('[data-ui-theme]').length === 2 && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2");
                 await Task.Delay(180);
                 await PrepareCleanCaptureAsync(qamCore);
                 await CapturePngAsync(qamCore, outputDir, "v4_12_qam_controls.png");
