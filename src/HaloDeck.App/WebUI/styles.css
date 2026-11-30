@@ -4018,6 +4018,72 @@ body:not([data-theme="frost"]) .pill-badge.live {
   gap: 8px;
 }
 
+.lang-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.lang-choice-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-subtile);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  transition: all 0.15s ease;
+}
+
+.lang-choice-card:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+}
+
+.lang-choice-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
+
+body[data-lang="en-US"] .top-bar {
+  gap: 4px;
+  padding: 0 7px;
+}
+
+body[data-lang="en-US"] .tab-btn {
+  padding: 5px 7px;
+  font-size: 11px;
+}
+
+body[data-lang="en-US"] .gp-status-chip {
+  padding: 4px 6px;
+  font-size: 10px;
+}
+
+body[data-lang="en-US"] .top-pill-btn {
+  padding: 4px 7px;
+  font-size: 10.5px;
+}
+
+body[data-lang="en-US"] .settings-shell {
+  grid-template-columns: 226px minmax(0, 1fr);
+}
+
+body[data-lang="en-US"] .settings-nav-copy strong {
+  font-size: 12px;
+}
+
+body[data-lang="en-US"] .opti-left .seg-btn {
+  padding-left: 6px;
+  padding-right: 6px;
+  font-size: 10.5px;
+}
+
 .layout-choice-card {
   text-align: left;
   padding: 11px 13px;

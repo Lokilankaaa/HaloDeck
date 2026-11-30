@@ -6,12 +6,29 @@
   const eventListeners = new Set();
   const gamepadListeners = new Set();
   const themeListeners = new Set();
+  const languageListeners = new Set();
   let reqSeq = 0;
   let cachedContext = null;
+  let currentLanguage = (new URLSearchParams(window.location.search).get("lang") || document.documentElement.lang || "zh-CN");
+  if (currentLanguage) {
+    document.documentElement.lang = currentLanguage;
+  }
   let readyResolve = null;
   const readyPromise = new Promise((resolve) => {
     readyResolve = resolve;
   });
+
+  function applyLanguageValue(lang) {
+    if (!lang || typeof lang !== "string") return;
+    const prev = currentLanguage;
+    currentLanguage = lang;
+    document.documentElement.lang = lang;
+    if (prev !== lang) {
+      languageListeners.forEach((fn) => {
+        try { fn(lang); } catch {}
+      });
+    }
+  }
 
   function applyThemePayload(payload) {
     if (!payload) return;
@@ -20,6 +37,9 @@
     }
     if (payload.surface) {
       document.documentElement.dataset.surface = payload.surface;
+    }
+    if (payload.language) {
+      applyLanguageValue(payload.language);
     }
     if (payload.cssVars && typeof payload.cssVars === "object") {
       const root = document.documentElement.style;
@@ -61,6 +81,11 @@
 
     if (msg.__halodeckPluginTheme) {
       applyThemePayload(msg);
+      return;
+    }
+
+    if (msg.__halodeckPluginLanguage && msg.language) {
+      applyLanguageValue(msg.language);
       return;
     }
 
@@ -176,11 +201,22 @@
       if (ctx && ctx.theme) {
         document.documentElement.dataset.theme = ctx.theme;
       }
+      if (ctx && ctx.language) {
+        applyLanguageValue(ctx.language);
+      }
       if (readyResolve) {
         readyResolve(ctx);
         readyResolve = null;
       }
       return ctx;
+    },
+
+    get language() {
+      return currentLanguage;
+    },
+
+    getLanguage() {
+      return currentLanguage;
     },
 
     getContext() {
@@ -310,6 +346,11 @@
     onThemeChange(handler) {
       if (typeof handler === "function") themeListeners.add(handler);
       return () => themeListeners.delete(handler);
+    },
+
+    onLanguageChange(handler) {
+      if (typeof handler === "function") languageListeners.add(handler);
+      return () => languageListeners.delete(handler);
     },
 
     whenReady: readyPromise

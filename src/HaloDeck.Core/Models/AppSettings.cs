@@ -55,6 +55,7 @@ public sealed class AppSettings
     public string DefaultPresetId { get; set; } = "strix-halo-quality";
     public string UiTheme { get; set; } = "aurora"; // "aurora" (极光深色) | "frost" (凝霜浅色)
     public string UiLayout { get; set; } = "bento"; // "bento" (掌机大磁贴风) | "cockpit" (桌面仪表盘风)
+    public string UiLanguage { get; set; } = "auto"; // "auto" | "zh-CN" | "en-US"
     public bool BackgroundAutoInjectEnabled { get; set; } = false;
     public bool StartMinimizedToTray { get; set; } = false;
     public bool LaunchConsoleFullscreen { get; set; } = false;
