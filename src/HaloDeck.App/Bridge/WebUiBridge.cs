@@ -104,6 +104,10 @@ public sealed class WebUiBridge : IDisposable
     public event Action? RequestRepositionQam;
     public event Action? RequestExitForRelaunch;
     public event Action? OverlayHudUpdated;
+    public event Action<string>? LanguageChanged;
+
+    public string EffectiveLanguage =>
+        UiLanguageResolver.ResolveEffectiveLanguage(_settings.UiLanguage, CultureInfo.CurrentUICulture.Name);
 
     public void NotifyToast(string kind, string message)
         => BroadcastEvent("toast", new { kind, message });
@@ -129,6 +133,7 @@ public sealed class WebUiBridge : IDisposable
         _settings = _settingsStore.Load();
         _settings.UiTheme = string.Equals(_settings.UiTheme, "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
+        _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
         if (IsVerifyOrCaptureCliRun)
         {
             string verifyBackup = Path.Combine(Path.GetTempPath(), $"halodeck_verify_steady_{Environment.ProcessId}.json");
@@ -1015,6 +1020,7 @@ public sealed class WebUiBridge : IDisposable
                 "toggleOfflineWifi" => await ToggleOfflineWifiAsync(payload),
                 "setUiTheme" => SetUiTheme(payload),
                 "setUiLayout" => SetUiLayout(payload),
+                "setUiLanguage" => SetUiLanguage(payload),
                 "openPawnIoDownload" => OpenPawnIoDownloadPage(),
                 "relaunchAsAdmin" => RelaunchAsAdmin(payload),
                 "listPlugins" => ListPluginsWithStatus(),
@@ -1072,6 +1078,8 @@ public sealed class WebUiBridge : IDisposable
             components = _componentManager.GetComponents(),
             customExtensions = _componentManager.GetCustomExtensions(_settings.DisabledCustomDlls),
             settings = _settings,
+            systemLanguage = CultureInfo.CurrentUICulture.Name,
+            effectiveLanguage = EffectiveLanguage,
             settingsFilePath = _settingsStore.SettingsFilePath,
             userDataDirectory = HaloDeckPaths.ResolveAppDataRoot(),
             logDirectory = HaloDeckPaths.ResolveLogsDirectory(),
@@ -1511,10 +1519,17 @@ public sealed class WebUiBridge : IDisposable
         bool backHotkeyToggledOn = updated.EnableBackButtonHotkeys && !_settings.EnableBackButtonHotkeys;
         bool startupChanged = updated.LaunchAtWindowsStartup != _settings.LaunchAtWindowsStartup ||
                               updated.RunAsAdministrator != _settings.RunAsAdministrator;
+        string prevEffectiveLanguage = EffectiveLanguage;
+        updated.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(updated.UiLanguage);
         _settings = updated;
         _settings.BackButtonHotkeysSchemaVersion = 1;
         _settings.GuideMenuButtonSchemaVersion = 1;
         _settingsStore.Save(_settings);
+        string nextEffectiveLanguage = EffectiveLanguage;
+        if (!string.Equals(prevEffectiveLanguage, nextEffectiveLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageChanged?.Invoke(nextEffectiveLanguage);
+        }
         if (backHotkeyToggledOn && CollectAssignedBackButtonFnCodes(_gpdController.CachedConfig).Count == 0)
         {
             // User explicitly enabled F13-F16 hotkey takeover via UI switch
@@ -1939,6 +1954,24 @@ public sealed class WebUiBridge : IDisposable
         _settingsStore.Save(_settings);
         BroadcastStateSnapshot();
         return new { ok = true, layout = normalized };
+    }
+
+    private object SetUiLanguage(JsonElement payload)
+    {
+        string raw = payload.TryGetProperty("language", out var lp)
+            ? (lp.GetString() ?? UiLanguageResolver.Auto)
+            : (payload.TryGetProperty("uiLanguage", out var ulp) ? (ulp.GetString() ?? UiLanguageResolver.Auto) : UiLanguageResolver.Auto);
+        string prevEffective = EffectiveLanguage;
+        string normalized = UiLanguageResolver.NormalizeUiLanguage(raw);
+        _settings.UiLanguage = normalized;
+        _settingsStore.Save(_settings);
+        string nextEffective = EffectiveLanguage;
+        if (!string.Equals(prevEffective, nextEffective, StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageChanged?.Invoke(nextEffective);
+        }
+        BroadcastStateSnapshot();
+        return new { ok = true, uiLanguage = normalized, effectiveLanguage = nextEffective };
     }
 
     private async Task<object> ToggleOfflineWifiAsync(JsonElement payload)
@@ -2571,9 +2604,16 @@ public sealed class WebUiBridge : IDisposable
 
     private object ReloadSettingsJson()
     {
+        string prevEffectiveLanguage = EffectiveLanguage;
         _settings = _settingsStore.Load();
         _settings.UiTheme = string.Equals(_settings.UiTheme, "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
+        _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
+        string nextEffectiveLanguage = EffectiveLanguage;
+        if (!string.Equals(prevEffectiveLanguage, nextEffectiveLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageChanged?.Invoke(nextEffectiveLanguage);
+        }
         var sys = _systemControl.GetState(includeHardwareRefresh: true);
         if (sys.HardwareService.ServiceRunning)
         {
@@ -4120,6 +4160,7 @@ public sealed class WebUiBridge : IDisposable
                     permissions = plugin.Permissions,
                     theme = _settings.UiTheme,
                     layout = _settings.UiLayout,
+                    language = EffectiveLanguage,
                     haloDeckVersion = typeof(WebUiBridge).Assembly.GetName().Version?.ToString(3) ?? "0.6.2",
                     isElevated = Win32Interop.IsCurrentProcessElevated()
                 };

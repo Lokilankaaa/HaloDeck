@@ -252,6 +252,30 @@
     { id: "cockpit", shortLabel: "仪表盘", label: "桌面仪表盘风", desc: "顶部实时遥测带 · 三栏高密度参数矩阵" }
   ];
 
+  const UI_LANGUAGES = [
+    { id: "auto", label: "跟随系统", desc: "按 Windows 系统语言自动选择", noI18nLabel: false },
+    { id: "zh-CN", label: "简体中文", desc: "固定显示简体中文界面", noI18nLabel: true },
+    { id: "en-US", label: "English", desc: "Display interface in English", noI18nLabel: true }
+  ];
+
+  function tr(text) {
+    return window.HD_I18N ? window.HD_I18N.tr(text) : String(text ?? "");
+  }
+
+  function localizeSubtree(el, options) {
+    if (el && window.HD_I18N) {
+      window.HD_I18N.localizeElement(el, options);
+    }
+  }
+
+  function syncLanguageDom(pref, sysLang) {
+    if (!window.HD_I18N) return "zh-CN";
+    return window.HD_I18N.setLanguage(
+      pref !== undefined ? pref : (state.snapshot?.settings?.uiLanguage || "auto"),
+      sysLang !== undefined ? sysLang : state.snapshot?.systemLanguage
+    );
+  }
+
   function resolveTdpSceneLabel(w) {
     if (w <= 12) return "长续航";
     if (w <= 20) return "省电模式";
@@ -583,6 +607,7 @@
     topVerBtn.title = hasUpd
       ? `发现新版本 v${upd.latestVersion}，点击前往「设置 → 更新与诊断」`
       : `当前版本 v${curVer}，点击前往「设置 → 更新与诊断」`;
+    localizeSubtree(topVerBtn, { cacheOriginal: true });
   }
 
   function formatRefreshTag(sys) {
@@ -1012,17 +1037,18 @@
     if (topSysLabel) {
       const hzShort = sys.isDynamicRefreshRate ? `动态${sys.refreshRateHz || 120}Hz` : `${sys.refreshRateHz || "--"}Hz`;
       topSysLabel.textContent = `${hzShort} · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC直供"}`;
+      localizeSubtree(topSysLabel, { cacheOriginal: true });
     }
 
     const dispRefreshSub = document.getElementById("dispRefreshSub");
     if (dispRefreshSub) {
-      dispRefreshSub.textContent = `${formatRefreshTag(sys)}${sys.dynamicRefreshSupported ? " · VRR 自适应" : ""}`;
+      dispRefreshSub.textContent = tr(`${formatRefreshTag(sys)}${sys.dynamicRefreshSupported ? " · VRR 自适应" : ""}`);
     }
 
     const ckFps = document.getElementById("ckFps");
-    if (ckFps) ckFps.textContent = sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待机";
+    if (ckFps) ckFps.textContent = tr(sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待机");
     const ckFpsSub = document.getElementById("ckFpsSub");
-    if (ckFpsSub) ckFpsSub.textContent = sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : "DX12/VK 就绪";
+    if (ckFpsSub) ckFpsSub.textContent = tr(sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : "DX12/VK 就绪");
     const ckTemp = document.getElementById("ckTemp");
     if (ckTemp) ckTemp.textContent = `C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°`;
     const ckCpuSub = document.getElementById("ckCpuSub");
@@ -1030,7 +1056,7 @@
     const ckGpuClk = document.getElementById("ckGpuClk");
     if (ckGpuClk) ckGpuClk.textContent = `${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz`;
     const ckVramSub = document.getElementById("ckVramSub");
-    if (ckVramSub) ckVramSub.textContent = `显存 ${vramUsedGb}/${vramTotalGb}G`;
+    if (ckVramSub) ckVramSub.textContent = tr(`显存 ${vramUsedGb}/${vramTotalGb}G`);
     const ckApuBar = document.getElementById("ckApuBar");
     if (ckApuBar) ckApuBar.style.width = `${Math.max(4, Math.min(100, ((sys.apuPowerWatts || 0) / Math.max(15, curTdp)) * 100)).toFixed(0)}%`;
     const ckGpuBar = document.getElementById("ckGpuBar");
@@ -1045,48 +1071,48 @@
 
     const qamDispSummary = document.getElementById("qamDispSummary");
     if (qamDispSummary) {
-      qamDispSummary.textContent = `${formatRefreshTag(sys)} · ${formatResShort(`${sys.screenWidth}x${sys.screenHeight}`)}`;
+      qamDispSummary.textContent = tr(`${formatRefreshTag(sys)} · ${formatResShort(`${sys.screenWidth}x${sys.screenHeight}`)}`);
     }
 
     const pfModeBadge = document.getElementById("pfModeBadge");
     if (pfModeBadge) {
-      pfModeBadge.textContent = pfUi.modeText;
+      pfModeBadge.textContent = tr(pfUi.modeText);
       pfModeBadge.className = `hh-card-badge ${pfUi.modeClass}`.trim();
     }
 
     const pfApuVal = document.getElementById("pfApuVal");
-    if (pfApuVal) pfApuVal.textContent = pfUi.apuPowerText;
+    if (pfApuVal) pfApuVal.textContent = tr(pfUi.apuPowerText);
 
     const pfApuSub = document.getElementById("pfApuSub");
     if (pfApuSub) pfApuSub.textContent = `GPU ${sys.gpuUsagePercent || 0}% · CPU ${sys.cpuTempC || "--"}° / GPU ${sys.gpuTempC || "--"}°C`;
 
     const pfSysVal = document.getElementById("pfSysVal");
-    if (pfSysVal) pfSysVal.textContent = pfUi.sysVal;
+    if (pfSysVal) pfSysVal.textContent = tr(pfUi.sysVal);
 
     const pfSysSub = document.getElementById("pfSysSub");
-    if (pfSysSub) pfSysSub.textContent = pfUi.sysSub;
+    if (pfSysSub) pfSysSub.textContent = tr(pfUi.sysSub);
 
     const pfBatVal = document.getElementById("pfBatVal");
     if (pfBatVal) {
-      pfBatVal.textContent = pfUi.batVal;
+      pfBatVal.textContent = tr(pfUi.batVal);
       pfBatVal.classList.toggle("warn-amber", !!pfUi.batWarn);
     }
 
     const pfBatSub = document.getElementById("pfBatSub");
-    if (pfBatSub) pfBatSub.textContent = pfUi.batSub;
+    if (pfBatSub) pfBatSub.textContent = tr(pfUi.batSub);
 
     const pfEtaVal = document.getElementById("pfEtaVal");
-    if (pfEtaVal) pfEtaVal.textContent = pfUi.etaVal;
+    if (pfEtaVal) pfEtaVal.textContent = tr(pfUi.etaVal);
 
     const pfEtaSub = document.getElementById("pfEtaSub");
-    if (pfEtaSub) pfEtaSub.textContent = pfUi.etaSub;
+    if (pfEtaSub) pfEtaSub.textContent = tr(pfUi.etaSub);
 
     const fanRpmBadge = document.getElementById("fanRpmBadge");
     if (fanRpmBadge) {
       const pwmPct = hw.appliedFanPwm > 0 ? Math.round((hw.appliedFanPwm / 244) * 100) : 0;
-      fanRpmBadge.textContent = hw.ecReady && hw.fanRpm > 0
+      fanRpmBadge.textContent = tr(hw.ecReady && hw.fanRpm > 0
         ? `${hw.fanRpm} RPM · PWM ${pwmPct}%`
-        : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权");
+        : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权"));
     }
 
     const pmReadback = document.getElementById("pmReadbackLine");
@@ -1094,7 +1120,7 @@
       if (hw.hwStapmLimitWatts != null) {
         const sStr = hw.hwSlowLimitWatts != null ? hw.hwSlowLimitWatts.toFixed(1) : "--";
         const fStr = hw.hwFastLimitWatts != null ? hw.hwFastLimitWatts.toFixed(1) : "--";
-        pmReadback.textContent = `PM 实读 (${hw.pmTableVersion || "SMU"})：SPL ${hw.hwStapmLimitWatts.toFixed(1)}W · sPPT ${sStr}W · fPPT ${fStr}W`;
+        pmReadback.textContent = tr(`PM 实读 (${hw.pmTableVersion || "SMU"})：SPL ${hw.hwStapmLimitWatts.toFixed(1)}W · sPPT ${sStr}W · fPPT ${fStr}W`);
       }
     }
 
@@ -1112,7 +1138,7 @@
 
     const setEl = (id, text) => {
       const el = document.getElementById(id);
-      if (el) el.textContent = text;
+      if (el) el.textContent = tr(text);
     };
 
     setEl("kpiFps", fpsText);
@@ -1309,7 +1335,10 @@
     document.body.dataset.theme = norm;
     const found = UI_THEMES.find((t) => t.id === norm) || UI_THEMES[0];
     const lbl = document.getElementById("topThemeLabel");
-    if (lbl) lbl.textContent = found.shortLabel;
+    if (lbl) {
+      lbl.textContent = found.shortLabel;
+      localizeSubtree(lbl, { cacheOriginal: true });
+    }
   }
 
   function syncLayoutDom(rawLayout) {
@@ -1317,7 +1346,10 @@
     document.body.dataset.layout = norm;
     const found = UI_LAYOUTS.find((l) => l.id === norm) || UI_LAYOUTS[0];
     const lbl = document.getElementById("topLayoutLabel");
-    if (lbl) lbl.textContent = found.shortLabel;
+    if (lbl) {
+      lbl.textContent = found.shortLabel;
+      localizeSubtree(lbl, { cacheOriginal: true });
+    }
   }
 
   const PLUGIN_THEME_VAR_ALLOWLIST = [
@@ -1385,6 +1417,7 @@
 
   function applySnapshot(snap) {
     state.snapshot = snap;
+    syncLanguageDom(snap?.settings?.uiLanguage || "auto", snap?.systemLanguage);
     syncThemeDom(snap?.settings?.uiTheme || "aurora");
     applyPluginThemeOverride(snap?.activePluginTheme || null);
     syncLayoutDom(snap?.settings?.uiLayout || "bento");
@@ -1417,6 +1450,7 @@
     if (!chip || !label) return;
     chip.classList.toggle("connected", count > 0);
     label.textContent = count > 0 ? `已连接手柄 (${count})` : "键鼠 / 触摸";
+    localizeSubtree(label, { cacheOriginal: true });
   }
 
   function showToast(message, kind = "info") {
@@ -1424,7 +1458,7 @@
     if (!stack) return;
     const el = document.createElement("div");
     el.className = `toast-item ${kind}`;
-    el.textContent = message;
+    el.textContent = tr(message);
     stack.appendChild(el);
     setTimeout(() => el.remove(), 3400);
   }
@@ -3022,7 +3056,7 @@
     const actBadge = document.getElementById("gyroLiveActBadge");
     if (actBadge) {
       const info = resolveGyroLiveSummary(gyro, live, state.snapshot?.gyroStatus);
-      actBadge.textContent = info.text;
+      actBadge.textContent = tr(info.text);
       actBadge.classList.toggle("live", info.live);
       actBadge.classList.toggle("warn", !!info.warn);
     }
@@ -3031,15 +3065,15 @@
     if (dsuLine) {
       const port = live.dsuPort || gyro.dsuPort || 26760;
       const clients = live.dsuClientCount || 0;
-      dsuLine.textContent = live.dsuError
+      dsuLine.textContent = tr(live.dsuError
         ? `端口异常：${live.dsuError}`
-        : `UDP 127.0.0.1:${port} · ${live.dsuListening ? "已监听" : "待命"} · ${clients} 客户端`;
+        : `UDP 127.0.0.1:${port} · ${live.dsuListening ? "已监听" : "待命"} · ${clients} 客户端`);
     }
 
     const calBtn = document.getElementById("btnGyroCalibrate");
     if (calBtn && (live.isCalibrating || state.gyroCalibrating)) {
       const pct = Math.round((live.calibrationProgress || 0) * 100);
-      calBtn.textContent = `校准中 ${pct}%...`;
+      calBtn.textContent = tr(`校准中 ${pct}%...`);
     }
   }
 
@@ -3484,6 +3518,9 @@
     } else if (sub === "system") {
       const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
+      const curLangPref = window.HD_I18N
+        ? window.HD_I18N.normalizePref(settings.uiLanguage || "auto")
+        : (settings.uiLanguage || "auto");
       const curTdp = settings.currentTdpWatts || 40;
       const customPresets = (settings.customTdpPresets && settings.customTdpPresets.length)
         ? settings.customTdpPresets
@@ -3526,6 +3563,19 @@
                   <strong>${esc(t.label)}</strong>
                   <span>${esc(t.desc)}</span>
                 </div>
+              </button>
+            `).join("")}
+          </div>
+
+          <div class="style-studio-label" style="margin-top:11px;">3. 界面语言</div>
+          <div class="lang-choice-grid">
+            ${UI_LANGUAGES.map((l) => `
+              <button class="lang-choice-card ${curLangPref === l.id ? "active" : ""}" data-ui-lang="${l.id}" data-focusable="true">
+                <div class="layout-choice-head">
+                  <strong${l.noI18nLabel ? ` data-no-i18n="true"` : ""}>${esc(l.label)}</strong>
+                  <span class="hh-card-badge ${curLangPref === l.id ? "live" : ""}">${curLangPref === l.id ? "当前使用" : "点击切换"}</span>
+                </div>
+                <span class="layout-choice-desc">${esc(l.desc)}</span>
               </button>
             `).join("")}
           </div>
@@ -5032,13 +5082,17 @@
                 <button class="pill-btn qam-pill ${curLayout === l.id ? "active" : ""}" data-ui-layout="${l.id}" data-focusable="true">${esc(l.label)}</button>
               `).join("")}
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
               ${UI_THEMES.map((t) => `
                 <button class="skin-swatch-btn ${curTheme === t.id ? "active" : ""}" data-ui-theme="${t.id}" data-focusable="true">
                   <span class="skin-dot ${t.id}"></span>
                   <span>${esc(t.label)}</span>
                 </button>
               `).join("")}
+            </div>
+            <div class="qam-lang-row" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+              <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "zh-CN" ? "active" : ""}" data-ui-lang="zh-CN" data-no-i18n="true" data-focusable="true">简体中文</button>
+              <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "en-US" ? "active" : ""}" data-ui-lang="en-US" data-no-i18n="true" data-focusable="true">English</button>
             </div>
             <button id="btnQamToConsoleControls" class="btn btn-sm" style="width:100%;" data-focusable="true">打开主控台完整设置 ▸</button>
           </div>
@@ -5192,7 +5246,7 @@
       legend.innerHTML = `
         <div class="legend-group" style="gap:10px;">
           <span class="legend-item"><span class="gp-btn-glyph a">A</span>${inGamePicker ? "选定" : "确认"}</span>
-          <span class="legend-item"><span class="gp-btn-glyph b">B</span>${inGamePicker ? "返回" : "关闭"}</span>
+          <span class="legend-item"><span class="gp-btn-glyph b">B</span><span ${inGamePicker ? "" : `data-i18n-en="Close"`}>${inGamePicker ? "返回" : "关闭"}</span></span>
           ${showXInject ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>注入</span>` : ""}
         </div>
         <div class="legend-group" style="gap:8px;">
@@ -5326,6 +5380,9 @@
     }
 
     renderFooterLegend();
+    if (mainView) localizeSubtree(mainView);
+    localizeSubtree(document.getElementById("gamepadLegend"));
+    window.HD_I18N?.localizeChrome();
     bindViewEvents();
     bindPluginViewEvents();
     syncGyroLivePolling();
@@ -5383,6 +5440,7 @@
       __halodeckPluginTheme: true,
       theme,
       surface: IS_QAM ? "qam" : "console",
+      language: window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN",
       cssVars: {
         "--bg-base": pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
         "--bg-app": pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
@@ -5444,8 +5502,9 @@
   function buildPluginIframeSrc(plugin) {
     const theme = state.snapshot?.settings?.uiTheme || "aurora";
     const surface = IS_QAM ? "qam" : "console";
+    const lang = window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN";
     const sep = plugin.entryUrl.includes("?") ? "&" : "?";
-    return `${plugin.entryUrl}${sep}surface=${encodeURIComponent(surface)}&theme=${encodeURIComponent(theme)}&v=${state.pluginReloadNonce}`;
+    return `${plugin.entryUrl}${sep}surface=${encodeURIComponent(surface)}&theme=${encodeURIComponent(theme)}&lang=${encodeURIComponent(lang)}&v=${state.pluginReloadNonce}`;
   }
 
   function renderPluginPermBadges(perms) {
@@ -5889,6 +5948,7 @@
     `;
 
     modal.classList.remove("hidden");
+    localizeSubtree(modal);
     document.getElementById("btnPluginConsentCancel")?.addEventListener("click", () => {
       modal.classList.add("hidden");
       applySpatialFocus();
@@ -5919,6 +5979,7 @@
       const lines = Array.isArray(res?.logs) && res.logs.length ? res.logs.join("\n") : "（暂无 stderr 调试输出）";
       body.innerHTML = `<pre class="log-viewer">${esc(lines)}</pre>`;
       modal.classList.remove("hidden");
+      localizeSubtree(modal);
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -5977,11 +6038,12 @@
 
         <div class="modal-actions" style="margin-top:12px;">
           ${!item.isRevoked && (!item.isInstalled || item.hasUpdate) ? `<button id="btnDetailInstallPlugin" class="btn btn-primary" data-focusable="true">${item.hasUpdate ? `立即更新至 v${esc(item.version)}` : `安装 v${esc(item.version)}`}</button>` : ""}
-          <button id="btnDetailClose" class="btn" data-focusable="true">关闭</button>
+          <button id="btnDetailClose" class="btn" data-i18n-en="Close" data-focusable="true">关闭</button>
         </div>
       </div>
     `;
     modal.classList.remove("hidden");
+    localizeSubtree(modal);
 
     body.querySelectorAll("[data-open-ext-url]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -6472,13 +6534,13 @@
     const consoleBadge = document.getElementById("consoleTdpBadge");
     if (consoleBadge) {
       const isCockpit = state.snapshot?.settings?.uiLayout === "cockpit";
-      consoleBadge.textContent = isCockpit
+      consoleBadge.textContent = tr(isCockpit
         ? (hw.smuReady ? `目标 ${w}W` : `设定 ${w}W`)
-        : resolveTdpSceneLabel(w);
+        : resolveTdpSceneLabel(w));
     }
     const qamReadout = document.getElementById("qamTdpReadout");
     if (qamReadout) {
-      qamReadout.textContent = `${w}W · ${resolveTdpSceneLabel(w)}`;
+      qamReadout.textContent = `${w}W · ${tr(resolveTdpSceneLabel(w))}`;
     }
     const apuNow = state.snapshot?.systemControl?.apuPowerWatts;
     const qamStripApu = document.getElementById("qamStripApu");
@@ -6487,11 +6549,11 @@
     }
     const kpiApuSub = document.getElementById("kpiApuSub");
     if (kpiApuSub) {
-      kpiApuSub.textContent = `设定 ${w}W · ${state.snapshot?.systemControl?.adlAvailable ? "ADL2 采样" : "待命"}`;
+      kpiApuSub.textContent = tr(`设定 ${w}W · ${state.snapshot?.systemControl?.adlAvailable ? "ADL2 采样" : "待命"}`);
     }
     const pmLine = document.getElementById("pmReadbackLine");
     if (pmLine && !state.snapshot?.settings?.unlockThreeStagePower) {
-      pmLine.textContent = `SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`;
+      pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`);
     }
     document.querySelectorAll("[data-tdp-watt]").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.tdpWatt) === w);
@@ -6508,7 +6570,7 @@
     const valEl = document.getElementById("brightVal");
     if (valEl) {
       const supported = state.snapshot?.systemControl?.brightnessSupported !== false;
-      valEl.textContent = supported ? `亮度 ${p}%` : "外接屏不支持";
+      valEl.textContent = tr(supported ? `亮度 ${p}%` : "外接屏不支持");
     }
     const rangeEl = document.getElementById("brightRange");
     if (rangeEl && state.activeSliderDrag !== "bright") rangeEl.value = String(p);
@@ -6523,13 +6585,13 @@
     const fill = document.getElementById("volFill");
     if (fill) fill.style.width = `${isMuted ? 0 : p}%`;
     const valEl = document.getElementById("volVal");
-    if (valEl) valEl.textContent = isMuted ? "静音" : `${p}%`;
+    if (valEl) valEl.textContent = tr(isMuted ? "静音" : `${p}%`);
     const rangeEl = document.getElementById("volRange");
     if (rangeEl && state.activeSliderDrag !== "vol") rangeEl.value = String(p);
     const muteBtn = document.getElementById("btnToggleMute");
     if (muteBtn) {
       muteBtn.classList.toggle("active", !!isMuted);
-      muteBtn.textContent = isMuted ? "静音" : "🔊";
+      muteBtn.textContent = tr(isMuted ? "静音" : "🔊");
     }
   }
 
@@ -6841,6 +6903,34 @@
         await rpc("setUiTheme", { theme: themeId });
         const meta = UI_THEMES.find((t) => t.id === themeId);
         showToast(`已切换界面皮肤：${meta?.label || themeId}`, "info");
+      });
+    });
+
+    document.querySelectorAll("[data-ui-lang]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const nextPref = window.HD_I18N
+          ? window.HD_I18N.normalizePref(el.dataset.uiLang || "auto")
+          : (el.dataset.uiLang || "auto");
+        if (state.snapshot?.settings) {
+          state.snapshot.settings.uiLanguage = nextPref;
+        }
+        const effective = syncLanguageDom(nextPref, state.snapshot?.systemLanguage);
+        render();
+        pushThemeToActivePluginFrame(true);
+        try {
+          if (state.snapshot?.settings) {
+            await rpc("saveSettings", { ...state.snapshot.settings, uiLanguage: nextPref });
+          } else {
+            await rpc("setUiLanguage", { language: nextPref });
+          }
+        } catch (err) {
+          showToast(err.message || "操作失败", "error");
+          return;
+        }
+        const toastMsg = nextPref === "auto"
+          ? (effective === "en-US" ? "Language: System Default (English)" : "已切换界面语言：跟随系统 (简体中文)")
+          : (nextPref === "en-US" ? "Interface language set to English" : "已切换界面语言：简体中文");
+        showToast(toastMsg, "info");
       });
     });
 
@@ -8342,7 +8432,9 @@
         <div class="section-label"><span>OptiScaler.log 最近输出</span></div>
         <pre class="code-block">${esc(data?.logSnippet || "未发现 OptiScaler.log（注入后进入游戏一次即可产生诊断日志）")}</pre>
       `;
-      document.getElementById("modalBackdrop").classList.remove("hidden");
+      const modal = document.getElementById("modalBackdrop");
+      modal.classList.remove("hidden");
+      localizeSubtree(modal);
       applySpatialFocus();
     } catch (err) {
       showToast(err.message, "error");
@@ -8591,6 +8683,7 @@
         }
       });
 
+      localizeSubtree(document.getElementById("modalBackdrop"));
       applySpatialFocus();
     };
 
@@ -8952,6 +9045,7 @@
       </div>
     `;
     body.scrollTop = 0;
+    localizeSubtree(modal);
 
     document.getElementById("btnModalTogglePre")?.addEventListener("click", async () => {
       state.appUpdateIncludePrerelease = !state.appUpdateIncludePrerelease;

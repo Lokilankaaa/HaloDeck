@@ -23,6 +23,13 @@ public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
+    private System.Windows.Forms.ToolStripMenuItem? _trayOpenConsoleItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayToggleQamItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayCycleOsdItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayToggleMouseItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayResumeFrozenItem;
+    private System.Windows.Forms.ToolStripMenuItem? _traySendInsertItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayExitItem;
     private DispatcherTimer? _pollTimer;
     private InputHubService? _inputHub;
     private WebUiBridge? _bridge;
@@ -454,6 +461,11 @@ public partial class App : System.Windows.Application
                 ApplyOverlayHudFromSettings();
                 ScheduleOverlayTopmostBurst(forceReband: true);
             });
+        };
+
+        _bridge.LanguageChanged += lang =>
+        {
+            Dispatcher.Invoke(() => UpdateTrayLocalization(lang));
         };
 
         _bridge.RequestHideQam += () =>
@@ -1029,21 +1041,29 @@ public partial class App : System.Windows.Application
     private void SetupTrayIcon()
     {
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("打开控制台", null, (_, _) => Dispatcher.Invoke(ShowOrActivateMainConsole));
-        menu.Items.Add("切换右侧快捷菜单 (QAM)", null, (_, _) => Dispatcher.InvokeAsync(async () =>
+        _trayOpenConsoleItem = new System.Windows.Forms.ToolStripMenuItem("打开控制台", null, (_, _) => Dispatcher.Invoke(ShowOrActivateMainConsole));
+        _trayToggleQamItem = new System.Windows.Forms.ToolStripMenuItem("切换右侧快捷菜单 (QAM)", null, (_, _) => Dispatcher.InvokeAsync(async () =>
         {
             if (_qamWindow is not null) await _qamWindow.ToggleOverlayAsync();
             UpdateUiActiveFlag();
         }));
-        menu.Items.Add("切换性能悬浮窗 (OSD)", null, (_, _) => Dispatcher.Invoke(() => _bridge?.CycleOverlayHud()));
-        menu.Items.Add("切换手柄桌面鼠标模式", null, (_, _) => Dispatcher.Invoke(() => _bridge?.ToggleGamepadMouseMode()));
-        menu.Items.Add("解冻恢复游戏冰箱进程", null, (_, _) => Dispatcher.Invoke(() => _bridge?.ResumeAllFrozenGames()));
-        menu.Items.Add("向当前游戏发送 Insert 键", null, (_, _) =>
+        _trayCycleOsdItem = new System.Windows.Forms.ToolStripMenuItem("切换性能悬浮窗 (OSD)", null, (_, _) => Dispatcher.Invoke(() => _bridge?.CycleOverlayHud()));
+        _trayToggleMouseItem = new System.Windows.Forms.ToolStripMenuItem("切换手柄桌面鼠标模式", null, (_, _) => Dispatcher.Invoke(() => _bridge?.ToggleGamepadMouseMode()));
+        _trayResumeFrozenItem = new System.Windows.Forms.ToolStripMenuItem("解冻恢复游戏冰箱进程", null, (_, _) => Dispatcher.Invoke(() => _bridge?.ResumeAllFrozenGames()));
+        _traySendInsertItem = new System.Windows.Forms.ToolStripMenuItem("向当前游戏发送 Insert 键", null, (_, _) =>
         {
             if (_bridge is not null) _ = _bridge.SendInsertKeyToGameAsync();
         });
+        _trayExitItem = new System.Windows.Forms.ToolStripMenuItem("退出 HaloDeck", null, (_, _) => Dispatcher.Invoke(ShutdownApplication));
+
+        menu.Items.Add(_trayOpenConsoleItem);
+        menu.Items.Add(_trayToggleQamItem);
+        menu.Items.Add(_trayCycleOsdItem);
+        menu.Items.Add(_trayToggleMouseItem);
+        menu.Items.Add(_trayResumeFrozenItem);
+        menu.Items.Add(_traySendInsertItem);
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("退出 HaloDeck", null, (_, _) => Dispatcher.Invoke(ShutdownApplication));
+        menu.Items.Add(_trayExitItem);
 
         Icon appTrayIcon = (!string.IsNullOrWhiteSpace(Environment.ProcessPath) && File.Exists(Environment.ProcessPath))
             ? (Icon.ExtractAssociatedIcon(Environment.ProcessPath) ?? SystemIcons.Application)
@@ -1057,6 +1077,20 @@ public partial class App : System.Windows.Application
             ContextMenuStrip = menu
         };
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowOrActivateMainConsole);
+        UpdateTrayLocalization(_bridge?.EffectiveLanguage ?? UiLanguageResolver.ResolveEffectiveLanguage(null));
+    }
+
+    private void UpdateTrayLocalization(string effectiveLanguage)
+    {
+        bool isEn = string.Equals(effectiveLanguage, UiLanguageResolver.EnUs, StringComparison.OrdinalIgnoreCase);
+        if (_trayOpenConsoleItem is not null) _trayOpenConsoleItem.Text = isEn ? "Open Console" : "打开控制台";
+        if (_trayToggleQamItem is not null) _trayToggleQamItem.Text = isEn ? "Toggle Quick Sidebar (QAM)" : "切换右侧快捷菜单 (QAM)";
+        if (_trayCycleOsdItem is not null) _trayCycleOsdItem.Text = isEn ? "Cycle Performance HUD (OSD)" : "切换性能悬浮窗 (OSD)";
+        if (_trayToggleMouseItem is not null) _trayToggleMouseItem.Text = isEn ? "Toggle Gamepad Mouse Mode" : "切换手柄桌面鼠标模式";
+        if (_trayResumeFrozenItem is not null) _trayResumeFrozenItem.Text = isEn ? "Resume Frozen Games" : "解冻恢复游戏冰箱进程";
+        if (_traySendInsertItem is not null) _traySendInsertItem.Text = isEn ? "Send Insert to Game" : "向当前游戏发送 Insert 键";
+        if (_trayExitItem is not null) _trayExitItem.Text = isEn ? "Exit HaloDeck" : "退出 HaloDeck";
+        if (_trayIcon is not null) _trayIcon.Text = isEn ? "HaloDeck · Handheld Control Center" : "HaloDeck · GPD Win 5 掌机全能中控";
     }
 
     private void ShutdownApplication() => ShutdownApplicationWithCode(0);
