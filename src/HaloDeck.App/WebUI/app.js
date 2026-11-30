@@ -285,6 +285,37 @@
     return "极速释放";
   }
 
+  function getHwProfile() {
+    return state.snapshot?.hardwareProfile || {};
+  }
+
+  function getDisplayModel() {
+    return getHwProfile().displayModel || "GPD WIN 5";
+  }
+
+  function getShortGpuName() {
+    return getHwProfile().shortGpuName || "8060S";
+  }
+
+  function supportsGpdBackKeysUi(gpd) {
+    const hp = getHwProfile();
+    return !!(gpd && gpd.connected) || hp.supportsGpdBackKeys !== false;
+  }
+
+  function isBiosAutoFanMode(hw) {
+    const hp = getHwProfile();
+    return !!hw?.serviceRunning && !hw?.ecReady && hp.supportsEcFan === false;
+  }
+
+  function stopLearnQamCountdown() {
+    if (state.learnQamTimer) {
+      clearInterval(state.learnQamTimer);
+      state.learnQamTimer = null;
+    }
+    state.learningQamKey = false;
+    state.learnQamSecLeft = 0;
+  }
+
   const state = {
     tab: "handheld",
     optiSubTab: "tune",
@@ -302,6 +333,9 @@
     fanNodesOpen: false,
     cpuAdvancedOpen: false,
     controlsAdvancedOpen: false,
+    learningQamKey: false,
+    learnQamSecLeft: 0,
+    learnQamTimer: null,
     mirrorDropdownOpen: false,
     mirrorCustomOpen: false,
     mirrorCustomDraft: "",
@@ -514,6 +548,27 @@
         showToast("已取消体感触发键录制", "info");
         render();
       }
+    } else if (name === "qamKeyLearned" && data) {
+      if (data.rejected) {
+        showToast(data.reason || "该按键暂不可单独绑定，请换用功能键或组合键", "warn");
+        return;
+      }
+      stopLearnQamCountdown();
+      if (data.learned && data.displayText) {
+        if (state.snapshot?.settings) {
+          state.snapshot.settings.qamHotkey = {
+            modifiers: data.modifiers || 0,
+            virtualKey: data.virtualKey || 0,
+            displayText: data.displayText
+          };
+        }
+        showToast(`已绑定本机侧栏快捷键：${data.displayText}`, "success");
+      } else if (data.timedOut) {
+        showToast("学习快捷键超时（6 秒内未检测到有效按键）", "info");
+      } else {
+        showToast("已取消侧栏快捷键学习", "info");
+      }
+      render();
     } else if (name === "gamepadAction" && data?.action) {
       const expectedTarget = IS_QAM ? "qam" : "console";
       if (!data.target || data.target === expectedTarget) {
@@ -1107,12 +1162,13 @@
     const pfEtaSub = document.getElementById("pfEtaSub");
     if (pfEtaSub) pfEtaSub.textContent = tr(pfUi.etaSub);
 
+    const biosAutoFan = isBiosAutoFanMode(hw);
     const fanRpmBadge = document.getElementById("fanRpmBadge");
     if (fanRpmBadge) {
       const pwmPct = hw.appliedFanPwm > 0 ? Math.round((hw.appliedFanPwm / 244) * 100) : 0;
       fanRpmBadge.textContent = tr(hw.ecReady && hw.fanRpm > 0
         ? `${hw.fanRpm} RPM · PWM ${pwmPct}%`
-        : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权"));
+        : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权")));
     }
 
     const pmReadback = document.getElementById("pmReadbackLine");
@@ -1161,7 +1217,7 @@
     setEl("bentoLiveFps", sys.currentFps > 0 ? `${sys.currentFps} FPS` : "桌面待命");
     setEl("bentoLiveTemp", `C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°`);
     setEl("bentoLiveGpu", `${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz`);
-    setEl("bentoLiveFan", hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (hw.serviceRunning ? "自动温控" : "待授权"));
+    setEl("bentoLiveFan", hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权")));
 
     // QAM live tiles & monitor grid
     setEl("qamStripApu", sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)}W / ${state.snapshot?.settings?.currentTdpWatts || 40}W` : "--W");
@@ -1432,10 +1488,10 @@
     }
     updateControllerChip(snap?.connectedControllers || 0);
     patchLiveTelemetryDom(snap?.systemControl);
-    if (snap?.hardwareProfile?.deviceName) {
+    if (snap?.hardwareProfile) {
       const el = document.getElementById("deviceTag");
-      const curVer = snap?.appVersion || "0.6.2";
-      if (el) el.textContent = `GPD WIN 5 · v${curVer}`;
+      const subtitle = snap.hardwareProfile.headerSubtitle || `${getDisplayModel()} · ${getShortGpuName()}`;
+      if (el) el.textContent = subtitle;
     }
     if (state.isDraggingRange || Date.now() < state.dragCooldownUntil) {
       state.pendingSnapshot = snap;
@@ -1883,10 +1939,17 @@
       </div>
     `;
 
+    const hp = getHwProfile();
+    const shortGpu = getShortGpuName();
+    const biosAutoFan = isBiosAutoFanMode(hw);
+    const dmiBoard = hp.dmiBoard || "";
+    const biosFanNoteText = dmiBoard
+      ? `当前主板（${dmiBoard}）已安全保持 BIOS 自动温控，可复制诊断提交适配`
+      : "当前主板已安全保持 BIOS 自动温控，可复制诊断提交适配";
     const pwmPctNow = hw.appliedFanPwm > 0 ? Math.round((hw.appliedFanPwm / 244) * 100) : 0;
     const fanBadgeText = hw.ecReady && hw.fanRpm > 0
       ? `${hw.fanRpm} RPM`
-      : (hw.serviceRunning ? "SMU 就绪" : "待授权");
+      : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "SMU 就绪" : "待授权"));
     const boostMode = sys.cpuBoostMode || "off";
     const boostBadgeText = boostMode === "off" ? "已关睿频" : (boostMode === "efficient" ? "智能平衡" : "积极满血");
     const savedProfileCount = Object.values(perGameProfiles).filter((p) => p && p.enabled).length;
@@ -1944,7 +2007,7 @@
 
             <div class="ck-cell">
               <div class="ck-cell-top">
-                <span class="ck-label">8060S 核显频率</span>
+                <span class="ck-label">${esc(shortGpu)} 核显频率</span>
                 <span id="ckVramSub" class="ck-mini-sub">显存 ${vramUsedGb}/${vramTotalGb}G</span>
               </div>
               <strong id="ckGpuClk" class="ck-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
@@ -1963,7 +2026,7 @@
             <div class="ck-cell">
               <div class="ck-cell-top">
                 <span class="ck-label">双风扇转速</span>
-                <span class="ck-mini-sub">${esc(formatFanModeLabel(settings.fanMode))}</span>
+                <span class="ck-mini-sub">${esc(biosAutoFan ? "BIOS 自动温控" : formatFanModeLabel(settings.fanMode))}</span>
               </div>
               <strong id="fanRpmBadge" class="ck-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : fanBadgeText}</strong>
               <div class="ck-meter"><div id="ckFanBar" class="ck-meter-fill teal" style="width:${fanBarPct}%;"></div></div>
@@ -2089,20 +2152,26 @@
                 <div class="ck-widget-head">
                   <div style="display:flex;align-items:center;gap:6px;">
                     <span>风扇控制</span>
-                    <span class="hh-card-badge live">${curTempEval}°C → ${fanMode === "manual" ? `${manualFanPct}%` : `${curveEvalPct}%`}</span>
+                    <span class="hh-card-badge ${biosAutoFan ? "" : "live"}">${biosAutoFan ? "BIOS 自动温控" : `${curTempEval}°C → ${fanMode === "manual" ? `${manualFanPct}%` : `${curveEvalPct}%`}`}</span>
                   </div>
                   <div class="seg-group compact">
                     ${[
                       { value: "auto", label: "自动静音" },
                       { value: "curve", label: "温控曲线" },
                       { value: "manual", label: "手动定速" }
-                    ].map((opt) => `
-                      <button class="seg-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                    `).join("")}
+                    ].map((opt) => {
+                      const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                      const softDis = biosAutoFan && opt.value !== "auto";
+                      return `
+                        <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                      `;
+                    }).join("")}
                   </div>
                 </div>
 
-                ${fanMode === "manual" ? `
+                ${biosAutoFan ? `
+                  <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
+                ` : (fanMode === "manual" ? `
                   <div class="ck-fan-manual-body">
                     <div style="display:flex;align-items:center;gap:6px;">
                       <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
@@ -2127,7 +2196,7 @@
                       ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
                     </div>
                   </div>
-                `}
+                `)}
               </div>
             </section>
 
@@ -2276,12 +2345,12 @@
                   <strong id="bentoLiveTemp" class="bento-tele-val">C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°</strong>
                 </div>
                 <div class="bento-tele-cell">
-                  <span class="bento-tele-label">8060S 核显</span>
+                  <span class="bento-tele-label">${esc(shortGpu)} 核显</span>
                   <strong id="bentoLiveGpu" class="bento-tele-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
                 </div>
                 <div class="bento-tele-cell">
                   <span class="bento-tele-label">双风扇转速</span>
-                  <strong id="bentoLiveFan" class="bento-tele-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (hw.serviceRunning ? "自动温控" : "待授权")}</strong>
+                  <strong id="bentoLiveFan" class="bento-tele-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权"))}</strong>
                 </div>
               </div>
             </section>
@@ -2431,7 +2500,7 @@
                 ], boostMode, "compact")}
               </div>
 
-              <div class="bento-ctrl-row">
+              <div class="bento-ctrl-row ${biosAutoFan || fanMode === "manual" ? "has-subnote" : ""}">
                 <div class="bento-ctrl-meta">
                   <span class="bento-ctrl-title">风扇控制</span>
                   <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${fanBadgeText}</span>
@@ -2441,18 +2510,24 @@
                     { value: "auto", label: "自动静音" },
                     { value: "curve", label: "温控曲线" },
                     { value: "manual", label: "手动定速" }
-                  ].map((opt) => `
-                    <button class="seg-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                  `).join("")}
+                  ].map((opt) => {
+                    const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                    const softDis = biosAutoFan && opt.value !== "auto";
+                    return `
+                      <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                    `;
+                  }).join("")}
                 </div>
-                ${fanMode === "manual" ? `
+                ${biosAutoFan ? `
+                  <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
+                ` : (fanMode === "manual" ? `
                   <div style="display:flex;align-items:center;gap:6px;margin-top:6px;">
                     <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
                     <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
                     <strong id="fanManualVal" style="font-size:12px;min-width:34px;text-align:right;">${manualFanPct}%</strong>
                     <button id="btnFanPctInc" class="step-btn" data-focusable="true">+5%</button>
                   </div>
-                ` : ""}
+                ` : "")}
               </div>
             </section>
 
@@ -2500,6 +2575,13 @@
       ? `${sys.frameTimeMs.toFixed(1)} ms · ETW 无钩子`
       : (daemonVer >= 3 ? "DX11 / DX12 / Vulkan 就绪" : "升级硬件服务 v4 解锁");
 
+    const hp = getHwProfile();
+    const shortGpu = getShortGpuName();
+    const biosAutoFan = isBiosAutoFanMode(hw);
+    const dmiBoard = hp.dmiBoard || "";
+    const biosFanNoteText = dmiBoard
+      ? `当前主板（${dmiBoard}）已安全保持 BIOS 自动温控，可复制诊断提交适配`
+      : "当前主板已安全保持 BIOS 自动温控，可复制诊断提交适配";
     const curTdp = settings.currentTdpWatts || 40;
     const fanMode = normalizeFanModeUi(settings.fanMode);
     const manualFanPct = settings.manualFanPercent || 55;
@@ -2538,7 +2620,7 @@
           <div class="hh-card">
             <div class="hh-card-head">
               <span class="hh-card-title">风扇温控曲线</span>
-              <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM · PWM ${pwmPctNow}%` : "EC 待命"}</span>
+              <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM · PWM ${pwmPctNow}%` : (biosAutoFan ? "BIOS 自动温控" : "EC 待命")}</span>
             </div>
 
             <div class="fan-mode-pills" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:8px;">
@@ -2546,10 +2628,15 @@
                 { value: "auto", label: "EC 自动静音" },
                 { value: "curve", label: "温度曲线" },
                 { value: "manual", label: "手动定速 %" }
-              ].map((opt) => `
-                <button class="pill-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-              `).join("")}
+              ].map((opt) => {
+                const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                const softDis = biosAutoFan && opt.value !== "auto";
+                return `
+                  <button class="pill-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                `;
+              }).join("")}
             </div>
+            ${biosAutoFan ? `<div class="bios-fan-note" style="margin-bottom:8px;">${esc(biosFanNoteText)}</div>` : ""}
 
             ${fanMode === "manual" ? `
               <div class="fan-direct-box is-active">
@@ -2620,7 +2707,7 @@
               <div class="cw-row" style="min-height:46px;padding:9px 12px;">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">CPU 睿频模式</span>
-                  <span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 8060S 核显</span>
+                  <span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 ${esc(shortGpu)} 核显</span>
                 </div>
                 ${renderSegmented("data-cpu-boost", [
                   { value: "off", label: "关闭睿频" },
@@ -2697,7 +2784,7 @@
             <span id="kpiApuSub" class="mon-kpi-sub">设定 ${curTdp}W · ${hw.hwStapmLimitWatts != null ? `PM ${hw.hwStapmLimitWatts.toFixed(0)}W` : "ADL2"}</span>
           </div>
           <div class="mon-kpi-card">
-            <span class="pf-label">8060S 负载与频率</span>
+            <span class="pf-label">${esc(shortGpu)} 负载与频率</span>
             <span id="kpiGpuLoad" class="mon-kpi-val">${sys.gpuUsagePercent || 0}%</span>
             <span id="kpiGpuSub" class="mon-kpi-sub">${sys.gfxClockMhz || 0} MHz · 显存 ${sys.memClockMhz || 0} MHz</span>
           </div>
@@ -3335,6 +3422,9 @@
       const interceptMenuBtn = settings.interceptPhysicalMenuButton !== false;
       const interceptGuideBtn = !!settings.interceptGuideMenuButton;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
+      const displayModel = getDisplayModel();
+      const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
+      const qamHotkeyText = settings.qamHotkey?.displayText || "Ctrl + Alt + O";
 
       paneHtml = `
         <div class="settings-section-head">
@@ -3342,9 +3432,12 @@
             <h2>手柄与按键</h2>
             <p>自定义实体背键映射、马达震动强度与机身快捷键行为</p>
           </div>
-          <span class="hh-card-badge ${gpd.connected ? "live" : ""}">${gpd.connected ? `已连接 · FW X${gpd.firmwareX || "?"}${gpd.firmwareK ? ` / K${gpd.firmwareK}` : ""}` : "未检测到手柄"}</span>
+          <span class="hh-card-badge ${gpd.connected ? "live" : ""}">${hasGpdBackKeys
+            ? (gpd.connected ? `已连接 · FW X${gpd.firmwareX || "?"}${gpd.firmwareK ? ` / K${gpd.firmwareK}` : ""}` : "未检测到手柄")
+            : "通用兼容模式"}</span>
         </div>
 
+        ${hasGpdBackKeys ? `
         <div class="hh-card">
           <div class="hh-card-head">
             <span class="hh-card-title">L4 / R4 实体背键与马达震动</span>
@@ -3392,6 +3485,19 @@
             </div>
           </div>
         </div>
+        ` : `
+        <div class="hh-card compat-fallback-card">
+          <div class="hh-card-head">
+            <span class="hh-card-title">机身背键与主板震动</span>
+            <span class="hh-card-badge">通用兼容模式</span>
+          </div>
+          <p class="compat-fallback-copy">当前机型（${esc(displayModel)}）暂未接入厂商背键协议，超分 / 功耗 / 悬浮窗 / 陀螺仪 / 侧栏与插件均可正常使用。</p>
+          <div class="compat-fallback-actions">
+            <button id="btnCopyCompatDiag" class="btn btn-sm btn-primary" data-focusable="true">复制诊断帮助适配</button>
+            <button id="btnReadGpd" class="btn btn-sm" data-focusable="true" ${state.gpdSaving ? "disabled" : ""}>仍尝试读取 GPD V2</button>
+          </div>
+        </div>
+        `}
 
         <div class="hh-card">
           <div class="hh-card-head">
@@ -3406,6 +3512,17 @@
                 <span class="cw-row-sub">短按机身切换鼠标键直接呼出或收起 HaloDeck 快捷侧栏，不占用手柄 Menu 键</span>
               </div>
               ${renderSwitch("swPhysicalMenuQam", interceptMenuBtn)}
+            </div>
+            <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">自定义侧栏快捷键</span>
+                <span class="cw-row-sub">适配 Win Max 3 / Ally / Legion Go 等任意掌机：点「按一下学习」按下机身快捷键或组合键即可呼出侧栏</span>
+              </div>
+              <div class="qam-learn-controls">
+                <span id="qamHotkeyPill" class="pill-badge blue">${esc(qamHotkeyText)}</span>
+                <button id="btnLearnQamKey" class="btn btn-sm ${state.learningQamKey ? "btn-primary" : ""}" data-focusable="true">${state.learningQamKey ? `请按快捷键 (${state.learnQamSecLeft || 6}s)...` : "按一下学习"}</button>
+                <button id="btnResetQamKey" class="btn btn-sm" data-focusable="true" title="恢复默认 Ctrl + Alt + O">重置</button>
+              </div>
             </div>
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -3855,7 +3972,7 @@
                     ? `<span class="hh-card-badge live">发现新版 v${esc(upd.latestVersion)}${upd.isPrerelease ? " RC" : ""}</span>`
                     : (upd ? `<span class="hh-card-badge live">已是最新版本</span>` : `<span class="hh-card-badge">点击检查更新</span>`)}
                 </div>
-                <span class="cw-row-sub">GPD Win 5 / AMD Strix Halo 掌机全能控制中心 · 完整保留本地配置原地升级</span>
+                <span class="cw-row-sub">AMD 掌机全能控制中心 · GPD Win 5 满血特调 · 完整保留本地配置原地升级</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -3926,7 +4043,10 @@
 
         <div class="hh-card">
           <div class="hh-card-head">
-            <span class="hh-card-title">系统诊断与本地目录</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="hh-card-title">系统诊断与本地目录</span>
+              <span class="hh-card-badge ${getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 满血特调" : "通用 AMD 掌机兼容模式"))}</span>
+            </div>
             <button id="btnCopyFullDiag" class="btn btn-sm btn-primary" data-focusable="true">一键复制完整诊断信息</button>
           </div>
           <div class="cw-group">
@@ -4300,7 +4420,7 @@
               <div class="cw-row">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">超分辨率模型 (SR)</span>
-                  <span class="cw-row-sub">8060S 推荐 FSR 4.1.2；追求更高帧可选 Lite</span>
+                  <span class="cw-row-sub">${esc(getShortGpuName())} 推荐 FSR 4.1.2；追求更高帧可选 Lite</span>
                 </div>
                 ${renderSegmented("data-sr-mode", [
                   { value: "fsr4_int8", label: "FSR 4.1.2" },
@@ -4814,18 +4934,26 @@
             </div>
 
             <div class="qam-labeled-row">
-              <span class="qam-row-label">风扇控制</span>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="qam-row-label">风扇控制</span>
+                ${isBiosAutoFanMode(hw) ? `<span class="hh-card-badge">BIOS 自动温控</span>` : ""}
+              </div>
               <div class="seg-group compact">
                 ${[
                   { value: "auto", label: "自动静音" },
                   { value: "curve", label: "温控曲线" },
                   { value: "manual", label: "手动定速" }
-                ].map((opt) => `
-                  <button class="seg-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                `).join("")}
+                ].map((opt) => {
+                  const biosAuto = isBiosAutoFanMode(hw);
+                  const activeOpt = biosAuto ? opt.value === "auto" : fanMode === opt.value;
+                  const softDis = biosAuto && opt.value !== "auto";
+                  return `
+                    <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                  `;
+                }).join("")}
               </div>
             </div>
-            ${fanMode === "manual" ? `
+            ${!isBiosAutoFanMode(hw) && fanMode === "manual" ? `
               <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
                 <button id="btnFanPctDec" class="step-btn qam-step" data-focusable="true">−5%</button>
                 <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
@@ -4873,7 +5001,7 @@
                 <strong id="qamKpiApu">${sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W"}</strong>
               </div>
               <div class="qam-kpi-card">
-                <span class="pf-label">8060S 频率</span>
+                <span class="pf-label">${esc(getShortGpuName())} 频率</span>
                 <strong id="qamKpiGpu">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}M</strong>
               </div>
               <div class="qam-kpi-card">
@@ -4964,9 +5092,12 @@
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
       const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
+      const displayModel = getDisplayModel();
+      const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
 
       return `
         <div class="qam-body">
+          ${hasGpdBackKeys ? `
           <div class="qam-section">
             <div class="qam-section-title">
               <span>手柄背键 (L4 / R4)</span>
@@ -4987,6 +5118,12 @@
               <button id="btnResetGpdFactory" class="btn btn-sm" data-focusable="true" ${!gpd.connected || state.gpdSaving ? "disabled" : ""} title="清空 L4/R4 恢复原厂">恢复原厂</button>
             </div>
           </div>
+          ` : `
+          <div class="qam-compat-pill">
+            <span class="qam-compat-model">${esc(displayModel)}</span>
+            <span class="hh-card-badge">通用兼容模式</span>
+          </div>
+          `}
 
           <div class="qam-section">
             <div class="qam-section-title">
@@ -6751,6 +6888,11 @@
       el.addEventListener("click", async () => {
         try {
           const mode = el.dataset.fanMode;
+          const hw = state.snapshot?.systemControl?.hardwareService || {};
+          if (isBiosAutoFanMode(hw) && mode !== "auto") {
+            showToast("当前主板已安全保持 BIOS 自动温控，可在「设置 → 更新与诊断」复制诊断提交风扇适配", "info");
+            return;
+          }
           const s = state.snapshot?.settings || {};
           const res = await rpc("setFanMode", {
             mode,
@@ -6765,6 +6907,11 @@
     });
 
     const applyDirectFanPct = async (pct) => {
+      const hw = state.snapshot?.systemControl?.hardwareService || {};
+      if (isBiosAutoFanMode(hw)) {
+        showToast("当前主板已安全保持 BIOS 自动温控，可在「设置 → 更新与诊断」复制诊断提交风扇适配", "info");
+        return;
+      }
       const clamped = Math.max(20, Math.min(100, Math.round(pct)));
       try {
         const res = await rpc("setFanMode", { mode: "manual", manualPercent: clamped });
@@ -7657,6 +7804,59 @@
       } catch (err) {
         showToast(`复制失败：${err.message || err}`, "error");
       }
+    });
+
+    document.getElementById("btnCopyCompatDiag")?.addEventListener("click", async () => {
+      try {
+        const report = await fetchSanitizedDiagnosticReport();
+        await copyTextToClipboard(report);
+        showToast("已复制设备诊断信息，欢迎提交至 GitHub Issues 帮助适配本机背键与风扇", "success");
+      } catch (err) {
+        showToast(`复制失败：${err.message || err}`, "error");
+      }
+    });
+
+    document.getElementById("btnLearnQamKey")?.addEventListener("click", async () => {
+      if (state.learningQamKey) {
+        stopLearnQamCountdown();
+        await rpc("cancelLearnQamKey").catch(() => {});
+        render();
+        showToast("已取消侧栏快捷键学习", "info");
+        return;
+      }
+      stopLearnQamCountdown();
+      state.learningQamKey = true;
+      state.learnQamSecLeft = 6;
+      render();
+      showToast("请在 6 秒内按下机身快捷键或键盘组合键（按 Esc 取消）", "info");
+      state.learnQamTimer = setInterval(() => {
+        if (!state.learningQamKey) {
+          stopLearnQamCountdown();
+          return;
+        }
+        state.learnQamSecLeft = Math.max(1, (state.learnQamSecLeft || 1) - 1);
+        const btn = document.getElementById("btnLearnQamKey");
+        if (btn) btn.textContent = tr(`请按快捷键 (${state.learnQamSecLeft}s)...`);
+      }, 1000);
+      try {
+        await rpc("beginLearnQamKey");
+      } catch (err) {
+        stopLearnQamCountdown();
+        render();
+        showToast(err.message || "无法启动快捷键学习", "error");
+      }
+    });
+
+    document.getElementById("btnResetQamKey")?.addEventListener("click", async () => {
+      if (state.learningQamKey) {
+        stopLearnQamCountdown();
+        await rpc("cancelLearnQamKey").catch(() => {});
+      }
+      const s = state.snapshot?.settings;
+      if (!s) return;
+      const def = { modifiers: 3, virtualKey: 0x4F, displayText: "Ctrl + Alt + O" };
+      await rpc("saveSettings", { ...s, qamHotkey: def });
+      showToast("已恢复默认侧栏快捷键：Ctrl + Alt + O", "success");
     });
 
     document.getElementById("btnReportIssue")?.addEventListener("click", async () => {

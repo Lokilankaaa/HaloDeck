@@ -58,6 +58,8 @@ public sealed class InputHubService : IDisposable
     private volatile bool _recordBackWaitRelease;
     private readonly HashSet<ushort> _recordedBackButtonCodes = new();
     private volatile bool _recordingGyroTrigger;
+    private volatile bool _learningQamKey;
+    private long _lastLearnCaptureTickMs;
     private volatile string? _activeUiTarget;
     private volatile bool _gamepadMouseModeEnabled;
     private volatile GamepadInputSnapshot _latestGamepadSnapshot = GamepadInputSnapshot.Empty;
@@ -103,6 +105,9 @@ public sealed class InputHubService : IDisposable
     public event Action<int>? GamepadCountChanged;
     public event Action<List<string>>? GamepadComboRecorded;
     public event Action<List<ushort>>? BackButtonGamepadRecorded;
+    public event Action<uint, uint>? QamKeyCaptured;
+
+    public bool IsLearningQamKey => _learningQamKey;
 
     public int ConnectedControllerCount { get; private set; }
     public bool GamepadMouseModeEnabled
@@ -192,7 +197,7 @@ public sealed class InputHubService : IDisposable
 
     private void OnVendorHidMenuButtonPressed()
     {
-        if (!_settings.InterceptPhysicalMenuButton)
+        if (!_settings.InterceptPhysicalMenuButton || _learningQamKey)
         {
             return;
         }
@@ -321,6 +326,77 @@ public sealed class InputHubService : IDisposable
         _recordingBackButtonGamepad = false;
         _recordBackWaitRelease = false;
         _recordedBackButtonCodes.Clear();
+    }
+
+    public void BeginLearnQamKey()
+    {
+        Interlocked.Exchange(ref _lastLearnCaptureTickMs, 0);
+        _learningQamKey = true;
+    }
+
+    public void CancelLearnQamKey()
+    {
+        _learningQamKey = false;
+        _guideMenuGuard.Reset();
+    }
+
+    private static uint ReadCurrentAsyncModifiers()
+    {
+        uint mods = 0;
+        if ((Win32Interop.GetAsyncKeyState(Win32Interop.VK_CONTROL) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(Win32Interop.VK_LCONTROL) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RCONTROL) & 0x8000) != 0)
+        {
+            mods |= Win32Interop.MOD_CONTROL;
+        }
+        if ((Win32Interop.GetAsyncKeyState(0x12) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(0xA4) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(0xA5) & 0x8000) != 0)
+        {
+            mods |= Win32Interop.MOD_ALT;
+        }
+        if ((Win32Interop.GetAsyncKeyState(0x10) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(0xA0) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(0xA1) & 0x8000) != 0)
+        {
+            mods |= Win32Interop.MOD_SHIFT;
+        }
+        if ((Win32Interop.GetAsyncKeyState(Win32Interop.VK_LWIN) & 0x8000) != 0 ||
+            (Win32Interop.GetAsyncKeyState(Win32Interop.VK_RWIN) & 0x8000) != 0)
+        {
+            mods |= Win32Interop.MOD_WIN;
+        }
+        return mods;
+    }
+
+    private bool MatchesCustomQamHotkey(uint vk, uint mods)
+    {
+        var hk = _settings.QamHotkey;
+        if (hk is null || hk.VirtualKey == 0)
+        {
+            return false;
+        }
+        return vk == hk.VirtualKey &&
+               (mods & QamKeyLearnValidator.ValidModifierMask) == (hk.Modifiers & QamKeyLearnValidator.ValidModifierMask);
+    }
+
+    private bool TryEmitLearnedQamKey(uint vk, long nowMs)
+    {
+        if (!_learningQamKey || QamKeyLearnValidator.IsModifierVirtualKey(vk))
+        {
+            return false;
+        }
+
+        long prev = Interlocked.Read(ref _lastLearnCaptureTickMs);
+        if (prev > 0 && nowMs - prev < 120)
+        {
+            return true;
+        }
+
+        Interlocked.Exchange(ref _lastLearnCaptureTickMs, nowMs);
+        uint mods = ReadCurrentAsyncModifiers();
+        _ = Task.Run(() => QamKeyCaptured?.Invoke(mods, vk));
+        return true;
     }
 
     public void RegisterGlobalHotkeys()
@@ -581,6 +657,15 @@ public sealed class InputHubService : IDisposable
             bool isKeyDownHook = msgHook is Win32Interop.WM_KEYDOWN or Win32Interop.WM_SYSKEYDOWN;
             bool isKeyUpHook = msgHook is Win32Interop.WM_KEYUP or Win32Interop.WM_SYSKEYUP;
 
+            if (_learningQamKey)
+            {
+                if (isKeyDownHook && TryEmitLearnedQamKey(kb.vkCode, nowMs))
+                {
+                    return 1;
+                }
+                return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
+            }
+
             if (isKeyDownHook && _activeDiagSession is { } diag)
             {
                 bool isF13Diag = kb.vkCode == 0x7C && _settings.InterceptPhysicalMenuButton;
@@ -590,6 +675,16 @@ public sealed class InputHubService : IDisposable
                     $"vk=0x{kb.vkCode:X2} scan=0x{kb.scanCode:X2} flags=0x{kb.flags:X2} injected={isInjected}",
                     $"{kb.vkCode:X2}-{kb.scanCode:X2}-{kb.flags:X2}",
                     wouldTriggerQam: isF13Diag);
+            }
+
+            // Capture user-learned custom QAM hotkey (supports bare function/vendor keys & combos even if RegisterHotKey is contended)
+            if (isKeyDownHook && _activeDiagSession is null && MatchesCustomQamHotkey(kb.vkCode, ReadCurrentAsyncModifiers()))
+            {
+                if (_guideMenuGuard.TryClaimQamMenuToggle(nowMs))
+                {
+                    _ = Task.Run(() => ToggleQamRequested?.Invoke());
+                }
+                return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
             }
 
             // Capture GPD Win 5 physical menu key VK_F13 (0x7C) BEFORE LLKHF_INJECTED skip
@@ -746,7 +841,7 @@ public sealed class InputHubService : IDisposable
 
             if (id is HotkeyQamId or HotkeyPaddleQamF13Id)
             {
-                if (id != HotkeyPaddleQamF13Id || _guideMenuGuard.TryClaimQamMenuToggle(now))
+                if (!_learningQamKey && _guideMenuGuard.TryClaimQamMenuToggle(now))
                 {
                     ToggleQamRequested?.Invoke();
                 }
@@ -812,6 +907,11 @@ public sealed class InputHubService : IDisposable
 
                 bool matches = RawKeyboardMenuMatcher.IsF13KeyDown(rk.VKey, rk.MakeCode, rk.Flags);
                 long now = Environment.TickCount64;
+                if (_learningQamKey)
+                {
+                    TryEmitLearnedQamKey(rk.VKey, now);
+                    return;
+                }
                 if (_activeDiagSession is { } diag)
                 {
                     diag.Record(
@@ -823,7 +923,11 @@ public sealed class InputHubService : IDisposable
                     return;
                 }
 
-                if (_settings.InterceptPhysicalMenuButton && matches && _guideMenuGuard.TryClaimQamMenuToggle(now))
+                if (MatchesCustomQamHotkey(rk.VKey, ReadCurrentAsyncModifiers()) && _guideMenuGuard.TryClaimQamMenuToggle(now))
+                {
+                    _ = Task.Run(() => ToggleQamRequested?.Invoke());
+                }
+                else if (_settings.InterceptPhysicalMenuButton && matches && _guideMenuGuard.TryClaimQamMenuToggle(now))
                 {
                     _ = Task.Run(() => ToggleQamRequested?.Invoke());
                 }
@@ -993,7 +1097,7 @@ public sealed class InputHubService : IDisposable
                     return;
                 }
 
-                if (_settings.InterceptPhysicalMenuButton && isGpdVendorMenu && _guideMenuGuard.TryClaimQamMenuToggle(now))
+                if (_settings.InterceptPhysicalMenuButton && isGpdVendorMenu && !_learningQamKey && _guideMenuGuard.TryClaimQamMenuToggle(now))
                 {
                     _ = Task.Run(() => ToggleQamRequested?.Invoke());
                 }
@@ -1016,7 +1120,7 @@ public sealed class InputHubService : IDisposable
             try
             {
                 bool f13AsyncDown = (Win32Interop.GetAsyncKeyState(0x7C) & 0x8000) != 0;
-                if (f13AsyncDown && !_prevAsyncF13Down && _settings.InterceptPhysicalMenuButton)
+                if (f13AsyncDown && !_prevAsyncF13Down && _settings.InterceptPhysicalMenuButton && !_learningQamKey)
                 {
                     long nowTick = Environment.TickCount64;
                     if (_activeDiagSession is { } diagAsync)

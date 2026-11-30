@@ -94,6 +94,8 @@ public sealed class WebUiBridge : IDisposable
     private CancellationTokenSource? _saveCts;
     private readonly object _gyroRecLock = new();
     private CancellationTokenSource? _gyroRecCts;
+    private readonly object _qamLearnLock = new();
+    private CancellationTokenSource? _qamLearnCts;
 
     public event Action? RequestHideQam;
     public event Func<Task>? RequestHideQamAsync;
@@ -166,6 +168,8 @@ public sealed class WebUiBridge : IDisposable
 
         _inputHub.BackButtonGamepadRecorded += codes =>
             BroadcastEvent("backButtonGamepadRecorded", new { codes });
+
+        _inputHub.QamKeyCaptured += OnQamKeyCaptured;
 
         _pluginHost.PluginBackendEvent += (pluginId, eventName, data) =>
             BroadcastEvent("pluginEvent", new { pluginId, eventName, data });
@@ -246,6 +250,8 @@ public sealed class WebUiBridge : IDisposable
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
         }
         CancelRecordGyroTrigger();
+        _inputHub.QamKeyCaptured -= OnQamKeyCaptured;
+        CancelLearnQamKey();
         _gyroService.Dispose();
         _pluginHost.Dispose();
         _pluginRegistry.Dispose();
@@ -976,6 +982,8 @@ public sealed class WebUiBridge : IDisposable
                 "cancelRecordGamepadCombo" => CancelRecordGamepadCombo(),
                 "beginRecordBackButton" => InvokeBeginRecordBackButton(),
                 "cancelRecordBackButton" => InvokeCancelRecordBackButton(),
+                "beginLearnQamKey" => BeginLearnQamKey(),
+                "cancelLearnQamKey" => CancelLearnQamKey(),
                 "runMenuKeyDiagnostic" => await RunMenuKeyDiagnosticAsync(payload),
                 "sendInsertKey" => await TriggerInsertFromUiAsync(),
                 "toggleLiveFg" => await TriggerFgToggleFromUiAsync(),
@@ -1064,11 +1072,23 @@ public sealed class WebUiBridge : IDisposable
         }
     }
 
+    private DeviceCapabilityProfile DetectCurrentDeviceProfile(SystemControlState sysState)
+    {
+        return DeviceProfileDetector.Detect(
+            manufacturer: _systemControl.DmiManufacturer,
+            productName: _systemControl.DmiProductName,
+            baseboardProduct: _systemControl.DmiBaseboardProduct,
+            gpuName: string.IsNullOrWhiteSpace(sysState.GpuName) ? _systemControl.GpuAdapterName : sysState.GpuName,
+            gpdV2Connected: _gpdController.CachedConfig?.Connected ?? false,
+            ecReady: sysState.HardwareService.EcReady);
+    }
+
     private object BuildSnapshot()
     {
         var activeGame = ResolveInspectGame();
         var sysState = EnrichSystemState(_systemControl.GetState(targetPid: ResolveTargetRenderPid()));
         _latestSystemState = sysState;
+        var profile = DetectCurrentDeviceProfile(sysState);
         return new
         {
             runningGame = _runningGame,
@@ -1100,9 +1120,22 @@ public sealed class WebUiBridge : IDisposable
             activePluginTheme = _pluginStore.GetActiveThemeOverride(),
             hardwareProfile = new
             {
-                deviceName = "HaloDeck · GPD Win 5",
-                recommendedArch = "AMD Strix Halo · RDNA 3.5",
-                menuKeyHint = "L4/R4 可写 F13(侧栏) / F14(OSD) / Insert(插件)"
+                deviceName = $"HaloDeck · {profile.DisplayModel}",
+                displayModel = profile.DisplayModel,
+                shortGpuName = profile.ShortGpuName,
+                headerSubtitle = profile.HeaderSubtitle,
+                dmiBoard = profile.DmiBoard,
+                dmiManufacturer = profile.DmiManufacturer,
+                dmiProductName = profile.DmiProductName,
+                gpuName = profile.FullGpuName,
+                isGpdWin5 = profile.IsGpdWin5,
+                supportsGpdBackKeys = profile.SupportsGpdBackKeys,
+                supportsEcFan = profile.SupportsEcFan,
+                compatModeLabel = profile.CompatModeLabel,
+                recommendedArch = profile.IsGpdWin5 ? "AMD Strix Halo · RDNA 3.5" : $"AMD · {profile.ShortGpuName}",
+                menuKeyHint = profile.SupportsGpdBackKeys
+                    ? "L4/R4 可写 F13(侧栏) / F14(OSD) / Insert(插件)"
+                    : "可在「手柄与按键」一键学习本机侧栏快捷键"
             }
         };
     }
@@ -3265,6 +3298,114 @@ public sealed class WebUiBridge : IDisposable
         return new { recording = false };
     }
 
+    private object BeginLearnQamKey()
+    {
+        CancellationTokenSource cts;
+        lock (_qamLearnLock)
+        {
+            _qamLearnCts?.Cancel();
+            _qamLearnCts?.Dispose();
+            cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            _qamLearnCts = cts;
+        }
+
+        _inputHub.BeginLearnQamKey();
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(6), token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            bool timedOut = false;
+            lock (_qamLearnLock)
+            {
+                if (ReferenceEquals(_qamLearnCts, cts))
+                {
+                    _qamLearnCts = null;
+                    cts.Dispose();
+                    timedOut = true;
+                }
+            }
+
+            if (timedOut)
+            {
+                _inputHub.CancelLearnQamKey();
+                BroadcastEvent("qamKeyLearned", new { cancelled = true, timedOut = true });
+            }
+        });
+
+        return new { learning = true, timeoutSeconds = 6 };
+    }
+
+    private object CancelLearnQamKey()
+    {
+        lock (_qamLearnLock)
+        {
+            _qamLearnCts?.Cancel();
+            _qamLearnCts?.Dispose();
+            _qamLearnCts = null;
+        }
+        _inputHub.CancelLearnQamKey();
+        return new { learning = false };
+    }
+
+    private void OnQamKeyCaptured(uint modifiers, uint vk)
+    {
+        lock (_qamLearnLock)
+        {
+            if (_qamLearnCts is null)
+            {
+                return;
+            }
+        }
+
+        uint cleanMods = modifiers & QamKeyLearnValidator.ValidModifierMask;
+        if (vk == 0x1B && cleanMods == 0)
+        {
+            CancelLearnQamKey();
+            BroadcastEvent("qamKeyLearned", new { cancelled = true, timedOut = false });
+            return;
+        }
+
+        if (!QamKeyLearnValidator.TryValidateLearnedKey(cleanMods, vk, out string displayText, out string rejectReason))
+        {
+            BroadcastEvent("qamKeyLearned", new
+            {
+                cancelled = false,
+                learned = false,
+                rejected = true,
+                reason = rejectReason
+            });
+            return;
+        }
+
+        CancelLearnQamKey();
+        _settings.QamHotkey = new HotkeyBinding
+        {
+            Modifiers = cleanMods,
+            VirtualKey = vk,
+            DisplayText = displayText
+        };
+        _settingsStore.Save(_settings);
+        _inputHub.UpdateSettings(_settings);
+        BroadcastStateSnapshot();
+        BroadcastEvent("qamKeyLearned", new
+        {
+            cancelled = false,
+            learned = true,
+            modifiers = cleanMods,
+            virtualKey = vk,
+            displayText
+        });
+    }
+
     private static string? FindNewlyPressedXInputTrigger(GamepadInputSnapshot prev, GamepadInputSnapshot cur)
     {
         if (!cur.Connected) return null;
@@ -3741,6 +3882,7 @@ public sealed class WebUiBridge : IDisposable
         var sys = _latestSystemState ?? _systemControl.GetState(targetPid: ResolveTargetRenderPid());
         var hw = sys.HardwareService;
         var gpd = _gpdController.CachedConfig;
+        var profile = DetectCurrentDeviceProfile(sys);
         int dedicatedVramMb = DxgiVramDetector.TryDetectDedicatedVramMb();
         if (dedicatedVramMb <= 0)
         {
@@ -3755,6 +3897,10 @@ public sealed class WebUiBridge : IDisposable
             AppVersion = CurrentAppVersion,
             IsElevated = Win32Interop.IsCurrentProcessElevated(),
             OsVersion = Environment.OSVersion.VersionString,
+            DisplayModel = profile.DisplayModel,
+            DmiBoard = profile.DmiBoard,
+            GpuName = profile.FullGpuName,
+            CompatModeLabel = profile.CompatModeLabel,
             CpuName = sys.CpuName ?? string.Empty,
             DedicatedVramMb = dedicatedVramMb,
             TotalRamGb = sys.TotalRamGb,

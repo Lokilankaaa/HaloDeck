@@ -106,10 +106,12 @@ public sealed class AmdGpuTelemetryService : IDisposable
     private bool _adlAvailable;
     private bool _disposed;
 
-    private string _dxgiAdapterLabel = "AMD Radeon 8060S";
+    private string _dxgiAdapterLabel = "AMD Radeon Graphics";
     private string? _dxgiLuidPrefix;
     private int _dxgiDedicatedTotalMb;
     private int _dxgiSharedTotalMb;
+
+    public string AdapterLabel => _dxgiAdapterLabel;
 
     private PerformanceCounter? _vramDedicatedCounter;
     private PerformanceCounter? _vramSharedCounter;
@@ -187,12 +189,18 @@ public sealed class AmdGpuTelemetryService : IDisposable
                 }
             }
 
-            if (bestDed > 0)
+            if (foundAmd || bestDed > 0)
             {
-                _dxgiAdapterLabel = bestDesc;
-                _dxgiDedicatedTotalMb = (int)Math.Round(bestDed / (1024.0 * 1024.0));
-                _dxgiSharedTotalMb = (int)Math.Round(bestShared / (1024.0 * 1024.0));
-                _dxgiLuidPrefix = $"luid_0x{unchecked((uint)bestLuid.HighPart):X8}_0x{bestLuid.LowPart:X8}_";
+                if (!string.IsNullOrWhiteSpace(bestDesc))
+                {
+                    _dxgiAdapterLabel = bestDesc;
+                }
+                if (bestDed > 0)
+                {
+                    _dxgiDedicatedTotalMb = (int)Math.Round(bestDed / (1024.0 * 1024.0));
+                    _dxgiSharedTotalMb = (int)Math.Round(bestShared / (1024.0 * 1024.0));
+                    _dxgiLuidPrefix = $"luid_0x{unchecked((uint)bestLuid.HighPart):X8}_0x{bestLuid.LowPart:X8}_";
+                }
             }
         }
         catch

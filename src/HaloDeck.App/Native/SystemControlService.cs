@@ -8,7 +8,8 @@ namespace HaloDeck.App.Native;
 
 public sealed class SystemControlState
 {
-    public string CpuName { get; set; } = "AMD Strix Halo APU";
+    public string CpuName { get; set; } = "AMD Ryzen APU";
+    public string GpuName { get; set; } = string.Empty;
     public int CpuUsagePercent { get; set; }
     public double TotalRamGb { get; set; }
     public double UsedRamGb { get; set; }
@@ -124,6 +125,9 @@ public sealed class SystemControlService : IDisposable
     };
 
     private readonly string _cpuName;
+    private readonly string _dmiManufacturer;
+    private readonly string _dmiProductName;
+    private readonly string _dmiBaseboardProduct;
     private readonly PowerPeripheralOptimizer? _powerOptimizer;
     private readonly AmdGpuTelemetryService _telemetry = new();
     private readonly HardwareServiceClient _hwClient = new();
@@ -178,11 +182,16 @@ public sealed class SystemControlService : IDisposable
     private int _cachedCpuMaxFreqMhz;
 
     public HardwareServiceClient HardwareClient => _hwClient;
+    public string DmiManufacturer => _dmiManufacturer;
+    public string DmiProductName => _dmiProductName;
+    public string DmiBaseboardProduct => _dmiBaseboardProduct;
+    public string GpuAdapterName => _telemetry.AdapterLabel;
 
     public SystemControlService(PowerPeripheralOptimizer? powerOptimizer = null)
     {
         _powerOptimizer = powerOptimizer;
         _cpuName = ReadCpuNameFromRegistry();
+        (_dmiManufacturer, _dmiProductName, _dmiBaseboardProduct) = ReadDmiIdentityFromRegistry();
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
         // Seed initial GetSystemTimes baseline so the next GetState call yields a valid delta
         SampleCpuUsagePercent();
@@ -227,6 +236,7 @@ public sealed class SystemControlService : IDisposable
         state.CpuMaxFreqMhz = ReadCpuMaxFreqMhz(state.IsAcOnline);
 
         state.AdlAvailable = amd.Available;
+        state.GpuName = amd.AdapterLabel;
         state.ApuPowerWatts = amd.ApuPowerWatts;
         state.GpuUsagePercent = amd.GpuUsagePercent;
         state.GfxClockMhz = amd.GfxClockMhz;
@@ -586,7 +596,23 @@ public sealed class SystemControlService : IDisposable
             // Fall back to default label
         }
 
-        return "AMD Strix Halo APU";
+        return "AMD Ryzen APU";
+    }
+
+    private static (string Manufacturer, string ProductName, string BaseboardProduct) ReadDmiIdentityFromRegistry()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            string mfg = (key?.GetValue("SystemManufacturer") as string ?? string.Empty).Trim();
+            string prod = (key?.GetValue("SystemProductName") as string ?? string.Empty).Trim();
+            string board = (key?.GetValue("BaseBoardProduct") as string ?? string.Empty).Trim();
+            return (mfg, prod, board);
+        }
+        catch
+        {
+            return (string.Empty, string.Empty, string.Empty);
+        }
     }
 
     private int SampleCpuUsagePercent()

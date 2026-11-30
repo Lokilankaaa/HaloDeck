@@ -7228,3 +7228,80 @@ body[data-theme="frost"] .qam-gyro-foot .hh-card-badge.live {
   color: #047857 !important;
   border-color: rgba(5, 150, 105, 0.36) !important;
 }
+
+/* Multi-handheld Generic Compatibility & Key Learning */
+.compat-fallback-copy {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.compat-fallback-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qam-learn-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.bios-fan-note {
+  margin-top: 6px;
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.bento-ctrl-row.has-subnote {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.bento-ctrl-row.has-subnote > .bios-fan-note,
+.bento-ctrl-row.has-subnote > div:last-child:not(.seg-group):not(.bento-ctrl-meta) {
+  flex: 1 0 100%;
+  margin-top: 0;
+}
+
+body[data-theme="frost"] .bios-fan-note {
+  color: #0f172a;
+  background: rgba(37, 99, 235, 0.06);
+  border-color: rgba(37, 99, 235, 0.18);
+}
+
+.seg-btn.is-soft-disabled,
+.pill-btn.is-soft-disabled {
+  opacity: 0.48;
+}
+
+.qam-compat-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.qam-compat-model {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+}
+
