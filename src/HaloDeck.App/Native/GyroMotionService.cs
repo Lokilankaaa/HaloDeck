@@ -57,6 +57,7 @@ public sealed class GyroLiveReadingSnapshot
     public double AccelZ { get; set; }
     public bool MouseOutputActive { get; set; }
     public bool ActivationHeld { get; set; }
+    public bool PausedByUiFocus { get; set; }
 }
 
 /// <summary>
@@ -91,6 +92,7 @@ public sealed class GyroMotionService : IDisposable
     private double _lastAccelZ = -1.0;
     private bool _lastMouseOutputActive;
     private bool _lastActivationHeld;
+    private bool _lastPausedByUiFocus;
 
     private TaskCompletionSource<GyroCalibrationResult>? _calTcs;
     private Thread? _workerThread;
@@ -304,7 +306,8 @@ public sealed class GyroMotionService : IDisposable
                 AccelY = Math.Round(_lastAccelY, 3),
                 AccelZ = Math.Round(_lastAccelZ, 3),
                 MouseOutputActive = _lastMouseOutputActive,
-                ActivationHeld = _lastActivationHeld
+                ActivationHeld = _lastActivationHeld,
+                PausedByUiFocus = _lastPausedByUiFocus
             };
         }
     }
@@ -388,6 +391,7 @@ public sealed class GyroMotionService : IDisposable
                         _lastRollDegPerSec = 0;
                         _lastMouseOutputActive = false;
                         _lastActivationHeld = false;
+                        _lastPausedByUiFocus = false;
                     }
                     rateWindowFrames = 0;
                     _wakeEvent.WaitOne(500);
@@ -446,6 +450,7 @@ public sealed class GyroMotionService : IDisposable
                         _lastAccelZ = az;
                         _lastMouseOutputActive = false;
                         _lastActivationHeld = false;
+                        _lastPausedByUiFocus = false;
                     }
                     if (cal.Completed)
                     {
@@ -471,8 +476,14 @@ public sealed class GyroMotionService : IDisposable
                     cfg.Activation,
                     cfg.TriggerBehavior,
                     rawTriggerPressed);
-                bool mouseModeEnabled = cfg.MouseEnabled;
-                bool mouseActive = mouseModeEnabled && !_inputHub.IsUiActive && activationHeld;
+                var gate = GyroSignalProcessor.EvaluateMouseOutputGate(
+                    cfg.MouseEnabled,
+                    activationHeld,
+                    _inputHub.IsUiActive,
+                    _inputHub.IsRecordingGyroTrigger,
+                    cfg.Activation,
+                    cfg.TriggerBehavior);
+                bool mouseActive = gate.OutputMouse;
 
                 var output = _processor.ProcessSample(gx, gy, gz, dt, cfg, mouseActive);
 
@@ -491,6 +502,7 @@ public sealed class GyroMotionService : IDisposable
                     _lastAccelZ = az;
                     _lastMouseOutputActive = mouseActive;
                     _lastActivationHeld = activationHeld;
+                    _lastPausedByUiFocus = gate.PausedByUiFocus;
                 }
 
                 if (cfg.Mode is "dsu" or "both")
@@ -789,10 +801,12 @@ public sealed class GyroMotionService : IDisposable
         {
             if (IsStreaming) return;
             TrySetReportInterval(_gyro, 10);
+            TrySetEventInterest(_gyro);
             _gyro.SetEventSink(_gyroSink);
             if (_accel is not null && _accelSink is not null)
             {
                 TrySetReportInterval(_accel, 10);
+                TrySetEventInterest(_accel);
                 _accel.SetEventSink(_accelSink);
             }
             _streamStartedStamp = Stopwatch.GetTimestamp();
@@ -806,6 +820,9 @@ public sealed class GyroMotionService : IDisposable
             if (!IsStreaming) return;
             try { _gyro.SetEventSink(null); } catch { }
             try { _accel?.SetEventSink(null); } catch { }
+            _gyroSink.Reset();
+            _accelSink?.Reset();
+            _streamStartedStamp = 0;
             IsStreaming = false;
         }
 
@@ -821,45 +838,39 @@ public sealed class GyroMotionService : IDisposable
                 ? 0
                 : (Stopwatch.GetTimestamp() - _streamStartedStamp) * 1000L / Stopwatch.Frequency;
 
-            bool gFromSink = _gyroSink.TryGetLast(out gx, out gy, out gz);
-            if (!gFromSink)
+            bool hasGyroCb = _gyroSink.TryGetCallbackSample(out gx, out gy, out gz, out long gyroAgeMs);
+            var gyroSource = GyroSignalProcessor.SelectSampleSource(hasGyroCb, gyroAgeMs, elapsedSinceStartMs);
+            if (gyroSource == SensorSampleSource.WaitForCallback)
             {
-                if (elapsedSinceStartMs < 150)
-                {
-                    ax = 0; ay = 0; az = -1.0;
-                    return false;
-                }
-                if (_gyro.GetData(out var report) == 0 && report is not null)
-                {
-                    gx = ReadDouble(report, SensorKeys.GyroX);
-                    gy = ReadDouble(report, SensorKeys.GyroY);
-                    gz = ReadDouble(report, SensorKeys.GyroZ);
-                    if (double.IsFinite(gx) && double.IsFinite(gy) && double.IsFinite(gz))
-                    {
-                        _gyroSink.SeedIfEmpty(gx, gy, gz);
-                    }
-                }
-                else
+                ax = 0; ay = 0; az = -1.0;
+                return false;
+            }
+            if (gyroSource == SensorSampleSource.PollGetData)
+            {
+                if (!TryReadSensorViaGetData(_gyro, SensorKeys.GyroX, SensorKeys.GyroY, SensorKeys.GyroZ, out gx, out gy, out gz))
                 {
                     ax = 0; ay = 0; az = -1.0;
                     return false;
                 }
             }
 
-            if (_accelSink is not null && _accelSink.TryGetLast(out ax, out ay, out az))
+            if (_accel is not null && _accelSink is not null)
             {
-                return double.IsFinite(gx) && double.IsFinite(gy) && double.IsFinite(gz);
-            }
-
-            if (_accel is not null && elapsedSinceStartMs >= 150 && _accel.GetData(out var accRep) == 0 && accRep is not null)
-            {
-                ax = ReadDouble(accRep, SensorKeys.AccelX);
-                ay = ReadDouble(accRep, SensorKeys.AccelY);
-                az = ReadDouble(accRep, SensorKeys.AccelZ);
-                if (!double.IsFinite(ax)) ax = 0.0;
-                if (!double.IsFinite(ay)) ay = 0.0;
-                if (!double.IsFinite(az)) az = -1.0;
-                _accelSink?.SeedIfEmpty(ax, ay, az);
+                bool hasAccCb = _accelSink.TryGetCallbackSample(out ax, out ay, out az, out long accAgeMs);
+                var accSource = GyroSignalProcessor.SelectSampleSource(hasAccCb, accAgeMs, elapsedSinceStartMs);
+                if (accSource == SensorSampleSource.PollGetData &&
+                    TryReadSensorViaGetData(_accel, SensorKeys.AccelX, SensorKeys.AccelY, SensorKeys.AccelZ, out double px, out double py, out double pz))
+                {
+                    ax = px;
+                    ay = py;
+                    az = pz;
+                }
+                else if (accSource != SensorSampleSource.UseCallbackCache)
+                {
+                    ax = 0.0;
+                    ay = 0.0;
+                    az = -1.0;
+                }
             }
             else
             {
@@ -869,6 +880,59 @@ public sealed class GyroMotionService : IDisposable
             }
 
             return double.IsFinite(gx) && double.IsFinite(gy) && double.IsFinite(gz);
+        }
+
+        private static bool TryReadSensorViaGetData(
+            ISensor sensor,
+            PropertyKey keyX,
+            PropertyKey keyY,
+            PropertyKey keyZ,
+            out double x,
+            out double y,
+            out double z)
+        {
+            x = double.NaN;
+            y = double.NaN;
+            z = double.NaN;
+            ISensorDataReport? report = null;
+            try
+            {
+                if (sensor.GetData(out report) != 0 || report is null)
+                {
+                    return false;
+                }
+
+                x = ReadDouble(report, keyX);
+                y = ReadDouble(report, keyY);
+                z = ReadDouble(report, keyZ);
+                return double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z);
+            }
+            finally
+            {
+                if (report is not null && Marshal.IsComObject(report))
+                {
+                    Marshal.ReleaseComObject(report);
+                }
+            }
+        }
+
+        private static void TrySetEventInterest(ISensor sensor)
+        {
+            nint guidPtr = Marshal.AllocHGlobal(16);
+            try
+            {
+                byte[] bytes = SensorGuids.EventDataUpdated.ToByteArray();
+                Marshal.Copy(bytes, 0, guidPtr, 16);
+                sensor.SetEventInterest(guidPtr, 1);
+            }
+            catch
+            {
+                // Ignore if driver exposes read-only event interest
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(guidPtr);
+            }
         }
 
         private static void TrySetReportInterval(ISensor sensor, uint intervalMs)
@@ -916,41 +980,32 @@ public sealed class GyroMotionService : IDisposable
         private double _y;
         private double _z;
         private long _lastStamp;
-        private bool _hasSample;
+        private bool _hasCallbackSample;
 
         public SensorSink(bool isGyro) => _isGyro = isGyro;
 
-        public long AgeMs
-        {
-            get
-            {
-                long s = Interlocked.Read(ref _lastStamp);
-                if (s == 0) return long.MaxValue;
-                return (Stopwatch.GetTimestamp() - s) * 1000L / Stopwatch.Frequency;
-            }
-        }
-
-        public void SeedIfEmpty(double x, double y, double z)
+        public void Reset()
         {
             lock (_lock)
             {
-                if (_hasSample) return;
-                _x = x;
-                _y = y;
-                _z = z;
-                _hasSample = true;
+                _hasCallbackSample = false;
+                _x = 0;
+                _y = 0;
+                _z = 0;
             }
-            Interlocked.Exchange(ref _lastStamp, Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref _lastStamp, 0);
         }
 
-        public bool TryGetLast(out double x, out double y, out double z)
+        public bool TryGetCallbackSample(out double x, out double y, out double z, out long ageMs)
         {
+            long s = Interlocked.Read(ref _lastStamp);
+            ageMs = s == 0 ? long.MaxValue : (Stopwatch.GetTimestamp() - s) * 1000L / Stopwatch.Frequency;
             lock (_lock)
             {
                 x = _x;
                 y = _y;
                 z = _z;
-                return _hasSample;
+                return _hasCallbackSample;
             }
         }
 
@@ -971,7 +1026,7 @@ public sealed class GyroMotionService : IDisposable
                 _x = x;
                 _y = y;
                 _z = z;
-                _hasSample = true;
+                _hasCallbackSample = true;
             }
             Interlocked.Exchange(ref _lastStamp, Stopwatch.GetTimestamp());
             return 0;
@@ -1036,6 +1091,7 @@ public sealed class GyroMotionService : IDisposable
         public static readonly Guid ClsidPortableDeviceValues = new("0c15d503-d017-47ce-9016-7b3f978721cc");
         public static readonly Guid SensorTypeGyrometer3D = new("09485F5A-759E-42C2-BD4B-A349B75C8643");
         public static readonly Guid SensorTypeAccelerometer3D = new("C2FB0F5F-E2D2-4C78-BCD0-352A9582819D");
+        public static readonly Guid EventDataUpdated = new("26D981EA-1E44-4E53-A3E4-66202299C9B6");
     }
 
     private static class SensorKeys

@@ -27,6 +27,17 @@ public readonly record struct GyroCalibrationUpdate(
     double BiasZ,
     int SampleCount);
 
+public enum SensorSampleSource
+{
+    WaitForCallback,
+    UseCallbackCache,
+    PollGetData
+}
+
+public readonly record struct GyroMouseGateResult(
+    bool OutputMouse,
+    bool PausedByUiFocus);
+
 /// <summary>
 /// Pure-logic gyroscope DSP pipeline: settings normalization, stationary bias calibration,
 /// soft deadzone, time-normalized EMA smoothing, landscape axis mapping, and sub-pixel accumulation.
@@ -410,6 +421,57 @@ public sealed class GyroSignalProcessor
         var norm = NormalizeActivation(activation);
         bool pressed = EvaluateRawTriggerPressed(norm, buttonsMask, leftTrigger, rightTrigger, null, triggerThreshold);
         return norm == "lt_pause" ? !pressed : pressed;
+    }
+
+    /// <summary>
+    /// Decides whether to consume a cached callback sample or fall back to active COM ISensor.GetData() polling.
+    /// Prevents sensor freezing when hardware drivers (e.g. ACPI BMI0160) never emit OnDataUpdated callbacks.
+    /// </summary>
+    public static SensorSampleSource SelectSampleSource(
+        bool hasRealCallbackSample,
+        long callbackAgeMs,
+        long elapsedSinceStartMs,
+        long freshCallbackThresholdMs = 120,
+        long initialCallbackGraceMs = 150)
+    {
+        if (hasRealCallbackSample && callbackAgeMs >= 0 && callbackAgeMs < freshCallbackThresholdMs)
+        {
+            return SensorSampleSource.UseCallbackCache;
+        }
+        if (!hasRealCallbackSample && elapsedSinceStartMs < initialCallbackGraceMs)
+        {
+            return SensorSampleSource.WaitForCallback;
+        }
+        return SensorSampleSource.PollGetData;
+    }
+
+    /// <summary>
+    /// Determines whether mouse movement should be emitted right now and whether UI focus is pausing continuous modes.
+    /// Hold triggers remain responsive while HaloDeck Console/QAM is open so players can tune sensitivity live.
+    /// </summary>
+    public static GyroMouseGateResult EvaluateMouseOutputGate(
+        bool mouseModeEnabled,
+        bool activationHeld,
+        bool isUiActive,
+        bool isRecordingTrigger,
+        string? activation,
+        string? triggerBehavior)
+    {
+        if (!mouseModeEnabled || !activationHeld || isRecordingTrigger)
+        {
+            return new GyroMouseGateResult(false, false);
+        }
+
+        string normAct = NormalizeActivation(activation);
+        string normBehavior = NormalizeTriggerBehavior(triggerBehavior);
+        bool allowWhileUiActive = normBehavior == "hold" && normAct != "always" && normAct != "lt_pause";
+
+        if (isUiActive && !allowWhileUiActive)
+        {
+            return new GyroMouseGateResult(false, true);
+        }
+
+        return new GyroMouseGateResult(true, false);
     }
 
     public void StartCalibration(double durationSeconds = 1.8)

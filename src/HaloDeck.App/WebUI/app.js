@@ -2991,19 +2991,22 @@
     const isCal = !!(live?.isCalibrating || st?.isCalibrating || state.gyroCalibrating);
     if (isCal) {
       const pct = Math.round(((live?.calibrationProgress ?? st?.calibrationProgress ?? 0) || 0) * 100);
-      return { text: `校准中 ${pct}%`, live: true };
+      return { text: `校准中 ${pct}%`, live: true, warn: false };
     }
     if (!gyro.mouseEnabled && gyro.dsuEnabled) {
       const listening = !!(live?.dsuListening ?? st?.dsuListening);
-      return { text: listening ? "DSU 广播中" : "DSU 待命", live: listening };
+      return { text: listening ? "DSU 广播中" : "DSU 待命", live: listening, warn: false };
+    }
+    if (live?.pausedByUiFocus) {
+      return { text: "界面聚焦已暂停 · 切回游戏/桌面生效", live: false, warn: true };
     }
     if (live?.mouseOutputActive) {
-      return { text: gyro.triggerBehavior === "toggle" ? "单按已激活" : "体感瞄准激活", live: true };
+      return { text: gyro.triggerBehavior === "toggle" ? "单按已激活" : "体感瞄准激活", live: true, warn: false };
     }
-    if (gyro.activation === "always") return { text: "常开输出中", live: true };
-    if (gyro.triggerBehavior === "toggle") return { text: "待单按切换", live: false };
-    if (gyro.triggerBehavior === "hold_pause") return { text: "已暂停输出", live: false };
-    return { text: "待触发键按下", live: false };
+    if (gyro.activation === "always") return { text: "常开输出中", live: true, warn: false };
+    if (gyro.triggerBehavior === "toggle") return { text: "待单按切换", live: false, warn: false };
+    if (gyro.triggerBehavior === "hold_pause") return { text: "已暂停输出", live: false, warn: false };
+    return { text: "待触发键按下", live: false, warn: false };
   }
 
   function patchGyroLiveDom(live) {
@@ -3021,6 +3024,7 @@
       const info = resolveGyroLiveSummary(gyro, live, state.snapshot?.gyroStatus);
       actBadge.textContent = info.text;
       actBadge.classList.toggle("live", info.live);
+      actBadge.classList.toggle("warn", !!info.warn);
     }
 
     const dsuLine = document.getElementById("gyroDsuLineText");
@@ -3231,7 +3235,7 @@
 
             <div class="gyro-calib-footer">
               <div class="gyro-posture-strip">
-                <span id="gyroLiveActBadge" class="hh-card-badge ${liveState.live ? "live" : ""}">${esc(liveState.text)}</span>
+                <span id="gyroLiveActBadge" class="hh-card-badge ${liveState.live ? "live" : (liveState.warn ? "warn" : "")}">${esc(liveState.text)}</span>
                 <div class="gyro-posture-axes">
                   <span>偏航 <strong id="gyroLiveYaw">${formatSignedDegPerSec(liveData.yawDegPerSec)}</strong></span>
                   <span>俯仰 <strong id="gyroLivePitch">${formatSignedDegPerSec(liveData.pitchDegPerSec)}</strong></span>
