@@ -36,16 +36,29 @@ public sealed class GyroSignalProcessor
     public const double BasePixelsPerDegree = 14.0;
 
     // XInput button bitmasks matching XInputButtons flags
+    private const ushort XInputDPadUp = 0x0001;
+    private const ushort XInputDPadDown = 0x0002;
+    private const ushort XInputDPadLeft = 0x0004;
+    private const ushort XInputDPadRight = 0x0008;
+    private const ushort XInputStart = 0x0010;
+    private const ushort XInputBack = 0x0020;
     private const ushort XInputLeftThumb = 0x0040;
     private const ushort XInputRightThumb = 0x0080;
     private const ushort XInputLeftShoulder = 0x0100;
     private const ushort XInputRightShoulder = 0x0200;
+    private const ushort XInputA = 0x1000;
+    private const ushort XInputB = 0x2000;
+    private const ushort XInputX = 0x4000;
+    private const ushort XInputY = 0x8000;
 
     private double _filteredYaw;
     private double _filteredPitch;
     private double _filteredRoll;
     private double _carryX;
     private double _carryY;
+
+    private bool _prevTriggerPressed;
+    private bool _toggleLatched;
 
     private bool _isCalibrating;
     private double _calDurationSeconds = 1.8;
@@ -56,6 +69,7 @@ public sealed class GyroSignalProcessor
     private int _calSamples;
 
     public bool IsCalibrating => _isCalibrating;
+    public bool IsToggleLatched => _toggleLatched;
 
     public double CalibrationProgress => !_isCalibrating
         ? 0.0
@@ -72,6 +86,32 @@ public sealed class GyroSignalProcessor
         };
     }
 
+    public static string ComposeMode(bool mouseEnabled, bool dsuEnabled) => (mouseEnabled, dsuEnabled) switch
+    {
+        (true, true) => "both",
+        (true, false) => "mouse",
+        (false, true) => "dsu",
+        _ => "off"
+    };
+
+    public static (bool MouseEnabled, bool DsuEnabled) SplitMode(string? mode) => NormalizeMode(mode) switch
+    {
+        "both" => (true, true),
+        "mouse" => (true, false),
+        "dsu" => (false, true),
+        _ => (false, false)
+    };
+
+    public static string NormalizeTriggerBehavior(string? behavior)
+    {
+        return (behavior ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "hold_pause" => "hold_pause",
+            "toggle" => "toggle",
+            _ => "hold"
+        };
+    }
+
     public static string NormalizeModeOverride(string? mode)
     {
         return (mode ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -84,21 +124,128 @@ public sealed class GyroSignalProcessor
         };
     }
 
+    public static bool TryParseVirtualKey(string? activation, out int vk)
+    {
+        vk = 0;
+        if (string.IsNullOrWhiteSpace(activation)) return false;
+        var s = activation.Trim();
+        if (!s.StartsWith("vk:", StringComparison.OrdinalIgnoreCase)) return false;
+        var hex = s[3..].Trim();
+        if (hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) hex = hex[2..];
+        if (!int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+            return false;
+        if (parsed is < 0x08 or > 0xFE) return false;
+        vk = parsed;
+        return true;
+    }
+
     public static string NormalizeActivation(string? activation)
     {
+        if (TryParseVirtualKey(activation, out int vk))
+        {
+            return $"vk:0x{vk:X2}";
+        }
+
         return (activation ?? string.Empty).Trim().ToLowerInvariant() switch
         {
+            "always" => "always",
             "lt" => "lt",
             "rt" => "rt",
             "lb" => "lb",
             "rb" => "rb",
             "ls" => "ls",
             "rs" => "rs",
-            "always" => "always",
+            "a" => "a",
+            "b" => "b",
+            "x" => "x",
+            "y" => "y",
+            "start" => "start",
+            "back" => "back",
+            "dpad_up" => "dpad_up",
+            "dpad_down" => "dpad_down",
+            "dpad_left" => "dpad_left",
+            "dpad_right" => "dpad_right",
             "lt_pause" => "lt_pause",
             _ => "lt"
         };
     }
+
+    public static string FormatActivationLabel(string? activation)
+    {
+        var norm = NormalizeActivation(activation);
+        if (TryParseVirtualKey(norm, out int vk))
+        {
+            return FormatVirtualKeyLabel(vk);
+        }
+
+        return norm switch
+        {
+            "always" => "常开",
+            "lt" => "LT",
+            "rt" => "RT",
+            "lb" => "LB",
+            "rb" => "RB",
+            "ls" => "L3",
+            "rs" => "R3",
+            "a" => "手柄 A",
+            "b" => "手柄 B",
+            "x" => "手柄 X",
+            "y" => "手柄 Y",
+            "start" => "Start",
+            "back" => "Back",
+            "dpad_up" => "十字 ↑",
+            "dpad_down" => "十字 ↓",
+            "dpad_left" => "十字 ←",
+            "dpad_right" => "十字 →",
+            "lt_pause" => "LT",
+            _ => "LT"
+        };
+    }
+
+    public static string FormatVirtualKeyLabel(int vk) => vk switch
+    {
+        0x08 => "Backspace",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x14 => "CapsLock",
+        0x1B => "Esc",
+        0x20 => "Space",
+        0x21 => "PgUp",
+        0x22 => "PgDn",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "←",
+        0x26 => "↑",
+        0x27 => "→",
+        0x28 => "↓",
+        0x2C => "PrtSc",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        >= 0x30 and <= 0x39 => ((char)('0' + (vk - 0x30))).ToString(),
+        >= 0x41 and <= 0x5A => ((char)('A' + (vk - 0x41))).ToString(),
+        0x5B => "LWin",
+        0x5C => "RWin",
+        0x80 => "F17 (背键)",
+        >= 0x70 and <= 0x87 => $"F{vk - 0x6F}",
+        0xA0 => "LShift",
+        0xA1 => "RShift",
+        0xA2 => "LCtrl",
+        0xA3 => "RCtrl",
+        0xA4 => "LAlt",
+        0xA5 => "RAlt",
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "`",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "'",
+        _ => $"VK 0x{vk:X2}"
+    };
 
     public static string NormalizeHorizontalAxis(string? axis)
     {
@@ -115,7 +262,16 @@ public sealed class GyroSignalProcessor
         ArgumentNullException.ThrowIfNull(settings);
 
         settings.Mode = NormalizeMode(settings.Mode);
-        settings.Activation = NormalizeActivation(settings.Activation);
+        settings.TriggerBehavior = NormalizeTriggerBehavior(settings.TriggerBehavior);
+        if (string.Equals(settings.Activation?.Trim(), "lt_pause", StringComparison.OrdinalIgnoreCase))
+        {
+            settings.Activation = "lt";
+            settings.TriggerBehavior = "hold_pause";
+        }
+        else
+        {
+            settings.Activation = NormalizeActivation(settings.Activation);
+        }
         settings.HorizontalAxis = NormalizeHorizontalAxis(settings.HorizontalAxis);
         settings.SensitivityX = SanitizeClamped(settings.SensitivityX, 1.0, 0.1, 5.0);
         settings.SensitivityY = SanitizeClamped(settings.SensitivityY, 1.0, 0.1, 5.0);
@@ -134,6 +290,7 @@ public sealed class GyroSignalProcessor
         var resolved = new GyroSettings
         {
             Mode = global.Mode,
+            TriggerBehavior = global.TriggerBehavior,
             Activation = global.Activation,
             HorizontalAxis = global.HorizontalAxis,
             SensitivityX = global.SensitivityX,
@@ -167,6 +324,82 @@ public sealed class GyroSignalProcessor
         return resolved;
     }
 
+    public static bool EvaluateRawTriggerPressed(
+        string? activation,
+        ushort buttonsMask,
+        byte leftTrigger,
+        byte rightTrigger,
+        Func<int, bool>? isVkPressed = null,
+        byte triggerThreshold = 40)
+    {
+        var norm = NormalizeActivation(activation);
+        if (TryParseVirtualKey(norm, out int vk))
+        {
+            return isVkPressed is not null && isVkPressed(vk);
+        }
+
+        return norm switch
+        {
+            "always" => true,
+            "lt" or "lt_pause" => leftTrigger > triggerThreshold,
+            "rt" => rightTrigger > triggerThreshold,
+            "lb" => (buttonsMask & XInputLeftShoulder) != 0,
+            "rb" => (buttonsMask & XInputRightShoulder) != 0,
+            "ls" => (buttonsMask & XInputLeftThumb) != 0,
+            "rs" => (buttonsMask & XInputRightThumb) != 0,
+            "a" => (buttonsMask & XInputA) != 0,
+            "b" => (buttonsMask & XInputB) != 0,
+            "x" => (buttonsMask & XInputX) != 0,
+            "y" => (buttonsMask & XInputY) != 0,
+            "start" => (buttonsMask & XInputStart) != 0,
+            "back" => (buttonsMask & XInputBack) != 0,
+            "dpad_up" => (buttonsMask & XInputDPadUp) != 0,
+            "dpad_down" => (buttonsMask & XInputDPadDown) != 0,
+            "dpad_left" => (buttonsMask & XInputDPadLeft) != 0,
+            "dpad_right" => (buttonsMask & XInputDPadRight) != 0,
+            _ => leftTrigger > triggerThreshold
+        };
+    }
+
+    public bool EvaluateTriggerOutput(string? activation, string? triggerBehavior, bool rawKeyPressed)
+    {
+        var normAct = NormalizeActivation(activation);
+        if (normAct == "always")
+        {
+            _prevTriggerPressed = false;
+            return true;
+        }
+
+        if (normAct == "lt_pause")
+        {
+            _prevTriggerPressed = rawKeyPressed;
+            return !rawKeyPressed;
+        }
+
+        switch (NormalizeTriggerBehavior(triggerBehavior))
+        {
+            case "hold_pause":
+                _prevTriggerPressed = rawKeyPressed;
+                return !rawKeyPressed;
+            case "toggle":
+                if (rawKeyPressed && !_prevTriggerPressed)
+                {
+                    _toggleLatched = !_toggleLatched;
+                }
+                _prevTriggerPressed = rawKeyPressed;
+                return _toggleLatched;
+            default: // "hold"
+                _prevTriggerPressed = rawKeyPressed;
+                return rawKeyPressed;
+        }
+    }
+
+    public void ResetTriggerState()
+    {
+        _prevTriggerPressed = false;
+        _toggleLatched = false;
+    }
+
     public static bool EvaluateActivation(
         string? activation,
         ushort buttonsMask,
@@ -174,18 +407,9 @@ public sealed class GyroSignalProcessor
         byte rightTrigger,
         byte triggerThreshold = 40)
     {
-        return NormalizeActivation(activation) switch
-        {
-            "always" => true,
-            "lt" => leftTrigger > triggerThreshold,
-            "rt" => rightTrigger > triggerThreshold,
-            "lb" => (buttonsMask & XInputLeftShoulder) != 0,
-            "rb" => (buttonsMask & XInputRightShoulder) != 0,
-            "ls" => (buttonsMask & XInputLeftThumb) != 0,
-            "rs" => (buttonsMask & XInputRightThumb) != 0,
-            "lt_pause" => leftTrigger <= triggerThreshold,
-            _ => leftTrigger > triggerThreshold
-        };
+        var norm = NormalizeActivation(activation);
+        bool pressed = EvaluateRawTriggerPressed(norm, buttonsMask, leftTrigger, rightTrigger, null, triggerThreshold);
+        return norm == "lt_pause" ? !pressed : pressed;
     }
 
     public void StartCalibration(double durationSeconds = 1.8)

@@ -57,6 +57,7 @@ public sealed class InputHubService : IDisposable
     private volatile bool _recordingBackButtonGamepad;
     private volatile bool _recordBackWaitRelease;
     private readonly HashSet<ushort> _recordedBackButtonCodes = new();
+    private volatile bool _recordingGyroTrigger;
     private volatile string? _activeUiTarget;
     private volatile bool _gamepadMouseModeEnabled;
     private volatile GamepadInputSnapshot _latestGamepadSnapshot = GamepadInputSnapshot.Empty;
@@ -143,6 +144,20 @@ public sealed class InputHubService : IDisposable
     }
     public bool IsUiActive => !string.IsNullOrEmpty(_activeUiTarget);
     public GamepadInputSnapshot LatestGamepadSnapshot => _latestGamepadSnapshot;
+
+    public bool IsRecordingGyroTrigger
+    {
+        get => _recordingGyroTrigger;
+        set
+        {
+            if (_recordingGyroTrigger == value) return;
+            _recordingGyroTrigger = value;
+            if (!value)
+            {
+                SuppressUntilGamepadRelease();
+            }
+        }
+    }
 
     public void SuppressUntilGamepadRelease()
     {
@@ -1243,7 +1258,7 @@ public sealed class InputHubService : IDisposable
 
                     // 3. When HaloDeck UI is active, translate buttons + sticks to UI navigation;
                     //    otherwise if Desktop Mouse Mode is enabled, drive pointer/wheel/clicks.
-                    if (IsUiActive && !_suppressNavigationUntilRelease)
+                    if (IsUiActive && !_suppressNavigationUntilRelease && !_recordingGyroTrigger)
                     {
                         var pressed = buttons & ~_prevButtons;
                         DispatchButtonAction(pressed, XInputButtons.A, "A");
@@ -1272,7 +1287,7 @@ public sealed class InputHubService : IDisposable
                             _prevButtons.HasFlag(XInputButtons.DPadRight),
                             now);
                     }
-                    else if (!IsUiActive && _gamepadMouseModeEnabled && !_suppressNavigationUntilRelease)
+                    else if (!IsUiActive && _gamepadMouseModeEnabled && !_suppressNavigationUntilRelease && !_recordingGyroTrigger)
                     {
                         ProcessDesktopMouseTick(gamepad, buttons);
                     }

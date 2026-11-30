@@ -21,6 +21,9 @@ public sealed class GyroStatusSnapshot
     public string SensorName { get; set; } = string.Empty;
     public int SampleRateHz { get; set; }
     public string EffectiveMode { get; set; } = "off";
+    public bool MouseEnabled { get; set; }
+    public bool DsuEnabled { get; set; }
+    public bool ToggleLatched { get; set; }
     public bool HasGameProfileOverride { get; set; }
     public bool IsCalibrating { get; set; }
     public double CalibrationProgress { get; set; }
@@ -36,6 +39,9 @@ public sealed class GyroLiveReadingSnapshot
     public string SensorName { get; set; } = string.Empty;
     public int SampleRateHz { get; set; }
     public string EffectiveMode { get; set; } = "off";
+    public bool MouseEnabled { get; set; }
+    public bool DsuEnabled { get; set; }
+    public bool ToggleLatched { get; set; }
     public bool HasGameProfileOverride { get; set; }
     public bool IsCalibrating { get; set; }
     public double CalibrationProgress { get; set; }
@@ -127,6 +133,7 @@ public sealed class GyroMotionService : IDisposable
         var copy = new GyroSettings
         {
             Mode = effectiveSettings.Mode,
+            TriggerBehavior = effectiveSettings.TriggerBehavior,
             Activation = effectiveSettings.Activation,
             HorizontalAxis = effectiveSettings.HorizontalAxis,
             SensitivityX = effectiveSettings.SensitivityX,
@@ -143,9 +150,13 @@ public sealed class GyroMotionService : IDisposable
         GyroSignalProcessor.NormalizeSettings(copy);
 
         bool resetFilter;
+        bool resetTrigger;
         lock (_configLock)
         {
             resetFilter = !string.Equals(_effectiveSettings.Mode, copy.Mode, StringComparison.Ordinal);
+            resetTrigger = resetFilter ||
+                           !string.Equals(_effectiveSettings.Activation, copy.Activation, StringComparison.Ordinal) ||
+                           !string.Equals(_effectiveSettings.TriggerBehavior, copy.TriggerBehavior, StringComparison.Ordinal);
             _effectiveSettings = copy;
             _hasGameProfileOverride = hasGameProfileOverride;
         }
@@ -153,6 +164,10 @@ public sealed class GyroMotionService : IDisposable
         if (resetFilter)
         {
             _processor.ResetFilterState();
+        }
+        if (resetTrigger)
+        {
+            _processor.ResetTriggerState();
         }
 
         if (_enableHardware && !_disposed)
@@ -241,6 +256,9 @@ public sealed class GyroMotionService : IDisposable
             SensorName = _sensorName,
             SampleRateHz = _sampleRateHz,
             EffectiveMode = cfg.Mode,
+            MouseEnabled = cfg.MouseEnabled,
+            DsuEnabled = cfg.DsuEnabled,
+            ToggleLatched = _processor.IsToggleLatched,
             HasGameProfileOverride = hasOverride,
             IsCalibrating = _processor.IsCalibrating,
             CalibrationProgress = Math.Round(_processor.CalibrationProgress, 2),
@@ -269,6 +287,9 @@ public sealed class GyroMotionService : IDisposable
                 SensorName = st.SensorName,
                 SampleRateHz = st.SampleRateHz,
                 EffectiveMode = st.EffectiveMode,
+                MouseEnabled = st.MouseEnabled,
+                DsuEnabled = st.DsuEnabled,
+                ToggleLatched = st.ToggleLatched,
                 HasGameProfileOverride = st.HasGameProfileOverride,
                 IsCalibrating = st.IsCalibrating,
                 CalibrationProgress = st.CalibrationProgress,
@@ -359,6 +380,7 @@ public sealed class GyroMotionService : IDisposable
                     }
                     _sampleRateHz = 0;
                     _processor.ResetFilterState();
+                    _processor.ResetTriggerState();
                     lock (_liveLock)
                     {
                         _lastYawDegPerSec = 0;
@@ -439,12 +461,17 @@ public sealed class GyroMotionService : IDisposable
                 }
 
                 var pad = _inputHub.LatestGamepadSnapshot;
-                bool activationHeld = GyroSignalProcessor.EvaluateActivation(
+                bool rawTriggerPressed = GyroSignalProcessor.EvaluateRawTriggerPressed(
                     cfg.Activation,
                     pad.Buttons,
                     pad.LeftTrigger,
-                    pad.RightTrigger);
-                bool mouseModeEnabled = cfg.Mode is "mouse" or "both";
+                    pad.RightTrigger,
+                    vk => (Win32Interop.GetAsyncKeyState(vk) & 0x8000) != 0);
+                bool activationHeld = _processor.EvaluateTriggerOutput(
+                    cfg.Activation,
+                    cfg.TriggerBehavior,
+                    rawTriggerPressed);
+                bool mouseModeEnabled = cfg.MouseEnabled;
                 bool mouseActive = mouseModeEnabled && !_inputHub.IsUiActive && activationHeld;
 
                 var output = _processor.ProcessSample(gx, gy, gz, dt, cfg, mouseActive);

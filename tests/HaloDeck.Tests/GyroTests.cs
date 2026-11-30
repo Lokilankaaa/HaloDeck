@@ -182,6 +182,16 @@ public sealed class GyroTests : IDisposable
     [InlineData("rb", 0x0200, 0, 0, true)]
     [InlineData("ls", 0x0040, 0, 0, true)]
     [InlineData("rs", 0x0080, 0, 0, true)]
+    [InlineData("a", 0x1000, 0, 0, true)]
+    [InlineData("b", 0x2000, 0, 0, true)]
+    [InlineData("x", 0x4000, 0, 0, true)]
+    [InlineData("y", 0x8000, 0, 0, true)]
+    [InlineData("start", 0x0010, 0, 0, true)]
+    [InlineData("back", 0x0020, 0, 0, true)]
+    [InlineData("dpad_up", 0x0001, 0, 0, true)]
+    [InlineData("dpad_down", 0x0002, 0, 0, true)]
+    [InlineData("dpad_left", 0x0004, 0, 0, true)]
+    [InlineData("dpad_right", 0x0008, 0, 0, true)]
     [InlineData("lt_pause", 0x0000, 0, 0, true)]
     [InlineData("lt_pause", 0x0000, 200, 0, false)]
     public void GyroSignalProcessor_EvaluateActivation_CoversAllModes(
@@ -192,6 +202,102 @@ public sealed class GyroTests : IDisposable
         bool expected)
     {
         Assert.Equal(expected, GyroSignalProcessor.EvaluateActivation(activation, buttons, lt, rt));
+    }
+
+    [Fact]
+    public void GyroSettings_SplitModeAndLegacyLtPauseMigration_WorkCorrectly()
+    {
+        Assert.Equal("off", GyroSignalProcessor.ComposeMode(false, false));
+        Assert.Equal("mouse", GyroSignalProcessor.ComposeMode(true, false));
+        Assert.Equal("dsu", GyroSignalProcessor.ComposeMode(false, true));
+        Assert.Equal("both", GyroSignalProcessor.ComposeMode(true, true));
+
+        Assert.Equal((false, false), GyroSignalProcessor.SplitMode("off"));
+        Assert.Equal((true, false), GyroSignalProcessor.SplitMode("mouse"));
+        Assert.Equal((false, true), GyroSignalProcessor.SplitMode("dsu"));
+        Assert.Equal((true, true), GyroSignalProcessor.SplitMode("both"));
+
+        var defaults = new GyroSettings();
+        Assert.Equal("hold", defaults.TriggerBehavior);
+        Assert.False(defaults.MouseEnabled);
+        Assert.False(defaults.DsuEnabled);
+
+        var migrated = new GyroSettings
+        {
+            Mode = "mouse",
+            Activation = "lt_pause"
+        };
+        GyroSignalProcessor.NormalizeSettings(migrated);
+        Assert.Equal("lt", migrated.Activation);
+        Assert.Equal("hold_pause", migrated.TriggerBehavior);
+        Assert.True(migrated.MouseEnabled);
+        Assert.False(migrated.DsuEnabled);
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_TriggerBehaviorsAndCustomVkTriggers_WorkCorrectly()
+    {
+        var proc = new GyroSignalProcessor();
+
+        // 1. Custom VK_F17 (0x80) and VK_RSHIFT (0xA1) normalization, labels, and raw key evaluation
+        Assert.Equal("vk:0x80", GyroSignalProcessor.NormalizeActivation("VK:80"));
+        Assert.Equal("vk:0xA1", GyroSignalProcessor.NormalizeActivation("vk:0xa1"));
+        Assert.Equal("F17 (背键)", GyroSignalProcessor.FormatActivationLabel("vk:0x80"));
+        Assert.Equal("RShift", GyroSignalProcessor.FormatActivationLabel("vk:0xA1"));
+        Assert.Equal("lt", GyroSignalProcessor.NormalizeActivation("vk:0x01")); // mouse clicks rejected
+
+        Assert.True(GyroSignalProcessor.EvaluateRawTriggerPressed("vk:0x80", 0, 0, 0, vk => vk == 0x80));
+        Assert.False(GyroSignalProcessor.EvaluateRawTriggerPressed("vk:0x80", 0, 0, 0, vk => vk == 0x81));
+        Assert.True(GyroSignalProcessor.EvaluateRawTriggerPressed("vk:0xA1", 0, 0, 0, vk => vk == 0xA1));
+
+        // 2. Hold behavior
+        Assert.False(proc.EvaluateTriggerOutput("vk:0x80", "hold", rawKeyPressed: false));
+        Assert.True(proc.EvaluateTriggerOutput("vk:0x80", "hold", rawKeyPressed: true));
+        Assert.False(proc.EvaluateTriggerOutput("vk:0x80", "hold", rawKeyPressed: false));
+
+        // 3. Hold-pause behavior
+        Assert.True(proc.EvaluateTriggerOutput("lt", "hold_pause", rawKeyPressed: false));
+        Assert.False(proc.EvaluateTriggerOutput("lt", "hold_pause", rawKeyPressed: true));
+        Assert.True(proc.EvaluateTriggerOutput("lt", "hold_pause", rawKeyPressed: false));
+
+        // 4. Rising-edge Toggle behavior + ResetTriggerState
+        proc.ResetTriggerState();
+        Assert.False(proc.EvaluateTriggerOutput("vk:0x80", "toggle", rawKeyPressed: false));
+        Assert.True(proc.EvaluateTriggerOutput("vk:0x80", "toggle", rawKeyPressed: true));  // press 1 -> latch ON
+        Assert.True(proc.EvaluateTriggerOutput("vk:0x80", "toggle", rawKeyPressed: true));  // still held -> stay ON
+        Assert.True(proc.EvaluateTriggerOutput("vk:0x80", "toggle", rawKeyPressed: false)); // released -> stay ON
+        Assert.True(proc.IsToggleLatched);
+        Assert.False(proc.EvaluateTriggerOutput("vk:0x80", "toggle", rawKeyPressed: true)); // press 2 -> latch OFF
+        Assert.False(proc.EvaluateTriggerOutput("vk:0x80", "toggle", rawKeyPressed: false));
+        Assert.False(proc.IsToggleLatched);
+
+        // 5. Always ignores key release
+        Assert.True(proc.EvaluateTriggerOutput("always", "toggle", rawKeyPressed: false));
+    }
+
+    [Fact]
+    public void GpdV2PacketCodec_BackButtonF17_EncodeDecodeAndLabel_WorkCorrectly()
+    {
+        Assert.Equal("F17 (体感触发)", GpdV2PacketCodec.ResolveKeyLabel(0x006C));
+        Assert.Equal("F17", GpdV2PacketCodec.ResolveShortKeyLabel(0x006C));
+
+        var buf = new byte[GpdV2PacketCodec.ConfigBufferSize];
+        buf[0] = 0xAA;
+        buf[1] = 0x55;
+        GpdV2PacketCodec.UpdateConfigHeaderChecksum(buf);
+
+        GpdV2PacketCodec.ApplyUpdateInPlace(buf, new GpdControllerUpdateRequest
+        {
+            L4SingleHidCode = 0x006C,
+            R4SingleHidCode = 0x0000,
+            RumbleLevel = 1
+        });
+
+        Assert.True(GpdV2PacketCodec.VerifyChecksum(buf));
+        var decoded = GpdV2PacketCodec.Decode(buf, "3.06", "1.08");
+        Assert.Equal((ushort)0x006C, decoded.L4KeyCode);
+        Assert.Equal("F17 (体感触发)", decoded.L4KeyLabel);
+        Assert.Equal((ushort)0x0000, decoded.R4KeyCode);
     }
 
     [Fact]

@@ -28,7 +28,8 @@ public sealed class GamePerformanceProfile
 public sealed class GyroSettings
 {
     public string Mode { get; set; } = "off";               // "off" | "mouse" | "dsu" | "both"
-    public string Activation { get; set; } = "lt";          // "lt" | "rt" | "lb" | "rb" | "ls" | "rs" | "always" | "lt_pause"
+    public string TriggerBehavior { get; set; } = "hold";   // "hold" | "hold_pause" | "toggle"
+    public string Activation { get; set; } = "lt";          // "always" | XInput tokens ("lt","rt","lb","rb","ls","rs","a","b","x","y","start","back","dpad_*") | "vk:0xXX"
     public string HorizontalAxis { get; set; } = "yaw";     // "yaw" | "roll" | "combined"
     public double SensitivityX { get; set; } = 1.0;         // 0.1 ~ 5.0
     public double SensitivityY { get; set; } = 1.0;         // 0.1 ~ 5.0
@@ -40,6 +41,12 @@ public sealed class GyroSettings
     public double BiasX { get; set; } = 0.0;
     public double BiasY { get; set; } = 0.0;
     public double BiasZ { get; set; } = 0.0;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MouseEnabled => Mode is "mouse" or "both";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool DsuEnabled => Mode is "dsu" or "both";
 }
 
 public sealed class AppSettings

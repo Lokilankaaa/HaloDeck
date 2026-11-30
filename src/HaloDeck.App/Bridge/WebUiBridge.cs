@@ -92,6 +92,8 @@ public sealed class WebUiBridge : IDisposable
     private DateTime _lastPollTickUtc = DateTime.MinValue;
     private readonly object _saveLock = new();
     private CancellationTokenSource? _saveCts;
+    private readonly object _gyroRecLock = new();
+    private CancellationTokenSource? _gyroRecCts;
 
     public event Action? RequestHideQam;
     public event Func<Task>? RequestHideQamAsync;
@@ -238,6 +240,7 @@ public sealed class WebUiBridge : IDisposable
         {
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
         }
+        CancelRecordGyroTrigger();
         _gyroService.Dispose();
         _pluginHost.Dispose();
         _pluginRegistry.Dispose();
@@ -1000,6 +1003,8 @@ public sealed class WebUiBridge : IDisposable
                 "updateGyroSettings" => UpdateGyroSettings(payload),
                 "calibrateGyro" => await CalibrateGyroAsync().ConfigureAwait(false),
                 "getGyroLiveReading" => _gyroService.GetLiveReading(),
+                "beginRecordGyroTrigger" => BeginRecordGyroTrigger(),
+                "cancelRecordGyroTrigger" => CancelRecordGyroTrigger(),
                 "installHardwareService" => await InstallHardwareServiceAsync(),
                 "toggleGpdService" => await ToggleGpdServiceAsync(payload),
                 "runToolboxAction" => await RunToolboxActionAsync(payload),
@@ -3007,6 +3012,19 @@ public sealed class WebUiBridge : IDisposable
 
         if (payload.TryGetProperty("mode", out var modeProp) && modeProp.ValueKind == JsonValueKind.String)
             g.Mode = modeProp.GetString() ?? g.Mode;
+
+        var (curMouse, curDsu) = GyroSignalProcessor.SplitMode(g.Mode);
+        bool hasMouseProp = payload.TryGetProperty("mouseEnabled", out var meProp) && meProp.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        bool hasDsuProp = payload.TryGetProperty("dsuEnabled", out var deProp) && deProp.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        if (hasMouseProp || hasDsuProp)
+        {
+            bool nextMouse = hasMouseProp ? meProp.GetBoolean() : curMouse;
+            bool nextDsu = hasDsuProp ? deProp.GetBoolean() : curDsu;
+            g.Mode = GyroSignalProcessor.ComposeMode(nextMouse, nextDsu);
+        }
+
+        if (payload.TryGetProperty("triggerBehavior", out var tbProp) && tbProp.ValueKind == JsonValueKind.String)
+            g.TriggerBehavior = tbProp.GetString() ?? g.TriggerBehavior;
         if (payload.TryGetProperty("activation", out var actProp) && actProp.ValueKind == JsonValueKind.String)
             g.Activation = actProp.GetString() ?? g.Activation;
         if (payload.TryGetProperty("horizontalAxis", out var axisProp) && axisProp.ValueKind == JsonValueKind.String)
@@ -3069,6 +3087,168 @@ public sealed class WebUiBridge : IDisposable
             sampleCount = result.SampleCount,
             gyroStatus = _gyroService.GetStatus(),
             message = $"陀螺仪零漂校准完成（采样 {result.SampleCount} 帧 · 已持久化）"
+        };
+    }
+
+    private object BeginRecordGyroTrigger()
+    {
+        CancellationTokenSource cts;
+        lock (_gyroRecLock)
+        {
+            _gyroRecCts?.Cancel();
+            _gyroRecCts?.Dispose();
+            cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            _gyroRecCts = cts;
+        }
+
+        _inputHub.IsRecordingGyroTrigger = true;
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                static bool ShouldIgnoreVirtualKey(int vk) =>
+                    vk is < 0x08 or > 0xFE or 0x10 or 0x11 or 0x12 or 0x14 or 0x90 or 0x91;
+
+                var initialPad = _inputHub.LatestGamepadSnapshot;
+                var initialVk = new bool[256];
+                for (int vk = 0x08; vk <= 0xFE; vk++)
+                {
+                    if (!ShouldIgnoreVirtualKey(vk) && (Win32Interop.GetAsyncKeyState(vk) & 0x8000) != 0)
+                    {
+                        initialVk[vk] = true;
+                    }
+                }
+
+                // Wait slightly if trigger button/click is still held right when recording begins
+                for (int waitMs = 0; waitMs < 400 && !token.IsCancellationRequested; waitMs += 15)
+                {
+                    bool mouseDown = (Win32Interop.GetAsyncKeyState(0x01) & 0x8000) != 0;
+                    if (!mouseDown) break;
+                    await Task.Delay(15, token).ConfigureAwait(false);
+                }
+
+                string? capturedActivation = null;
+                while (!token.IsCancellationRequested)
+                {
+                    var pad = _inputHub.LatestGamepadSnapshot;
+                    var pressedBtn = FindNewlyPressedXInputTrigger(initialPad, pad);
+                    if (pressedBtn is not null)
+                    {
+                        capturedActivation = pressedBtn;
+                        break;
+                    }
+
+                    // Update baseline for keys that were already held when recording started and now released
+                    for (int vk = 0x08; vk <= 0xFE; vk++)
+                    {
+                        if (ShouldIgnoreVirtualKey(vk)) continue;
+                        bool down = (Win32Interop.GetAsyncKeyState(vk) & 0x8000) != 0;
+                        if (!down)
+                        {
+                            initialVk[vk] = false;
+                            continue;
+                        }
+                        if (!initialVk[vk])
+                        {
+                            if (vk == 0x1B) // Esc cancels recording
+                            {
+                                BroadcastEvent("gyroTriggerRecorded", new { cancelled = true });
+                                return;
+                            }
+                            capturedActivation = $"vk:0x{vk:X2}";
+                            break;
+                        }
+                    }
+
+                    if (capturedActivation is not null) break;
+
+                    // Refresh initialPad release edge so keys held at entry can be pressed cleanly again
+                    initialPad = new GamepadInputSnapshot(
+                        pad.Connected,
+                        (ushort)(initialPad.Buttons & pad.Buttons),
+                        pad.LeftTrigger > 40 ? initialPad.LeftTrigger : (byte)0,
+                        pad.RightTrigger > 40 ? initialPad.RightTrigger : (byte)0,
+                        0, 0, 0, 0);
+
+                    await Task.Delay(15, token).ConfigureAwait(false);
+                }
+
+                if (capturedActivation is not null && !token.IsCancellationRequested)
+                {
+                    string label = GyroSignalProcessor.FormatActivationLabel(capturedActivation);
+                    BroadcastEvent("gyroTriggerRecorded", new
+                    {
+                        cancelled = false,
+                        activation = capturedActivation,
+                        label
+                    });
+                }
+                else
+                {
+                    BroadcastEvent("gyroTriggerRecorded", new { cancelled = true });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled explicitly or timed out
+            }
+            finally
+            {
+                _inputHub.IsRecordingGyroTrigger = false;
+                lock (_gyroRecLock)
+                {
+                    if (ReferenceEquals(_gyroRecCts, cts))
+                    {
+                        _gyroRecCts = null;
+                        cts.Dispose();
+                    }
+                }
+            }
+        }, token);
+
+        return new { recording = true };
+    }
+
+    private object CancelRecordGyroTrigger()
+    {
+        lock (_gyroRecLock)
+        {
+            _gyroRecCts?.Cancel();
+            _gyroRecCts?.Dispose();
+            _gyroRecCts = null;
+        }
+        _inputHub.IsRecordingGyroTrigger = false;
+        return new { recording = false };
+    }
+
+    private static string? FindNewlyPressedXInputTrigger(GamepadInputSnapshot prev, GamepadInputSnapshot cur)
+    {
+        if (!cur.Connected) return null;
+        if (cur.LeftTrigger > 80 && prev.LeftTrigger <= 40) return "lt";
+        if (cur.RightTrigger > 80 && prev.RightTrigger <= 40) return "rt";
+
+        ushort newly = (ushort)(cur.Buttons & ~prev.Buttons);
+        if (newly == 0) return null;
+
+        return newly switch
+        {
+            _ when (newly & (ushort)XInputButtons.LeftShoulder) != 0 => "lb",
+            _ when (newly & (ushort)XInputButtons.RightShoulder) != 0 => "rb",
+            _ when (newly & (ushort)XInputButtons.LeftThumb) != 0 => "ls",
+            _ when (newly & (ushort)XInputButtons.RightThumb) != 0 => "rs",
+            _ when (newly & (ushort)XInputButtons.A) != 0 => "a",
+            _ when (newly & (ushort)XInputButtons.B) != 0 => "b",
+            _ when (newly & (ushort)XInputButtons.X) != 0 => "x",
+            _ when (newly & (ushort)XInputButtons.Y) != 0 => "y",
+            _ when (newly & (ushort)XInputButtons.Start) != 0 => "start",
+            _ when (newly & (ushort)XInputButtons.Back) != 0 => "back",
+            _ when (newly & (ushort)XInputButtons.DPadUp) != 0 => "dpad_up",
+            _ when (newly & (ushort)XInputButtons.DPadDown) != 0 => "dpad_down",
+            _ when (newly & (ushort)XInputButtons.DPadLeft) != 0 => "dpad_left",
+            _ when (newly & (ushort)XInputButtons.DPadRight) != 0 => "dpad_right",
+            _ => null
         };
     }
 
