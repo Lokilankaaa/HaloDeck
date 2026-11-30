@@ -310,6 +310,7 @@ public sealed class GyroSignalProcessor
             Smoothing = global.Smoothing,
             InvertX = global.InvertX,
             InvertY = global.InvertY,
+            SwapXY = global.SwapXY,
             DsuPort = global.DsuPort,
             BiasX = global.BiasX,
             BiasY = global.BiasY,
@@ -558,9 +559,12 @@ public sealed class GyroSignalProcessor
         double safeY = double.IsFinite(rawGyroY) ? rawGyroY : 0.0;
         double safeZ = double.IsFinite(rawGyroZ) ? rawGyroZ : 0.0;
 
-        double pitch = safeX - settings.BiasX;
-        double yaw = -(safeY - settings.BiasY);
-        double roll = -(safeZ - settings.BiasZ);
+        double adjX = safeX - settings.BiasX;
+        double adjY = safeY - settings.BiasY;
+        double adjZ = safeZ - settings.BiasZ;
+        double pitch = settings.SwapXY ? adjY : adjX;
+        double yaw = settings.SwapXY ? -adjX : -adjY;
+        double roll = -adjZ;
 
         double dz = Math.Clamp(settings.DeadzoneDegPerSec, 0.0, 5.0);
         pitch = ApplyDeadzone(pitch, dz);

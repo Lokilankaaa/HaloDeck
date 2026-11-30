@@ -144,6 +144,7 @@ public sealed class GyroMotionService : IDisposable
             Smoothing = effectiveSettings.Smoothing,
             InvertX = effectiveSettings.InvertX,
             InvertY = effectiveSettings.InvertY,
+            SwapXY = effectiveSettings.SwapXY,
             DsuPort = effectiveSettings.DsuPort,
             BiasX = effectiveSettings.BiasX,
             BiasY = effectiveSettings.BiasY,
@@ -440,13 +441,16 @@ public sealed class GyroMotionService : IDisposable
                 if (_processor.IsCalibrating)
                 {
                     var cal = _processor.FeedCalibrationSample(gx, gy, gz, dt);
+                    double calAdjX = gx - cfg.BiasX;
+                    double calAdjY = gy - cfg.BiasY;
+                    double calAdjZ = gz - cfg.BiasZ;
                     lock (_liveLock)
                     {
-                        _lastYawDegPerSec = -(gy - cfg.BiasY);
-                        _lastPitchDegPerSec = gx - cfg.BiasX;
-                        _lastRollDegPerSec = -(gz - cfg.BiasZ);
-                        _lastAccelX = ax;
-                        _lastAccelY = ay;
+                        _lastYawDegPerSec = cfg.SwapXY ? -calAdjX : -calAdjY;
+                        _lastPitchDegPerSec = cfg.SwapXY ? calAdjY : calAdjX;
+                        _lastRollDegPerSec = -calAdjZ;
+                        _lastAccelX = cfg.SwapXY ? ay : ax;
+                        _lastAccelY = cfg.SwapXY ? ax : ay;
                         _lastAccelZ = az;
                         _lastMouseOutputActive = false;
                         _lastActivationHeld = false;
@@ -497,8 +501,8 @@ public sealed class GyroMotionService : IDisposable
                     _lastYawDegPerSec = output.FilteredYawDegPerSec;
                     _lastPitchDegPerSec = output.FilteredPitchDegPerSec;
                     _lastRollDegPerSec = output.FilteredRollDegPerSec;
-                    _lastAccelX = ax;
-                    _lastAccelY = ay;
+                    _lastAccelX = cfg.SwapXY ? ay : ax;
+                    _lastAccelY = cfg.SwapXY ? ax : ay;
                     _lastAccelZ = az;
                     _lastMouseOutputActive = mouseActive;
                     _lastActivationHeld = activationHeld;
@@ -508,14 +512,17 @@ public sealed class GyroMotionService : IDisposable
                 if (cfg.Mode is "dsu" or "both")
                 {
                     ulong tsUs = (ulong)Math.Max(1.0, (double)nowStamp * 1_000_000.0 / Stopwatch.Frequency);
+                    double adjX = gx - cfg.BiasX;
+                    double adjY = gy - cfg.BiasY;
+                    double adjZ = gz - cfg.BiasZ;
                     var motion = new DsuMotionSample(
                         TimestampMicroseconds: tsUs,
-                        AccelX: (float)ax,
-                        AccelY: (float)ay,
+                        AccelX: (float)(cfg.SwapXY ? ay : ax),
+                        AccelY: (float)(cfg.SwapXY ? ax : ay),
                         AccelZ: (float)az,
-                        GyroPitchDegPerSec: (float)(gx - cfg.BiasX),
-                        GyroYawDegPerSec: (float)(gy - cfg.BiasY),
-                        GyroRollDegPerSec: (float)(gz - cfg.BiasZ));
+                        GyroPitchDegPerSec: (float)(cfg.SwapXY ? adjY : adjX),
+                        GyroYawDegPerSec: (float)(cfg.SwapXY ? adjX : adjY),
+                        GyroRollDegPerSec: (float)adjZ);
                     var dsuPad = new DsuPadState(
                         pad.Buttons,
                         pad.LeftTrigger,

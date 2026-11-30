@@ -3081,6 +3081,8 @@ public sealed class WebUiBridge : IDisposable
             g.InvertX = ixProp.GetBoolean();
         if (payload.TryGetProperty("invertY", out var iyProp) && iyProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
             g.InvertY = iyProp.GetBoolean();
+        if (payload.TryGetProperty("swapXY", out var sxyProp) && sxyProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.SwapXY = sxyProp.GetBoolean();
         if (payload.TryGetProperty("dsuPort", out var portProp) && portProp.ValueKind == JsonValueKind.Number)
             g.DsuPort = portProp.GetInt32();
         if (payload.TryGetProperty("biasX", out var bxProp) && bxProp.ValueKind == JsonValueKind.Number)
