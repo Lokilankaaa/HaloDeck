@@ -26,6 +26,10 @@ public sealed class DiagnosticReportInput
     public string AppVersion { get; set; } = "0.6.3";
     public bool IsElevated { get; set; }
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
+    public string DisplayModel { get; set; } = string.Empty;
+    public string DmiBoard { get; set; } = string.Empty;
+    public string GpuName { get; set; } = string.Empty;
+    public string CompatModeLabel { get; set; } = string.Empty;
     public string CpuName { get; set; } = string.Empty;
     public int DedicatedVramMb { get; set; }
     public double TotalRamGb { get; set; }
@@ -110,6 +114,16 @@ public static class DiagnosticReportBuilder
         sb.AppendLine("=== HaloDeck 环境诊断报告 ===");
         sb.AppendLine($"版本与权限: HaloDeck v{input.AppVersion} ({(input.IsElevated ? "管理员权限" : "标准用户权限")})");
         sb.AppendLine($"操作系统: {input.OsVersion}");
+        if (!string.IsNullOrWhiteSpace(input.DisplayModel) ||
+            !string.IsNullOrWhiteSpace(input.DmiBoard) ||
+            !string.IsNullOrWhiteSpace(input.GpuName))
+        {
+            string modelPart = string.IsNullOrWhiteSpace(input.DisplayModel) ? "未知机型" : input.DisplayModel;
+            string boardPart = string.IsNullOrWhiteSpace(input.DmiBoard) ? "未知主板" : input.DmiBoard;
+            string gpuPart = string.IsNullOrWhiteSpace(input.GpuName) ? "未知显卡" : input.GpuName;
+            string modePart = string.IsNullOrWhiteSpace(input.CompatModeLabel) ? "" : $" | {input.CompatModeLabel}";
+            sb.AppendLine($"机型与主板: {modelPart} (Board: {boardPart}) | GPU: {gpuPart}{modePart}");
+        }
 
         string vramStr = input.DedicatedVramMb > 0
             ? $"{input.DedicatedVramMb} MB ({input.DedicatedVramMb / 1024.0:F1} GB DXGI 物理专用显存)"
