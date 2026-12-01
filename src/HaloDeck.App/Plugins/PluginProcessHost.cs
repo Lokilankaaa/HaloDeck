@@ -261,7 +261,7 @@ public sealed class PluginProcessHost : IDisposable
         return psi;
     }
 
-    internal static string ResolveHostExecutablePath()
+    public static string ResolveHostExecutablePath()
     {
         string? procPath = Environment.ProcessPath;
         if (!string.IsNullOrWhiteSpace(procPath) &&

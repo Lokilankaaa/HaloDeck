@@ -337,6 +337,69 @@ public sealed class OfficialPluginsV1Tests
                     Environment.SetEnvironmentVariable("HALODECK_LS_MOCK_MISSING", prevMockMissing);
                     Environment.SetEnvironmentVariable("HALODECK_LS_LOCALAPPDATA", prevFakeLocal);
                 }
+
+                // 5. WinExe no-console UTF-8 CJK regression test (direct HaloDeck.exe --plugin-worker stdio)
+                string cjkDir = Path.Combine(tempRoot, "测试目录_黑神话");
+                Directory.CreateDirectory(cjkDir);
+                string cjkXmlPath = Path.Combine(cjkDir, "Settings.xml");
+                File.WriteAllText(cjkXmlPath, """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <Settings>
+                      <Hotkey>S</Hotkey>
+                      <HotkeyModifierKeys>Alt Control</HotkeyModifierKeys>
+                      <GameProfiles>
+                        <Profile>
+                          <Title>默认</Title>
+                          <FrameGeneration>LSFG3</FrameGeneration>
+                          <LSFG3Mode1>FIXED</LSFG3Mode1>
+                          <LSFG3Multiplier>2</LSFG3Multiplier>
+                          <LSFGSize>BALANCED</LSFGSize>
+                        </Profile>
+                      </GameProfiles>
+                    </Settings>
+                    """, new UTF8Encoding(false));
+
+                string lsDll = Path.Combine(lsPlugin.RootDirectory, "backend", "HaloDeck.Plugin.LosslessScaling.dll");
+                string hostExe = PluginProcessHost.ResolveHostExecutablePath();
+                string lsReq = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = "cjk_1",
+                    method = "saveConfig",
+                    @params = new
+                    {
+                        settingsPathOverride = cjkXmlPath,
+                        scope = "game",
+                        activeGameExe = @"D:\游戏\黑神话\b1.exe",
+                        activeGameName = "黑神话：悟空",
+                        patch = new { frameGeneration = "LSFG3", fgMode = "Adaptive", adaptiveTargetFps = 90 }
+                    }
+                });
+                string lsRespLine = RunSingleWorkerRpcNoConsole(hostExe, lsDll, lsReq);
+                using (var cjkDoc = JsonDocument.Parse(lsRespLine))
+                {
+                    var resObj = cjkDoc.RootElement.GetProperty("result");
+                    Assert.Equal(cjkXmlPath, resObj.GetProperty("settingsPath").GetString());
+                    Assert.True(resObj.GetProperty("status").GetProperty("hasGameProfile").GetBoolean());
+                }
+                string savedCjkXml = File.ReadAllText(cjkXmlPath, Encoding.UTF8);
+                Assert.Contains("<Title>默认</Title>", savedCjkXml);
+                Assert.Contains("<Title>黑神话：悟空</Title>", savedCjkXml);
+                Assert.Contains(@"<Path>D:\游戏\黑神话\b1.exe</Path>", savedCjkXml);
+
+                string lanDll = Path.Combine(lanDrop.RootDirectory, "backend", "HaloDeck.Plugin.LanDrop.dll");
+                string lanReq = JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0",
+                    id = "cjk_2",
+                    method = "sendClipboardText",
+                    @params = new { text = "测试中文剪贴板：黑神话悟空 🎮" }
+                });
+                string lanRespLine = RunSingleWorkerRpcNoConsole(hostExe, lanDll, lanReq);
+                using (var lanCjkDoc = JsonDocument.Parse(lanRespLine))
+                {
+                    Assert.Equal("测试中文剪贴板：黑神话悟空 🎮", lanCjkDoc.RootElement.GetProperty("result").GetProperty("text").GetString());
+                }
             }
             finally
             {
@@ -347,6 +410,37 @@ public sealed class OfficialPluginsV1Tests
         {
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
+    }
+
+    private static string RunSingleWorkerRpcNoConsole(string hostExe, string pluginDll, string requestJsonLine)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = hostExe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        psi.ArgumentList.Add(PluginWorkerRunner.Flag);
+        psi.ArgumentList.Add(pluginDll);
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to spawn host worker");
+        proc.StandardInput.WriteLine(requestJsonLine);
+        proc.StandardInput.Flush();
+        string? line = proc.StandardOutput.ReadLine();
+        proc.StandardInput.Close();
+        if (!proc.WaitForExit(5000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+        }
+        string stderr = proc.StandardError.ReadToEnd();
+        Assert.False(string.IsNullOrWhiteSpace(line), $"Empty stdout from worker. stderr={stderr}");
+        return line!;
     }
 
     private static InstalledPluginInfo BuildAndInstallCSharpPlugin(

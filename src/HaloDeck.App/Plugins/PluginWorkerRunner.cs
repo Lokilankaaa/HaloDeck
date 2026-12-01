@@ -35,14 +35,16 @@ public static class PluginWorkerRunner
 
     public static int Run(string[] args)
     {
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         try
         {
-            Console.InputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-            Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8NoBom, detectEncodingFromByteOrderMarks: true));
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8NoBom) { AutoFlush = true });
+            Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8NoBom) { AutoFlush = true });
         }
         catch
         {
-            // Ignore when standard streams are not redirected or console handle is absent
+            // Ignore when standard streams are unavailable
         }
 
         int flagIndex = Array.FindIndex(args, a => string.Equals(a, Flag, StringComparison.OrdinalIgnoreCase));
