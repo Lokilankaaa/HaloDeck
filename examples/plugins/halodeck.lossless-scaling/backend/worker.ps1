@@ -1,4 +1,4 @@
-param()
+﻿param()
 $ErrorActionPreference = "Stop"
 [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -216,6 +216,47 @@ function Parse-Int([string]$Raw, [int]$Fallback, [int]$Min, [int]$Max) {
     return $Fallback
 }
 
+function Resolve-HotkeyDisplay([xml]$Doc) {
+    $root = $Doc.DocumentElement
+    $hkRaw = Get-ChildText $root @("Hotkey", "ScaleHotkey") ""
+    $modsRaw = Get-ChildText $root @("HotkeyModifierKeys") ""
+
+    if ($hkRaw -match '\+') {
+        $parts = $hkRaw -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        return ($parts -join " + ")
+    }
+
+    $hasCtrl = $false
+    $hasAlt = $false
+    $hasShift = $false
+    $hasWin = $false
+    if (-not [string]::IsNullOrWhiteSpace($modsRaw)) {
+        $tokens = $modsRaw -split '[\s,+]+' | Where-Object { $_ }
+        foreach ($tok in $tokens) {
+            switch -Regex ($tok.Trim()) {
+                '(?i)^(ctrl|control)$'       { $hasCtrl = $true }
+                '(?i)^(alt|menu)$'           { $hasAlt = $true }
+                '(?i)^shift$'                { $hasShift = $true }
+                '(?i)^(win|windows|lwin)$'   { $hasWin = $true }
+            }
+        }
+    }
+
+    $ordered = New-Object System.Collections.Generic.List[string]
+    if ($hasCtrl)  { $ordered.Add("Ctrl") }
+    if ($hasAlt)   { $ordered.Add("Alt") }
+    if ($hasShift) { $ordered.Add("Shift") }
+    if ($hasWin)   { $ordered.Add("Win") }
+
+    if (-not [string]::IsNullOrWhiteSpace($hkRaw)) {
+        $ordered.Add($hkRaw.Trim())
+    } elseif ($ordered.Count -eq 0) {
+        return "Ctrl + Alt + S"
+    }
+
+    return ($ordered -join " + ")
+}
+
 function Find-Profiles([xml]$Doc, [string]$ActiveGameExe, [string]$ActiveGameName) {
     $defaultProfile = $null
     $gameProfile = $null
@@ -231,7 +272,8 @@ function Find-Profiles([xml]$Doc, [string]$ActiveGameExe, [string]$ActiveGameNam
         $title = Get-ChildText $prof @("Title", "Name") ""
         $pathVal = Get-ChildText $prof @("Path", "Executable", "ExePath") ""
 
-        if ($null -eq $defaultProfile -and ($title -ieq "Default" -or [string]::IsNullOrWhiteSpace($pathVal))) {
+        $isDefaultTitle = ($title -ieq "Default") -or ($title -eq "默认")
+        if ($null -eq $defaultProfile -and ($isDefaultTitle -or [string]::IsNullOrWhiteSpace($pathVal))) {
             $defaultProfile = $prof
         }
 
@@ -254,19 +296,48 @@ function Find-Profiles([xml]$Doc, [string]$ActiveGameExe, [string]$ActiveGameNam
 
 function Extract-ProfileConfig($ProfileNode) {
     $fgRaw = Get-ChildText $ProfileNode @("FrameGeneration", "LSFGVersion") "Off"
-    $modeRaw = Get-ChildText $ProfileNode @("LSFG3Mode", "LSFGMode", "LSFG2Mode", "FrameGenerationMode") "X2"
+    $fgNorm = Normalize-FrameGen $fgRaw
+
+    $modeNorm = "X2"
+    if ($fgNorm -eq "LSFG23") {
+        $lsfg2Mode = Get-ChildText $ProfileNode @("LSFG2Mode", "LSFGMode", "FrameGenerationMode") "X2"
+        $modeNorm = Normalize-FgMode $lsfg2Mode
+    } else {
+        $mode1 = Get-ChildText $ProfileNode @("LSFG3Mode1") ""
+        if (-not [string]::IsNullOrWhiteSpace($mode1)) {
+            if ($mode1 -match '(?i)^ADAPTIVE$') {
+                $modeNorm = "Adaptive"
+            } else {
+                $multRaw = Get-ChildText $ProfileNode @("LSFG3Multiplier") "2"
+                $multInt = Parse-Int $multRaw 2 2 4
+                $modeNorm = "X$multInt"
+            }
+        } else {
+            $legacyMode = Get-ChildText $ProfileNode @("LSFG3Mode", "LSFGMode", "LSFG2Mode", "FrameGenerationMode") "X2"
+            $modeNorm = Normalize-FgMode $legacyMode
+        }
+    }
+
     $targetRaw = Get-ChildText $ProfileNode @("LSFG3Target", "LSFGAdaptiveTarget", "AdaptiveTargetFps") "60"
     $scaleRaw = Get-ChildText $ProfileNode @("ScalingType", "ScaleType") "Off"
-    $perfRaw = Get-ChildText $ProfileNode @("LSFGPerformance", "PerformanceMode") "false"
+
+    $sizeNode = if ($null -ne $ProfileNode) { $ProfileNode.SelectSingleNode("LSFGSize") } else { $null }
+    if ($null -ne $sizeNode -and -not [string]::IsNullOrWhiteSpace($sizeNode.InnerText)) {
+        $perfMode = ($sizeNode.InnerText.Trim() -ieq "PERFORMANCE")
+    } else {
+        $perfRaw = Get-ChildText $ProfileNode @("LSFGPerformance", "PerformanceMode") "false"
+        $perfMode = Parse-Bool $perfRaw $false
+    }
+
     $fpsRaw = Get-ChildText $ProfileNode @("DrawFps", "ShowFPS") "false"
     $flowRaw = Get-ChildText $ProfileNode @("LSFGFlowScale", "FlowScale") "100"
 
     return @{
-        frameGeneration   = Normalize-FrameGen $fgRaw
-        fgMode            = Normalize-FgMode $modeRaw
+        frameGeneration   = $fgNorm
+        fgMode            = $modeNorm
         adaptiveTargetFps = Parse-Int $targetRaw 60 30 240
         scalingType       = Normalize-ScalingType $scaleRaw
-        performanceMode   = Parse-Bool $perfRaw $false
+        performanceMode   = [bool]$perfMode
         drawFps           = Parse-Bool $fpsRaw $false
         flowScale         = Parse-Int $flowRaw 100 25 100
     }
@@ -288,7 +359,7 @@ function Get-LsStatus($Params) {
     $defaultCfg = @{
         frameGeneration   = "LSFG3"
         fgMode            = "X2"
-        adaptiveTargetFps = 60
+        adaptiveTargetFps = 120
         scalingType       = "Off"
         performanceMode   = $false
         drawFps           = $true
@@ -302,7 +373,7 @@ function Get-LsStatus($Params) {
         $doc.PreserveWhitespace = $true
         $doc.Load($settingsPath)
 
-        $hkText = Get-ChildText $doc.DocumentElement @("Hotkey", "ScaleHotkey") ""
+        $hkText = Resolve-HotkeyDisplay $doc
         if ($hkText) { $hotkey = $hkText }
 
         $found = Find-Profiles $doc $activeExe $activeName
@@ -365,12 +436,21 @@ function Save-LsConfig($Params) {
         $doc.LoadXml(@"
 <?xml version="1.0" encoding="utf-8"?>
 <Settings>
-  <Hotkey>Ctrl + Alt + S</Hotkey>
+  <Hotkey>S</Hotkey>
+  <HotkeyModifierKeys>Alt Control</HotkeyModifierKeys>
   <StartMinimized>true</StartMinimized>
   <GameProfiles>
     <Profile>
       <Title>Default</Title>
       <Path></Path>
+      <ScalingType>Off</ScalingType>
+      <FrameGeneration>LSFG3</FrameGeneration>
+      <LSFG3Mode1>FIXED</LSFG3Mode1>
+      <LSFG3Multiplier>2</LSFG3Multiplier>
+      <LSFG3Target>120</LSFG3Target>
+      <LSFGFlowScale>100</LSFGFlowScale>
+      <LSFGSize>BALANCED</LSFGSize>
+      <DrawFps>true</DrawFps>
     </Profile>
   </GameProfiles>
 </Settings>
@@ -415,13 +495,39 @@ function Save-LsConfig($Params) {
     $props = $patch.PSObject.Properties
     $hasProp = { param($n) $null -ne ($props | Where-Object { $_.Name -eq $n }) }
 
+    $effectiveFg = Normalize-FrameGen (Get-ChildText $targetProfile @("FrameGeneration", "LSFGVersion") "Off")
+
     if (& $hasProp "frameGeneration") {
         $fg = Normalize-FrameGen ([string]$patch.frameGeneration)
-        Set-ChildText $doc $targetProfile @("FrameGeneration", "LSFGVersion") "FrameGeneration" $fg
+        $effectiveFg = $fg
+        $xmlFgValue = switch ($fg) {
+            "LSFG3" { "LSFG3" }
+            "LSFG23" {
+                $curFg = Get-ChildText $targetProfile @("FrameGeneration", "LSFGVersion") ""
+                if ($curFg -match '(?i)^LSFG2') { $curFg } else { "LSFG2" }
+            }
+            default { "Off" }
+        }
+        Set-ChildText $doc $targetProfile @("FrameGeneration", "LSFGVersion") "FrameGeneration" $xmlFgValue
     }
     if (& $hasProp "fgMode") {
         $mode = Normalize-FgMode ([string]$patch.fgMode)
-        Set-ChildText $doc $targetProfile @("LSFG3Mode", "LSFGMode", "FrameGenerationMode") "LSFG3Mode" $mode
+        if ($effectiveFg -eq "LSFG23") {
+            $lsfg2Val = if ($mode -in @("X2", "X3", "X4")) { $mode } else { "X2" }
+            Set-ChildText $doc $targetProfile @("LSFG2Mode") "LSFG2Mode" $lsfg2Val
+        } else {
+            if ($mode -eq "Adaptive") {
+                Set-ChildText $doc $targetProfile @("LSFG3Mode1") "LSFG3Mode1" "ADAPTIVE"
+            } else {
+                $mult = switch ($mode) {
+                    "X3"    { "3" }
+                    "X4"    { "4" }
+                    default { "2" }
+                }
+                Set-ChildText $doc $targetProfile @("LSFG3Mode1") "LSFG3Mode1" "FIXED"
+                Set-ChildText $doc $targetProfile @("LSFG3Multiplier") "LSFG3Multiplier" $mult
+            }
+        }
     }
     if (& $hasProp "adaptiveTargetFps") {
         $fps = Parse-Int ([string]$patch.adaptiveTargetFps) 60 30 240
@@ -432,8 +538,13 @@ function Save-LsConfig($Params) {
         Set-ChildText $doc $targetProfile @("ScalingType", "ScaleType") "ScalingType" $st
     }
     if (& $hasProp "performanceMode") {
-        $pm = if ([bool]$patch.performanceMode) { "true" } else { "false" }
-        Set-ChildText $doc $targetProfile @("LSFGPerformance", "PerformanceMode") "LSFGPerformance" $pm
+        $isPerf = [bool]$patch.performanceMode
+        $sizeVal = if ($isPerf) { "PERFORMANCE" } else { "BALANCED" }
+        Set-ChildText $doc $targetProfile @("LSFGSize") "LSFGSize" $sizeVal
+        $legacyPerfNode = $targetProfile.SelectSingleNode("LSFGPerformance")
+        if ($null -ne $legacyPerfNode) {
+            $legacyPerfNode.InnerText = if ($isPerf) { "true" } else { "false" }
+        }
     }
     if (& $hasProp "drawFps") {
         $df = if ([bool]$patch.drawFps) { "true" } else { "false" }
