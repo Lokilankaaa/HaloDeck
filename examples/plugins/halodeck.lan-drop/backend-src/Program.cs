@@ -307,6 +307,11 @@ internal static class Program
             _serverCts = cts;
         }
 
+        if (bindScope == "lan")
+        {
+            TryEnsureTempFirewallRule(boundPort);
+        }
+
         RefreshScreenshots();
         _serverLoopTask = Task.Run(() => RunHttpLoopAsync(bound, cts.Token));
         return GetStatusPayload(ensureIps: false);
