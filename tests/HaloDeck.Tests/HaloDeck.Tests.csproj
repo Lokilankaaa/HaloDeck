@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\HaloDeck.Core\HaloDeck.Core.csproj" />
+    <ProjectReference Include="..\..\src\HaloDeck.App\HaloDeck.App.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,6 +1,6 @@
 ---
 name: halodeck-plugin-dev
-description: Build, audit, and package Decky-style HaloDeck v0.6+ handheld plugins (sandboxed WebView2 iframe UI + optional PowerShell stdio JSON-RPC 2.0 backend). Use when asked to 写 HaloDeck 插件, 开发 HaloDeck 插件, 做一个掌机侧栏插件, create HaloDeck plugin, build Decky-style plugin for HaloDeck, scaffold a HaloDeck QAM plugin, or convert a Windows handheld utility into a HaloDeck plugin.
+description: Build, audit, and package Decky-style HaloDeck v0.6+ handheld plugins (sandboxed WebView2 iframe UI + optional .NET 8 C# or lightweight PowerShell stdio JSON-RPC 2.0 backend). Use when asked to 写 HaloDeck 插件, 开发 HaloDeck 插件, 做一个掌机侧栏插件, create HaloDeck plugin, build Decky-style plugin for HaloDeck, scaffold a HaloDeck QAM plugin, or convert a Windows handheld utility into a HaloDeck plugin.
 ---
 
 # HaloDeck Plugin Development Skill (`Plugin SDK v1`)
@@ -9,8 +9,11 @@ Create production-ready, zero-dependency plugins for **HaloDeck** (Windows handh
 
 ## 1. Golden Rules (Non-Negotiable)
 
-1. **Zero Heavy Runtime Dependencies**: Frontend must be pure HTML/CSS/JS (no Node/Webpack build required at runtime, zero external CDN URLs). Optional backend must use native Windows PowerShell 5.1 / .NET (`backend/worker.ps1`) or compilable open-source C#.
-2. **Zero Pre-Compiled Binaries**: Never commit `.exe`, `.dll`, `.sys`, `.ocx`, `.msi`, `.pyd`, `.so`, or `.dylib` inside plugin source directories (enforced by `scripts/pack-plugin.ps1` and store CI).
+1. **Choose the Right Zero-Dependency Backend**:
+   - **Rich / Official Plugins (`v0.6.5+`, Recommended)**: **C# 12 (`.NET 8`)** in `backend-src/*.csproj` (`UseAppHost=false`, zero third-party NuGet deps) compiled to `backend/<Assembly>.dll` and executed automatically by HaloDeck's built-in host `HaloDeck.exe --plugin-worker <dll>` (zero user runtime install, ~30 KB zip, true `async/await`, `XDocument`, Win32/WinRT P/Invoke).
+   - **Lightweight Glue Scripts (<150 lines)**: Native Windows PowerShell 5.1 (`backend/worker.ps1`, zero compile step, e.g. `plugins/template/`).
+   - Frontend must always be pure HTML/CSS/JS (no Node runtime required, zero external CDN URLs).
+2. **Zero Pre-Compiled Binaries in Git**: Never commit `.exe`, `.dll`, `.sys`, `.ocx`, `.msi`, `.pyd`, `.so`, or `.dylib` inside plugin source directories (enforced by `scripts/pack-plugin.ps1` and store CI). Commit `backend-src/` source only; `pack-plugin.ps1` and CI compile `backend/*.dll` cleanly at package time.
 3. **Zero Obfuscated / High-Risk Patterns**: Never use `Invoke-Expression`, `IEX(`, `-EncodedCommand`, `DownloadString(`, `FromBase64String(`, `schtasks`, or Windows `CurrentVersion\Run` persistence.
 4. **Strict Permission Allowlist (`PluginManifest.cs`)**: Declare only the minimal subset of the 9 valid permissions:
    - `games:read`, `telemetry:read`, `events:game`, `storage`, `shell:openFolder`, `shell:openUrl`, `ui:theme`, `backend`, `input:sendKey`.
@@ -76,22 +79,24 @@ Start from `plugins/template/` or create `<plugin-id>/` where the folder name **
    - Shell & UI: `ui.toast(msg, kind)`, `shell.openDataFolder()`, `shell.openUrl(httpsUrl)`, `theme.applyVariables(vars)`, `theme.reset()`, `sendKey(vk)`.
 4. Guard empty/uninstalled states gracefully: disable unavailable action buttons and show an actionable hint + Re-check trigger.
 
-### Step 4: Build Optional `.ps1` Backend (`backend/worker.ps1`)
+### Step 4: Build Optional Backend (C# `.NET 8` Recommended or Lightweight `.ps1`)
 Follow the line-delimited UTF-8 JSON-RPC 2.0 contract (`PluginProcessHost.cs`):
 
-1. **UTF-8 & BOM Safety (Critical for PowerShell 5.1)**:
+1. **Option A — C# 12 `.NET 8` (`backend-src/*.csproj` → `backend/<Name>.dll`, Recommended for `v0.6.5+`)**:
+   - Set `<TargetFramework>net8.0-windows</TargetFramework>`, `<OutputType>Exe</OutputType>`, `<UseAppHost>false</UseAppHost>`, zero NuGet dependencies.
+   - Declare `"minHaloDeckVersion": "0.6.5"` and `"backend": { "type": "stdio-jsonrpc", "executable": "backend/<Name>.dll", "idleTimeoutSeconds": 300 }`.
+   - `HaloDeck.exe --plugin-worker <dll>` loads it in an isolated `AssemblyLoadContext` sharing HaloDeck's bundled .NET 8 BCL (UTF-8 stdin/stdout pre-configured, no BOM issues).
+   - Use `scripts/pack-plugin.ps1 -PluginDir <dir> -BuildInPlace` for local developer-mode folder import; never commit `backend/*.dll` or `bin/`/`obj/`.
+2. **Option B — Lightweight PowerShell (`backend/worker.ps1`, <150 lines)**:
    - Set `[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)` and `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`.
    - Strip leading UTF-8 BOM on every stdin line: `$line = $line.TrimStart([char]0xFEFF).Trim()`.
-2. **Strict Stdout vs Stderr Separation**:
-   - Write **only** single-line compressed JSON (`ConvertTo-Json -Compress -Depth 10`) to `[Console]::Out`.
-   - Send all logs to `[Console]::Error.WriteLine(...)` (visible in HaloDeck's plugin Logs viewer).
-3. **Exact Event Push Envelope**:
+3. **Strict Stdout vs Stderr Separation**:
+   - Write **only** single-line JSON to stdout; send all logs to stderr (visible in HaloDeck's plugin Logs viewer).
+4. **Exact Event Push Envelope**:
    - Push events strictly as `{"jsonrpc":"2.0","method":"event","params":{"name":"<eventName>","data":{...}}}` so `PluginProcessHost` routes them to `HaloDeckPlugin.on("<eventName>", fn)`.
-4. **Non-Blocking Background Services**:
-   - For HTTP listeners or file watchers, spawn a dedicated `Runspace` + `[powershell]::Create()` sharing a `[hashtable]::Synchronized(@{})` and a `[System.Threading.Monitor]` stdout lock so stdin never blocks, and clean up inside `finally { ... }`.
 5. **Security & Persistence**:
-   - Persist plugin data strictly under `$env:HALODECK_PLUGIN_DATA_DIR`.
-   - Sanitize any external filenames/paths (`Path.GetFileName`, strip `..`, assert `FullName.StartsWith($rootPrefix)`) and avoid creating folders for uninstalled third-party apps.
+   - Persist plugin data strictly under `HALODECK_PLUGIN_DATA_DIR`.
+   - Sanitize any external filenames/paths (`Path.GetFileName`, strip `..`, assert `FullName.StartsWith(rootPrefix)`) and never create folders for uninstalled third-party apps.
 
 ### Step 5: Mandatory Verification Gates
 Run all four gates before shipping:
@@ -104,16 +109,17 @@ Run all four gates before shipping:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\pack-plugin.ps1 -PluginDir <plugin-dir> -AuditOnly
    ```
-3. **Live Backend JSON-RPC Smoke Test** (if plugin has a backend):
-   - Spawn `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <plugin-dir>\backend\worker.ps1` with redirected UTF-8 stdin/stdout.
-   - Exercise every RPC method, verify JSON responses, error handling, event pushes, file/XML round-trips, and clean exit on stdin EOF.
+3. **Live Backend JSON-RPC Smoke / Integration Test** (if plugin has a backend):
+   - For C# `.dll` backends: compile to temp dir and test via `PluginProcessHost.CallAsync(...)` (spawning real `HaloDeck.exe --plugin-worker <dll>`) or directly via `HaloDeck.exe --plugin-worker <dll>` stdio.
+   - For `.ps1` backends: spawn `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <plugin-dir>\backend\worker.ps1` with redirected UTF-8 stdin/stdout.
+   - Exercise every RPC method, error handling, event pushes, file/XML round-trips, and clean exit on stdin EOF.
 4. **Headless Edge Dual-Theme & Bilingual Visual QA (`440×720`)**:
    - Render both **Aurora Dark (`zh-CN`)** and **Frost Light (`en-US`)** at `440×720` (2× DPR).
    - Assert `overflowX === 0`, `jsErrors === 0`, and `cjkLeaks === 0` in English mode, then visually inspect screenshots.
 
 ### Step 6: Package & Deliver
-- **Local Live Debugging**: In HaloDeck → **插件扩展 (Plugins)** → enable **开发者模式 (Developer Mode)** → **导入本地目录 (Import Local Folder)**, use **热重载 UI**, **重启后端**, and **日志**.
-- **Build Distributable `.zip`**:
+- **Local Live Debugging**: For C# plugins run `powershell -ExecutionPolicy Bypass -File .\scripts\pack-plugin.ps1 -PluginDir <dir> -BuildInPlace` first, then in HaloDeck → **插件扩展 (Plugins)** → enable **开发者模式 (Developer Mode)** → **导入本地目录 (Import Local Folder)**, use **热重载 UI**, **重启后端**, and **日志**.
+- **Build Distributable `.zip`** (auto-compiles `*.csproj` into `backend/*.dll` and strips `bin`/`obj`):
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\pack-plugin.ps1 -PluginDir <plugin-dir>
   ```

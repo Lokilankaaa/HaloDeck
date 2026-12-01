@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>HaloDeck LAN Drop</title>
+  <style>
+    :root {
+      --bg: #0e1014;
+      --card: #181c23;
+      --well: #101319;
+      --text: #f2f5fa;
+      --sub: #9aa5b8;
+      --border: rgba(255,255,255,0.10);
+      --accent: #1a8cff;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #edf2f9;
+        --card: #ffffff;
+        --well: #e3ecf7;
+        --text: #0f172a;
+        --sub: #475569;
+        --border: rgba(15,23,42,0.12);
+        --accent: #2563eb;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      padding: 14px 14px 32px;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .brand { font-size: 16px; font-weight: 700; }
+    .dev { font-size: 12px; color: var(--sub); }
+    .lang-btn {
+      padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--card); color: var(--text); font-size: 12px; font-weight: 600;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .ctitle { font-size: 14px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+    .csub { font-size: 12px; color: var(--sub); }
+    .dropzone {
+      border: 1.5px dashed var(--accent); border-radius: 12px; padding: 18px 12px;
+      text-align: center; background: var(--well); cursor: pointer;
+    }
+    .dropzone input { display: none; }
+    .progress-wrap { height: 6px; border-radius: 999px; background: var(--well); overflow: hidden; display: none; }
+    .progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+    textarea {
+      width: 100%; min-height: 76px; resize: vertical; padding: 10px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--well); color: var(--text); font: inherit;
+    }
+    .btn {
+      padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--well); color: var(--text); font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+    .status { font-size: 12px; color: var(--sub); min-height: 16px; }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 10px; border-radius: 10px; background: var(--well); border: 1px solid var(--border);
+    }
+    .item-main { min-width: 0; flex: 1; }
+    .item-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+    .item-meta { font-size: 11px; color: var(--sub); margin-top: 2px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .shot {
+      display: flex; flex-direction: column; background: var(--well); border: 1px solid var(--border);
+      border-radius: 10px; overflow: hidden; text-decoration: none; color: inherit;
+    }
+    .shot img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; display: block; background: #000; }
+    .shot-cap { padding: 6px 8px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <div class="brand">HaloDeck LAN Drop</div>
+        <div id="devInfo" class="dev">Connected</div>
+      </div>
+      <button id="langBtn" class="lang-btn" type="button">EN / 中文</button>
+    </div>
+
+    <div class="card">
+      <div class="ctitle"><span id="lblUpload"></span><span id="lblMax" class="csub"></span></div>
+      <label class="dropzone" for="fileInput">
+        <div id="lblDrop" style="font-weight:600;"></div>
+        <div id="lblDropSub" class="csub" style="margin-top:4px;"></div>
+        <input id="fileInput" type="file" multiple />
+      </label>
+      <div id="progWrap" class="progress-wrap"><div id="progBar" class="progress-bar"></div></div>
+      <div id="uploadStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div class="ctitle"><span id="lblText"></span></div>
+      <textarea id="textInput"></textarea>
+      <button id="btnSendText" class="btn primary" type="button"></button>
+      <div id="textStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div class="ctitle">
+        <span id="lblShared"></span>
+        <button id="btnRefresh" class="btn" type="button" style="padding:5px 10px;font-size:12px;"></button>
+      </div>
+      <div id="sharedList" class="list"></div>
+    </div>
+
+    <div class="card">
+      <div class="ctitle"><span id="lblShots"></span></div>
+      <div id="shotGrid" class="grid"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const token = new URLSearchParams(location.search).get("t") || "";
+      let lang = (navigator.language || "zh").toLowerCase().startsWith("en") ? "en" : "zh";
+      const T = {
+        zh: {
+          upload: "发文件给掌机", max: "流式直写 · 支持大文件", drop: "点击选择文件 / 照片 / Mod 压缩包",
+          dropSub: "支持多选，自动保存到掌机 HaloDeckDrop 目录",
+          text: "发文字 / 链接 / 密码给掌机", textPh: "输入或粘贴文字，可自动写入掌机剪贴板...",
+          sendText: "发送到掌机", shared: "掌机发来的剪贴板", shots: "掌机原图截图（点击下载）",
+          refresh: "刷新", copy: "复制", copied: "已复制", emptyShared: "暂无掌机共享文字",
+          emptyShots: "未发现最近截图", uploading: "上传中：", uploaded: "上传成功：",
+          sentOk: "已发送到掌机", failed: "失败："
+        },
+        en: {
+          upload: "Send Files to Handheld", max: "Streaming · Large Files OK", drop: "Tap to pick files / photos / Mod zips",
+          dropSub: "Multi-file supported, saved to HaloDeckDrop folder",
+          text: "Send Text / URL / Password", textPh: "Type or paste text to send to handheld clipboard...",
+          sendText: "Send to Handheld", shared: "From Handheld Clipboard", shots: "Handheld Screenshots (Tap to Save)",
+          refresh: "Refresh", copy: "Copy", copied: "Copied", emptyShared: "No shared text yet",
+          emptyShots: "No recent screenshots found", uploading: "Uploading: ", uploaded: "Uploaded: ",
+          sentOk: "Sent to handheld", failed: "Failed: "
+        }
+      };
+      const $ = (id) => document.getElementById(id);
+      const tr = (k) => T[lang][k];
+
+      function renderLabels() {
+        $("lblUpload").textContent = tr("upload");
+        $("lblMax").textContent = tr("max");
+        $("lblDrop").textContent = tr("drop");
+        $("lblDropSub").textContent = tr("dropSub");
+        $("lblText").textContent = tr("text");
+        $("textInput").placeholder = tr("textPh");
+        $("btnSendText").textContent = tr("sendText");
+        $("lblShared").textContent = tr("shared");
+        $("lblShots").textContent = tr("shots");
+        $("btnRefresh").textContent = tr("refresh");
+      }
+
+      $("langBtn").addEventListener("click", () => {
+        lang = lang === "zh" ? "en" : "zh";
+        renderLabels();
+        loadState();
+      });
+
+      function setStatus(id, msg, kind) {
+        const el = $(id);
+        el.textContent = msg;
+        el.className = "status" + (kind ? " " + kind : "");
+      }
+
+      function uploadOne(file) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", "/api/upload?t=" + encodeURIComponent(token) + "&name=" + encodeURIComponent(file.name));
+          xhr.setRequestHeader("X-Token", token);
+          xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) {
+              const pct = Math.round((ev.loaded / ev.total) * 100);
+              $("progWrap").style.display = "block";
+              $("progBar").style.width = pct + "%";
+              setStatus("uploadStatus", tr("uploading") + file.name + " (" + pct + "%)", "");
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) resolve();
+            else reject(new Error("HTTP " + xhr.status));
+          };
+          xhr.onerror = () => reject(new Error("Network error"));
+          xhr.send(file);
+        });
+      }
+
+      $("fileInput").addEventListener("change", async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (!files.length) return;
+        try {
+          for (const f of files) {
+            await uploadOne(f);
+          }
+          setStatus("uploadStatus", tr("uploaded") + files.map((x) => x.name).join(", "), "ok");
+        } catch (err) {
+          setStatus("uploadStatus", tr("failed") + err.message, "err");
+        } finally {
+          setTimeout(() => { $("progWrap").style.display = "none"; $("progBar").style.width = "0%"; }, 800);
+          e.target.value = "";
+        }
+      });
+
+      $("btnSendText").addEventListener("click", async () => {
+        const val = $("textInput").value.trim();
+        if (!val) return;
+        try {
+          const res = await fetch("/api/text?t=" + encodeURIComponent(token), {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Token": token },
+            body: JSON.stringify({ text: val })
+          });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          $("textInput").value = "";
+          setStatus("textStatus", tr("sentOk"), "ok");
+        } catch (err) {
+          setStatus("textStatus", tr("failed") + err.message, "err");
+        }
+      });
+
+      async function loadState() {
+        try {
+          const res = await fetch("/api/state?t=" + encodeURIComponent(token), { headers: { "X-Token": token } });
+          if (!res.ok) return;
+          const st = await res.json();
+          $("devInfo").textContent = st.deviceName || "HaloDeck";
+
+          const sl = $("sharedList");
+          sl.innerHTML = "";
+          const texts = Array.isArray(st.sharedTexts) ? st.sharedTexts : [];
+          if (!texts.length) {
+            const p = document.createElement("div");
+            p.className = "csub";
+            p.textContent = tr("emptyShared");
+            sl.appendChild(p);
+          } else {
+            texts.forEach((it) => {
+              const row = document.createElement("div");
+              row.className = "item";
+              const main = document.createElement("div");
+              main.className = "item-main";
+              const nm = document.createElement("div");
+              nm.className = "item-name";
+              nm.textContent = it.text || "";
+              const mt = document.createElement("div");
+              mt.className = "item-meta";
+              mt.textContent = it.time || "";
+              main.appendChild(nm);
+              main.appendChild(mt);
+              const btn = document.createElement("button");
+              btn.className = "btn";
+              btn.type = "button";
+              btn.textContent = tr("copy");
+              btn.onclick = () => {
+                if (navigator.clipboard) navigator.clipboard.writeText(it.text || "");
+                btn.textContent = tr("copied");
+                setTimeout(() => { btn.textContent = tr("copy"); }, 1200);
+              };
+              row.appendChild(main);
+              row.appendChild(btn);
+              sl.appendChild(row);
+            });
+          }
+
+          const sg = $("shotGrid");
+          sg.innerHTML = "";
+          const shots = Array.isArray(st.screenshots) ? st.screenshots : [];
+          if (!shots.length) {
+            const p = document.createElement("div");
+            p.className = "csub";
+            p.textContent = tr("emptyShots");
+            sg.appendChild(p);
+          } else {
+            shots.forEach((s) => {
+              const a = document.createElement("a");
+              a.className = "shot";
+              const url = "/api/screenshot?id=" + encodeURIComponent(s.id) + "&t=" + encodeURIComponent(token);
+              a.href = url;
+              a.download = s.name || "screenshot.png";
+              const img = document.createElement("img");
+              img.loading = "lazy";
+              img.src = url;
+              img.alt = s.name || "";
+              const cap = document.createElement("div");
+              cap.className = "shot-cap";
+              cap.textContent = s.name || s.id;
+              a.appendChild(img);
+              a.appendChild(cap);
+              sg.appendChild(a);
+            });
+          }
+        } catch {}
+      }
+
+      $("btnRefresh").addEventListener("click", loadState);
+      renderLabels();
+      loadState();
+      setInterval(loadState, 4000);
+    })();
+  </script>
+</body>
+</html>

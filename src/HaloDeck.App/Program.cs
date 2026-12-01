@@ -1,4 +1,5 @@
 using HaloDeck.App.Native;
+using HaloDeck.App.Plugins;
 
 namespace HaloDeck.App;
 
@@ -7,6 +8,11 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (PluginWorkerRunner.TryRun(args, out int workerExitCode))
+        {
+            return workerExitCode;
+        }
+
         if (HasArg(args, "--hw-service"))
         {
             PawnIoHardwareDaemon.RunService();

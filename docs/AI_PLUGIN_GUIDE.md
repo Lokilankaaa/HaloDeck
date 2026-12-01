@@ -125,11 +125,18 @@
 
 ---
 
-## 4. PowerShell `.ps1` 后端协议 / JSON-RPC 2.0 Worker Skeleton
+## 4. 独立后端选型与协议 / Backend Options & JSON-RPC 2.0 Protocol
 
-宿主启动 `backend/worker.ps1` 时使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File worker.ps1`，并自动注入：
-- `HALODECK_PLUGIN_ID`、`HALODECK_PLUGIN_DIR`、`HALODECK_PLUGIN_DATA_DIR`、`HALODECK_PLUGIN_API=1`
-- 所有进程绑定在 Win32 Job Object 下，主程序退出时自动零残留回收。
+HaloDeck **v0.6.5+** 原生支持两类零外部依赖独立后端，按复杂度按需选用：
+
+| 方案 / Option | 适用场景 / Best For | 打包体积与运行方式 / Runtime & Size |
+|---|---|---|
+| **C# 12 (`.NET 8`)** `backend-src/*.csproj` → `backend/*.dll` **(推荐 / Recommended)** | 完整功能/官方插件（HTTP 服务、XML/JSON 解析、Win32/WinRT P/Invoke、原生 `async/await`） | 仅需 `<UseAppHost>false</UseAppHost>`，zip 约 **30–50 KB**；由宿主自带 `HaloDeck.exe --plugin-worker <dll>` 隔离加载运行，**用户端零安装 .NET 运行时** |
+| **PowerShell 5.1** `backend/worker.ps1` | `<150` 行轻量胶水脚本（无需编译，开箱即改即测，如 `plugins/template/`） | 纯文本脚本，由 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 启动 |
+
+- 环境变量自动注入：`HALODECK_PLUGIN_ID`、`HALODECK_PLUGIN_DIR`、`HALODECK_PLUGIN_DATA_DIR`、`HALODECK_PLUGIN_API=1`。
+- 所有后端进程绑定在 Win32 Job Object 下，主程序退出时自动零残留回收。
+- C# 插件源码仓**仅提交 `backend-src/` 源码**（严禁提交 `.dll`/`.exe`）；本地调试可运行 `.\scripts\pack-plugin.ps1 -PluginDir <目录> -BuildInPlace`，发包与商店 CI 会自动编译并清理 `bin/`/`obj/`。
 
 ### 通信契约 / Line-Delimited UTF-8 JSON-RPC 2.0
 1. **请求（Host → `stdin`）**：`{"jsonrpc":"2.0","id":"p_1","method":"ping","params":{...},"context":{...}}`
@@ -138,9 +145,25 @@
 4. **主动推送前端事件（`stdout` → Host → `HaloDeckPlugin.on("myEvent", fn)`）**：
    **注意：`method` 必须固定为 `"event"`，`params` 必须含 `name` 与 `data`！**
    `{"jsonrpc":"2.0","method":"event","params":{"name":"myEvent","data":{"percent":50}}}`
-5. **调试日志**：写入 `[Console]::Error.WriteLine(...)`，不要向 `stdout` 打印非 JSON 文本！
+5. **调试日志**：写入 `stderr`（C# `Console.Error.WriteLine` / PS `[Console]::Error.WriteLine`），不要向 `stdout` 打印非 JSON 文本！
 
-### 标准最小骨架 / Minimal Worker Skeleton (`backend/worker.ps1`)
+### 方案 A：C# `.NET 8` 后端最小骨架（`backend-src/MyPlugin.csproj` + `Program.cs`，推荐）
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+</Project>
+```
+
+> 完整生产范例见仓库内置的 [`examples/plugins/halodeck.lan-drop/backend-src/`](../examples/plugins/halodeck.lan-drop/backend-src/) 与 [`examples/plugins/halodeck.lossless-scaling/backend-src/`](../examples/plugins/halodeck.lossless-scaling/backend-src/)。
+
+### 方案 B：轻量 PowerShell 后端骨架（`backend/worker.ps1`）
 
 ```powershell
 param()

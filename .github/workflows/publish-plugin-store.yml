@@ -87,7 +87,12 @@ jobs:
 
               $csproj = Get-ChildItem -Path $pluginDir -Filter "*.csproj" -Recurse | Select-Object -First 1
               if ($csproj) {
-                dotnet publish $csproj.FullName -c Release -r win-x64 --self-contained false -o (Join-Path $pluginDir "backend")
+                $isDllBackend = $manifest.backend -and $manifest.backend.executable -and $manifest.backend.executable.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)
+                if ($isDllBackend) {
+                  dotnet publish $csproj.FullName -c Release --self-contained false -p:UseAppHost=false -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $pluginDir "backend")
+                } else {
+                  dotnet publish $csproj.FullName -c Release -r win-x64 --self-contained false -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $pluginDir "backend")
+                }
               }
 
               $stageRoot = Join-Path $env:RUNNER_TEMP ("pub_stage_" + $sub.id)
@@ -97,6 +102,7 @@ jobs:
               Get-ChildItem -Path $pluginDir -Force | Where-Object { $_.Name -notin @('.git','bin','obj') } | ForEach-Object {
                 Copy-Item -Path $_.FullName -Destination (Join-Path $stageInner $_.Name) -Recurse -Force
               }
+              Get-ChildItem -Path $stageInner -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('bin','obj') } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
               $assetName = "$($sub.id)-$($manifest.version)-$($sub.commit.Substring(0,8)).zip"
               $zipOut = Join-Path $env:RUNNER_TEMP $assetName
