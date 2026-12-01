@@ -6,6 +6,15 @@
 
 ---
 
+## 0. 直接启用跨 Agent 标准 Skill / Use the Standard Agent Skill
+
+本仓库已内置符合开放 Agent Skills 规范的插件开发 Skill：[`/.agents/skills/halodeck-plugin-dev/SKILL.md`](../.agents/skills/halodeck-plugin-dev/SKILL.md)，可直接在主流 AI 编程工具中自动发现或一键安装：
+
+- **Antigravity / Claude Code / Codex / Cursor / DeepSeek Harness (`dsh`)**：克隆或打开本仓库后，直接对 AI 说 **「帮我写一个 HaloDeck 掌机插件……」** 或 **「Create a HaloDeck plugin for ...」**，工具会自动加载 `.agents/skills/halodeck-plugin-dev/SKILL.md` 并按验证门禁自动执行 `node --check`、`pack-plugin.ps1 -AuditOnly`、后端冒烟与 `440×720` 双主题验收。
+- **跨项目全局安装（`npx skills`）**：在任意终端执行 `npx skills add Lokilankaaa/HaloDeck --skill halodeck-plugin-dev` 即可安装到你的个人 Skill 库中复用。
+
+---
+
 ## 1. 目录结构 / Directory Layout
 
 ```text

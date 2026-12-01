@@ -8,7 +8,10 @@
       stRunning: "已安装 · 运行中",
       stStopped: "已安装 · 未启动",
       stMissing: "未检测到小黄鸭",
-      missingGuide: "未在 Steam 库中找到 Lossless Scaling（AppID 993090）。请先在 Steam 安装并运行一次以生成 Settings.xml，随后刷新本页。",
+      missingGuide: "未在 Steam 库中找到 Lossless Scaling（AppID 993090）。请先安装并运行一次以生成 Settings.xml。",
+      btnRecheck: "重新检测",
+      toastRecheckFound: "已检测到 Lossless Scaling",
+      toastRecheckMissing: "仍未检测到小黄鸭，请确认已安装",
       btnTrigger: "⚡ 一键触发补帧",
       btnLaunch: "启动小黄鸭",
       btnRestart: "重载小黄鸭",
@@ -46,7 +49,10 @@
       stRunning: "Installed · Running",
       stStopped: "Installed · Stopped",
       stMissing: "Not Detected",
-      missingGuide: "Lossless Scaling (Steam AppID 993090) was not found. Install and launch it once via Steam to generate Settings.xml, then refresh.",
+      missingGuide: "Lossless Scaling (Steam AppID 993090) was not found. Install and launch it once to create Settings.xml.",
+      btnRecheck: "Re-check",
+      toastRecheckFound: "Lossless Scaling detected",
+      toastRecheckMissing: "Still not detected. Please verify installation.",
       btnTrigger: "⚡ Scale Now",
       btnLaunch: "Launch LS",
       btnRestart: "Reload LS",
@@ -158,7 +164,9 @@
 
     const guide = $("missingGuide");
     if (!state.isInstalled) {
-      guide.textContent = t("missingGuide");
+      $("missingGuideText").textContent = t("missingGuide");
+      $("btnRecheck").textContent = t("btnRecheck");
+      $("btnRecheck").disabled = busy;
       guide.classList.remove("hidden");
     } else {
       guide.classList.add("hidden");
@@ -258,8 +266,8 @@
 
     $("btnApplyReload").textContent = t("btnApplyReload");
     $("btnSaveOnly").textContent = t("btnSaveOnly");
-    $("btnApplyReload").disabled = busy;
-    $("btnSaveOnly").disabled = busy;
+    $("btnApplyReload").disabled = busy || !state.isInstalled;
+    $("btnSaveOnly").disabled = busy || !state.isInstalled;
 
     $("settingsHint").textContent = state.settingsPath ? `${t("settingsPrefix")}${state.settingsPath}` : "";
   }
@@ -356,8 +364,30 @@
     }
   }
 
+  async function recheckStatus() {
+    busy = true;
+    render();
+    try {
+      if (window.HaloDeckPlugin && window.HaloDeckPlugin.games) {
+        runningGame = await window.HaloDeckPlugin.games.getRunning().catch(() => runningGame);
+      }
+      const st = await rpc("getStatus", {
+        activeGameExe: runningGame ? (runningGame.mainExecutablePath || "") : "",
+        activeGameName: runningGame ? (runningGame.title || "") : ""
+      });
+      applyStatus(st);
+      toast(state.isInstalled ? t("toastRecheckFound") : t("toastRecheckMissing"), state.isInstalled ? "success" : "warn");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
   $("btnTriggerScale").addEventListener("click", triggerHotkey);
   $("btnLaunchRestart").addEventListener("click", launchOrRestart);
+  $("btnRecheck").addEventListener("click", recheckStatus);
   $("btnScopeDefault").addEventListener("click", () => switchScope("default"));
   $("btnScopeGame").addEventListener("click", () => switchScope("game"));
   $("flowSlider").addEventListener("input", (e) => {

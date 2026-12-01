@@ -71,6 +71,27 @@ public sealed class OfficialPluginsV1Tests
     }
 
     [Fact]
+    public void AgentSkill_HalodeckPluginDev_ExistsWithValidFrontmatter()
+    {
+        string skillPath = Path.Combine(ResolveRepoRoot(), ".agents", "skills", "halodeck-plugin-dev", "SKILL.md");
+        Assert.True(File.Exists(skillPath), $"Missing Agent Skill at {skillPath}");
+
+        string text = File.ReadAllText(skillPath);
+        string[] lines = text.Replace("\r\n", "\n").Split('\n');
+        Assert.True(lines.Length > 10, "SKILL.md content unexpectedly short");
+        Assert.Equal("---", lines[0].Trim());
+
+        int closingIdx = Array.IndexOf(lines, "---", 1);
+        Assert.True(closingIdx > 1, "Missing closing YAML frontmatter delimiter '---'");
+
+        string frontmatter = string.Join("\n", lines[1..closingIdx]);
+        Assert.Contains("name: halodeck-plugin-dev", frontmatter);
+        Assert.Contains("description:", frontmatter);
+        Assert.Contains("docs/AI_PLUGIN_GUIDE.md", text);
+        Assert.Contains("pack-plugin.ps1", text);
+    }
+
+    [Fact]
     public void OfficialPlugins_CanInstallIntoIsolatedPluginStoreService()
     {
         string repoRoot = ResolveRepoRoot();

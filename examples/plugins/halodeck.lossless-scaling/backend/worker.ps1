@@ -102,10 +102,14 @@ function Resolve-SettingsPath([string]$Override) {
     if (-not [string]::IsNullOrWhiteSpace($Override)) {
         return $Override
     }
-    return (Join-Path $env:LOCALAPPDATA "Lossless Scaling\Settings.xml")
+    $localApp = if ($env:HALODECK_LS_LOCALAPPDATA) { $env:HALODECK_LS_LOCALAPPDATA } else { $env:LOCALAPPDATA }
+    return (Join-Path $localApp "Lossless Scaling\Settings.xml")
 }
 
 function Find-LosslessScalingExe {
+    if ($env:HALODECK_LS_MOCK_MISSING -eq "1") {
+        return ""
+    }
     # 1. Check currently running process
     $proc = Get-Process -Name "LosslessScaling" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($proc) {
@@ -418,6 +422,10 @@ function Save-LsConfig($Params) {
     $patch = if ($Params -and $Params.patch) { $Params.patch } else { @{} }
 
     $settingsPath = Resolve-SettingsPath $override
+    if ([string]::IsNullOrWhiteSpace($override) -and -not (Test-Path -LiteralPath $settingsPath) -and [string]::IsNullOrWhiteSpace((Find-LosslessScalingExe))) {
+        throw "Lossless Scaling is not installed (LosslessScaling.exe and Settings.xml not found). Please install and launch Lossless Scaling once first."
+    }
+
     $parentDir = Split-Path -Path $settingsPath -Parent
     if ($parentDir) { New-Item -ItemType Directory -Force -Path $parentDir | Out-Null }
 
