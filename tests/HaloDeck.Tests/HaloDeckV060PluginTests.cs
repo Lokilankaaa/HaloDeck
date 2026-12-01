@@ -256,7 +256,9 @@ public sealed class HaloDeckV060PluginTests
             File.ReadAllText(storePath),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         Assert.NotNull(catalog);
-        Assert.Equal(3, catalog!.Plugins.Count);
+        Assert.True(catalog!.Plugins.Count >= 5);
+        Assert.Contains(catalog.Plugins, p => p.Id == "halodeck.lan-drop");
+        Assert.Contains(catalog.Plugins, p => p.Id == "halodeck.lossless-scaling");
         Assert.All(catalog.Plugins, item =>
         {
             Assert.Matches(PluginManifest.ValidIdRegex, item.Id);
