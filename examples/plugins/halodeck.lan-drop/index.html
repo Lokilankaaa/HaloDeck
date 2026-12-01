@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HaloDeck LAN Drop</title>
+  <script src="https://app.halodeck.local/plugin-sdk.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <section class="card hero-card">
+      <div class="hero-head">
+        <div class="title-block">
+          <div class="title-line">
+            <h1 id="appTitle" class="title"></h1>
+            <span id="statusPill" class="pill stopped"></span>
+          </div>
+          <p id="appSub" class="sub"></p>
+        </div>
+        <button id="btnToggleServer" class="btn primary" type="button" data-focusable="true"></button>
+      </div>
+
+      <div id="qrSection" class="qr-panel">
+        <div class="qr-frame" id="qrMount" aria-label="Pairing QR Code"></div>
+        <div class="qr-meta">
+          <div class="meta-label" id="lblScanTip"></div>
+          <div class="token-row">
+            <span class="meta-chip" id="lblTokenChip"></span>
+            <span class="meta-chip accent" id="tokenValue">------</span>
+          </div>
+          <div id="urlBox" class="url-box">--</div>
+          <div id="ipChips" class="ip-chips"></div>
+        </div>
+      </div>
+
+      <div id="stoppedHint" class="empty-hero hidden"></div>
+      <div id="firewallBanner" class="banner warn hidden"></div>
+    </section>
+
+    <div class="tabs" role="tablist">
+      <button id="tabSend" class="tab active" type="button" role="tab" data-focusable="true"></button>
+      <button id="tabRecv" class="tab" type="button" role="tab" data-focusable="true">
+        <span id="tabRecvLabel"></span>
+        <span id="recvBadge" class="count-badge hidden">0</span>
+      </button>
+    </div>
+
+    <section id="panelSend" class="card panel">
+      <div class="section-head">
+        <span id="lblQuickClip" class="section-title"></span>
+        <button id="btnSendClip" class="btn primary sm" type="button" data-focusable="true"></button>
+      </div>
+      <div class="quick-text-row">
+        <input id="quickTextInput" class="input" type="text" data-focusable="true" />
+        <button id="btnSendQuickText" class="btn sm" type="button" data-focusable="true"></button>
+      </div>
+      <div id="sharedTextsWrap" class="mini-list"></div>
+
+      <div class="divider"></div>
+
+      <div class="section-head">
+        <span id="lblShotsTitle" class="section-title"></span>
+        <button id="btnRefreshShots" class="btn sm" type="button" data-focusable="true"></button>
+      </div>
+      <div id="shotsList" class="item-list"></div>
+    </section>
+
+    <section id="panelRecv" class="card panel hidden">
+      <div class="toolbar">
+        <button id="btnOpenFolder" class="btn sm primary" type="button" data-focusable="true"></button>
+        <button id="btnToggleAutoClip" class="btn sm toggle-btn" type="button" data-focusable="true"></button>
+        <button id="btnClearHistory" class="btn sm" type="button" data-focusable="true"></button>
+      </div>
+      <div id="receiveDirHint" class="dir-hint"></div>
+      <div id="receivedList" class="item-list"></div>
+    </section>
+  </main>
+
+  <script src="qrcode.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "halodeck.lossless-scaling",
+  "name": "小黄鸭侧栏快控 · Lossless Scaling",
+  "version": "1.0.0",
+  "author": "HaloDeck",
+  "category": "performance",
+  "description": "在掌机 QAM 侧栏一键触发小黄鸭补帧，切换 LSFG 3.0/2.3 倍率、自适应目标帧率、缩放算法与流式缩放比例，并支持当前游戏专属配置。",
+  "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.lossless-scaling",
+  "minHaloDeckVersion": "0.6.4",
+  "mount": ["console", "qam"],
+  "activation": ["onView"],
+  "entry": "index.html",
+  "backend": {
+    "type": "stdio-jsonrpc",
+    "executable": "backend/worker.ps1",
+    "idleTimeoutSeconds": 600
+  },
+  "permissions": ["games:read", "storage", "shell:openFolder", "backend"]
+}

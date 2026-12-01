@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lossless Scaling Control</title>
+  <script src="https://app.halodeck.local/plugin-sdk.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <section class="card hero-card">
+      <div class="hero-top">
+        <div class="title-col">
+          <div class="title-row">
+            <h1 id="appTitle" class="title"></h1>
+            <span id="statusPill" class="pill"></span>
+          </div>
+          <p id="appSub" class="sub"></p>
+        </div>
+        <span id="hotkeyChip" class="hotkey-chip">Ctrl + Alt + S</span>
+      </div>
+
+      <div id="missingGuide" class="guide-box hidden"></div>
+
+      <div class="hero-actions">
+        <button id="btnTriggerScale" class="btn primary lg" type="button" data-focusable="true"></button>
+        <button id="btnLaunchRestart" class="btn lg" type="button" data-focusable="true"></button>
+      </div>
+    </section>
+
+    <section id="scopeCard" class="card compact hidden">
+      <div class="field-head">
+        <span id="lblScope" class="field-label"></span>
+        <span id="scopeGameTag" class="game-tag"></span>
+      </div>
+      <div class="seg-group cols-2">
+        <button id="btnScopeDefault" class="seg-btn" type="button" data-focusable="true"></button>
+        <button id="btnScopeGame" class="seg-btn" type="button" data-focusable="true"></button>
+      </div>
+    </section>
+
+    <section class="card controls-card">
+      <div class="field">
+        <div class="field-head">
+          <span id="lblFrameGen" class="field-label"></span>
+          <span id="valFrameGen" class="field-val"></span>
+        </div>
+        <div id="fgGroup" class="seg-group cols-3"></div>
+      </div>
+
+      <div id="fgModeField" class="field">
+        <div class="field-head">
+          <span id="lblFgMode" class="field-label"></span>
+          <span id="valFgMode" class="field-val"></span>
+        </div>
+        <div id="fgModeGroup" class="seg-group cols-4"></div>
+      </div>
+
+      <div id="adaptiveField" class="field hidden">
+        <div class="field-head">
+          <span id="lblAdaptiveTarget" class="field-label"></span>
+          <span id="valAdaptiveTarget" class="field-val"></span>
+        </div>
+        <div id="adaptiveGroup" class="seg-group cols-4"></div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="field">
+        <div class="field-head">
+          <span id="lblScaling" class="field-label"></span>
+          <span id="valScaling" class="field-val"></span>
+        </div>
+        <div id="scalingGroup" class="seg-group cols-5"></div>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <span id="lblFlowScale" class="field-label"></span>
+          <span id="valFlowScale" class="field-val">100%</span>
+        </div>
+        <input id="flowSlider" class="slider" type="range" min="50" max="100" step="5" value="100" data-focusable="true" />
+      </div>
+
+      <div class="toggle-grid">
+        <button id="btnPerfMode" class="toggle-card" type="button" data-focusable="true">
+          <span id="lblPerfMode" class="toggle-title"></span>
+          <span id="statePerfMode" class="toggle-state"></span>
+        </button>
+        <button id="btnDrawFps" class="toggle-card" type="button" data-focusable="true">
+          <span id="lblDrawFps" class="toggle-title"></span>
+          <span id="stateDrawFps" class="toggle-state"></span>
+        </button>
+      </div>
+
+      <div class="apply-row">
+        <button id="btnApplyReload" class="btn primary full" type="button" data-focusable="true"></button>
+        <button id="btnSaveOnly" class="btn" type="button" data-focusable="true"></button>
+      </div>
+      <div id="settingsHint" class="foot-hint"></div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

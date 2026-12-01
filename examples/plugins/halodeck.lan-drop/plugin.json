@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "halodeck.lan-drop",
+  "name": "扫码双向闪传 · LAN Drop",
+  "version": "1.0.0",
+  "author": "HaloDeck",
+  "category": "utility",
+  "description": "掌机与手机免装 App 局域网扫码互传：手机扫码上传文件/Mod/剪贴板文字到掌机，或直接下载掌机原图截图。",
+  "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.lan-drop",
+  "minHaloDeckVersion": "0.6.4",
+  "mount": ["console", "qam"],
+  "activation": ["onView"],
+  "entry": "index.html",
+  "backend": {
+    "type": "stdio-jsonrpc",
+    "executable": "backend/worker.ps1",
+    "idleTimeoutSeconds": 900
+  },
+  "permissions": ["storage", "shell:openFolder", "backend"]
+}
