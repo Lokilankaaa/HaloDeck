@@ -162,6 +162,12 @@ HaloDeck **v0.6.5+** 原生支持两类零外部依赖独立后端，按复杂�
 ```
 
 > 完整生产范例见仓库内置的 [`examples/plugins/halodeck.lan-drop/backend-src/`](../examples/plugins/halodeck.lan-drop/backend-src/) 与 [`examples/plugins/halodeck.lossless-scaling/backend-src/`](../examples/plugins/halodeck.lossless-scaling/backend-src/)。
+>
+> **真机避坑要点（C# `.NET 8` 插件必读）**：
+> - **不要手动改 `Console.InputEncoding` / `OutputEncoding`**：`HaloDeck.exe` 是无控制台 `WinExe`，宿主 `PluginWorkerRunner` 已通过 `Console.SetIn/Out/Error` 预绑定无 BOM UTF-8 管道流（仍建议 `TrimStart('\uFEFF')` 防御）。
+> - **调用 WinRT 接口零膨胀**：切勿把 `TargetFramework` 改成 `net8.0-windows10.0.19041.0`（会把 22 MB `Microsoft.Windows.SDK.NET.dll` 打进插件包）；请通过 `combase.dll` 原生 WinRT COM 激活（参考 `WiFiDirectHotspot.cs`），让插件包维持 ~65 KB。
+> - **局域网监听记得临时放行防火墙**：Windows Wi-Fi 默认常为 `Public` 公用网络，监听 `HttpListener` 时应在启动时按需添加临时入站放行规则（`profile=any`），并在停止与 `finally` 中务必清理。
+> - **用独立便携版验测**：测试 `.dll` 插件请针对 `dotnet publish --self-contained true` 产出的 `HaloDeck.exe --plugin-worker`（去除 `DOTNET_ROOT`、`CreateNoWindow = true`）并实测中文 UTF-8 往返。
 
 ### 方案 B：轻量 PowerShell 后端骨架（`backend/worker.ps1`）
 
