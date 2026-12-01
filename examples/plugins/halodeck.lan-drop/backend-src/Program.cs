@@ -49,6 +49,15 @@ internal static class Program
     private static CancellationTokenSource? _serverCts;
     private static Task? _serverLoopTask;
 
+    private static readonly WiFiDirectHotspot Hotspot = new();
+    private static bool _hotspotActive;
+    private static string _hotspotSsid = "";
+    private static string _hotspotPassword = "";
+    private static string _hotspotIp = "";
+    private static string _hotspotError = "";
+    private static bool _firewallRuleAdded;
+    private const string TempFirewallRuleName = "HaloDeck-LanDrop-Session";
+
     public static async Task<int> Main()
     {
         Directory.CreateDirectory(ReceiveDir);
@@ -90,7 +99,9 @@ internal static class Program
         }
         finally
         {
+            StopHotspotCore(restoreLanIp: false);
             StopServer();
+            Hotspot.Dispose();
         }
 
         return 0;
@@ -101,6 +112,8 @@ internal static class Program
         "getStatus" or "getState" => GetStatusPayload(ensureIps: true),
         "startServer" => StartServer(p),
         "stopServer" => StopAndGetStatus(),
+        "startHotspot" => StartHotspot(p),
+        "stopHotspot" => StopHotspot(),
         "selectIp" => SelectIp(p),
         "listScreenshots" => new { screenshots = RefreshScreenshots() },
         "sendClipboardText" => SendClipboardText(p),
@@ -110,6 +123,121 @@ internal static class Program
         "clearHistory" => ClearHistory(),
         _ => throw new MissingMethodException($"Method not found: {method}")
     };
+
+    private static object StartHotspot(JsonElement? p)
+    {
+        string? suffix = GetString(p, "suffix");
+        var res = Hotspot.Start(suffix);
+        if (!res.Ok)
+        {
+            lock (StateLock)
+            {
+                _hotspotActive = false;
+                _hotspotSsid = "";
+                _hotspotPassword = "";
+                _hotspotIp = "";
+                _hotspotError = res.Error;
+            }
+            throw new InvalidOperationException(res.Error);
+        }
+
+        bool serverAlreadyRunning;
+        int currentPort;
+        lock (StateLock)
+        {
+            serverAlreadyRunning = _running;
+            currentPort = _port;
+        }
+
+        if (!serverAlreadyRunning)
+        {
+            StartServer(p);
+            lock (StateLock) { currentPort = _port; }
+        }
+
+        lock (StateLock)
+        {
+            _hotspotActive = true;
+            _hotspotSsid = res.Ssid;
+            _hotspotPassword = res.Password;
+            _hotspotIp = res.Ip;
+            _hotspotError = "";
+            _selectedIp = res.Ip;
+        }
+
+        TryEnsureTempFirewallRule(currentPort);
+        return GetStatusPayload(ensureIps: false);
+    }
+
+    private static object StopHotspot()
+    {
+        StopHotspotCore(restoreLanIp: true);
+        return GetStatusPayload(ensureIps: true);
+    }
+
+    private static void StopHotspotCore(bool restoreLanIp)
+    {
+        Hotspot.Stop();
+        bool serverRunning;
+        lock (StateLock)
+        {
+            _hotspotActive = false;
+            _hotspotSsid = "";
+            _hotspotPassword = "";
+            _hotspotIp = "";
+            _hotspotError = "";
+            serverRunning = _running;
+        }
+
+        if (!serverRunning)
+        {
+            TryRemoveTempFirewallRule();
+        }
+        else if (restoreLanIp)
+        {
+            var lanIps = EnumerateLanIpv4();
+            lock (StateLock)
+            {
+                _ips = lanIps;
+                if (lanIps.Count > 0) _selectedIp = lanIps[0].Ip;
+            }
+        }
+    }
+
+    private static void TryEnsureTempFirewallRule(int port)
+    {
+        if (port <= 0) return;
+        try
+        {
+            RunNetsh($"advfirewall firewall delete rule name=\"{TempFirewallRuleName}\"");
+            int rc = RunNetsh($"advfirewall firewall add rule name=\"{TempFirewallRuleName}\" dir=in action=allow protocol=TCP localport={port} profile=any");
+            if (rc == 0) _firewallRuleAdded = true;
+        }
+        catch { }
+    }
+
+    private static void TryRemoveTempFirewallRule()
+    {
+        if (!_firewallRuleAdded) return;
+        _firewallRuleAdded = false;
+        try { RunNetsh($"advfirewall firewall delete rule name=\"{TempFirewallRuleName}\""); } catch { }
+    }
+
+    private static int RunNetsh(string arguments)
+    {
+        using var proc = Process.Start(new ProcessStartInfo
+        {
+            FileName = "netsh.exe",
+            Arguments = arguments,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        });
+        if (proc is null) return -1;
+        proc.WaitForExit(3000);
+        return proc.HasExited ? proc.ExitCode : -1;
+    }
 
     private static object StartServer(JsonElement? p)
     {
@@ -212,8 +340,9 @@ internal static class Program
 
     private static object StopAndGetStatus()
     {
+        StopHotspotCore(restoreLanIp: false);
         StopServer();
-        return GetStatusPayload(ensureIps: false);
+        return GetStatusPayload(ensureIps: true);
     }
 
     private static void StopServer()
@@ -242,6 +371,7 @@ internal static class Program
         try { toClose?.Close(); } catch { }
         try { loopTask?.Wait(1000); } catch { }
         try { cts?.Dispose(); } catch { }
+        TryRemoveTempFirewallRule();
     }
 
     private static async Task RunHttpLoopAsync(HttpListener listener, CancellationToken ct)
@@ -645,11 +775,17 @@ internal static class Program
             string url = "";
             if (_running && _port > 0 && !string.IsNullOrEmpty(_token))
             {
-                string hostIp = _bindScope == "localhost_only"
-                    ? "127.0.0.1"
-                    : (!string.IsNullOrEmpty(_selectedIp) ? _selectedIp : "127.0.0.1");
+                string hostIp = _hotspotActive && !string.IsNullOrEmpty(_hotspotIp)
+                    ? _hotspotIp
+                    : (_bindScope == "localhost_only"
+                        ? "127.0.0.1"
+                        : (!string.IsNullOrEmpty(_selectedIp) ? _selectedIp : "127.0.0.1"));
                 url = $"http://{hostIp}:{_port}/?t={_token}";
             }
+
+            string wifiQr = _hotspotActive && !string.IsNullOrEmpty(_hotspotSsid)
+                ? WiFiDirectHotspot.BuildWifiQrPayload(_hotspotSsid, _hotspotPassword)
+                : "";
 
             return new
             {
@@ -665,7 +801,16 @@ internal static class Program
                 receivedItems = ReceivedItems.ToList(),
                 sharedTexts = SharedTexts.ToList(),
                 sharedFiles = Screenshots.ToList(),
-                autoClipboard = _autoClipboard
+                autoClipboard = _autoClipboard,
+                hotspot = new
+                {
+                    active = _hotspotActive,
+                    ssid = _hotspotSsid,
+                    password = _hotspotPassword,
+                    ip = _hotspotIp,
+                    wifiQr,
+                    error = _hotspotError
+                }
             };
         }
     }

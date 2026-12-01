@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <UseAppHost>false</UseAppHost>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>HaloDeck.Plugin.LanDrop</AssemblyName>
     <RootNamespace>HaloDeck.Plugin.LanDrop</RootNamespace>
   </PropertyGroup>

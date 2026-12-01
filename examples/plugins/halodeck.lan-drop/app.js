@@ -4,14 +4,28 @@
   const I18N = {
     "zh-CN": {
       title: "扫码双向闪传",
-      sub: "免装手机 App · 微信/相机扫码直传文件、剪贴板与原图截图",
+      sub: "免装手机 App · 局域网 / 离线热点扫码互传文件与原图截图",
       running: "服务运行中",
+      hotspotRunning: "热点运行中",
       stopped: "未启动",
       btnStart: "开启闪传",
       btnStop: "停止服务",
+      btnStartHotspot: "开启掌机热点",
+      btnStopHotspot: "关闭热点",
+      modeLan: "同局域网",
+      modeHotspot: "外出离线热点",
+      step1: "① 扫 Wi-Fi 连掌机",
+      step2: "② 扫传输码开网页",
+      step1Tip: "手机相机扫 ① 自动加入热点（离线免流量），连上后切 ② 扫传输码",
+      step2Tip: "已连上掌机热点！微信/相机扫 ② 打开传输页",
+      stepNext: "已连上 → 下一步 ②",
+      stepBack: "← 返回 ① 热点码",
+      ssidKey: "热点",
+      passKey: "密码",
       scanTip: "手机与掌机连同一 Wi-Fi，扫码即传",
       tokenChip: "安全口令",
       stoppedHint: "点击右上角「开启闪传」，生成局域网二维码与 6 位随机安全口令。",
+      hotspotStoppedHint: "无 Wi-Fi 也能传！点击「开启掌机热点」创建直连热点（不影响掌机连网），手机扫两步码即可互传。",
       tabSend: "发给手机",
       tabRecv: "手机传来",
       quickClip: "剪贴板发给手机",
@@ -34,6 +48,8 @@
       btnDelete: "移除",
       toastStarted: "LAN Drop 局域网服务已启动",
       toastStopped: "LAN Drop 服务已停止",
+      toastHotspotStarted: "掌机直连热点已开启，请先扫 ① 连 Wi-Fi",
+      toastHotspotStopped: "掌机直连热点已关闭",
       toastClipSent: "已推送到手机端共享列表",
       toastClipEmpty: "当前剪贴板为空",
       toastCopied: "已复制到剪贴板",
@@ -43,14 +59,28 @@
     },
     "en-US": {
       title: "LAN Drop",
-      sub: "No phone app needed · Scan QR for files, clipboard & screenshots",
+      sub: "No phone app · Same Wi-Fi or offline hotspot QR transfer",
       running: "Running",
+      hotspotRunning: "Hotspot Live",
       stopped: "Stopped",
       btnStart: "Start Drop",
       btnStop: "Stop",
+      btnStartHotspot: "Start Hotspot",
+      btnStopHotspot: "Stop Hotspot",
+      modeLan: "Same Wi-Fi",
+      modeHotspot: "Offline Hotspot",
+      step1: "① Join Wi-Fi",
+      step2: "② Open Drop",
+      step1Tip: "Scan ① with phone camera to join hotspot offline, then switch to ②",
+      step2Tip: "Connected to hotspot! Scan ② to open transfer page",
+      stepNext: "Joined → Step ②",
+      stepBack: "← Back to ① Wi-Fi",
+      ssidKey: "SSID",
+      passKey: "Pass",
       scanTip: "Same Wi-Fi required · Scan QR on phone",
       tokenChip: "PIN",
       stoppedHint: "Click \"Start Drop\" to generate a LAN QR code with a 6-character pairing PIN.",
+      hotspotStoppedHint: "Transfer offline without Wi-Fi! Start a direct handheld hotspot and scan two quick QR steps on your phone.",
       tabSend: "Send to Phone",
       tabRecv: "From Phone",
       quickClip: "Push Clipboard to Phone",
@@ -73,6 +103,8 @@
       btnDelete: "Remove",
       toastStarted: "LAN Drop server started",
       toastStopped: "LAN Drop server stopped",
+      toastHotspotStarted: "Handheld hotspot live — scan ① to join Wi-Fi",
+      toastHotspotStopped: "Handheld hotspot stopped",
       toastClipSent: "Shared to phone list",
       toastClipEmpty: "Clipboard is empty",
       toastCopied: "Copied to clipboard",
@@ -84,6 +116,8 @@
 
   let lang = "zh-CN";
   let activeTab = "send";
+  let connMode = "lan"; // "lan" | "hotspot"
+  let hotspotStep = 1; // 1 = Join Wi-Fi QR, 2 = Open Drop URL QR
   let busy = false;
   let state = {
     running: false,
@@ -98,7 +132,15 @@
     receivedItems: [],
     sharedTexts: [],
     sharedFiles: [],
-    autoClipboard: true
+    autoClipboard: true,
+    hotspot: {
+      active: false,
+      ssid: "",
+      password: "",
+      ip: "",
+      wifiQr: "",
+      error: ""
+    }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -132,34 +174,105 @@
   }
 
   function render() {
+    const hs = state.hotspot || { active: false };
+    const isHotspotMode = connMode === "hotspot";
+
     $("appTitle").textContent = t("title");
     $("appSub").textContent = t("sub");
 
     const pill = $("statusPill");
-    pill.textContent = state.running ? t("running") : t("stopped");
-    pill.className = "pill " + (state.running ? "running" : "stopped");
+    if (hs.active) {
+      pill.textContent = t("hotspotRunning");
+      pill.className = "pill running";
+    } else if (state.running) {
+      pill.textContent = t("running");
+      pill.className = "pill running";
+    } else {
+      pill.textContent = t("stopped");
+      pill.className = "pill stopped";
+    }
 
     const btnToggle = $("btnToggleServer");
-    btnToggle.textContent = state.running ? t("btnStop") : t("btnStart");
-    btnToggle.className = state.running ? "btn danger" : "btn primary";
+    if (isHotspotMode) {
+      btnToggle.textContent = hs.active ? t("btnStopHotspot") : t("btnStartHotspot");
+      btnToggle.className = hs.active ? "btn danger" : "btn primary";
+    } else {
+      btnToggle.textContent = state.running ? t("btnStop") : t("btnStart");
+      btnToggle.className = state.running ? "btn danger" : "btn primary";
+    }
     btnToggle.disabled = busy;
 
-    $("lblScanTip").textContent = t("scanTip");
-    $("lblTokenChip").textContent = t("tokenChip");
-    $("stoppedHint").textContent = t("stoppedHint");
+    $("btnModeLan").textContent = t("modeLan");
+    $("btnModeHotspot").textContent = t("modeHotspot");
+    $("btnModeLan").classList.toggle("active", !isHotspotMode);
+    $("btnModeHotspot").classList.toggle("active", isHotspotMode);
 
-    if (state.running && state.url) {
-      $("qrSection").classList.remove("hidden");
-      $("stoppedHint").classList.add("hidden");
-      $("tokenValue").textContent = state.token || "------";
-      $("urlBox").textContent = state.url;
-      if (window.HaloDeckQR) {
-        $("qrMount").innerHTML = window.HaloDeckQR.toSvg(state.url, { quietZone: 2, fg: "#0f172a", bg: "#ffffff" });
+    $("btnStep1").textContent = t("step1");
+    $("btnStep2").textContent = t("step2");
+    $("btnStep1").classList.toggle("active", hotspotStep === 1);
+    $("btnStep2").classList.toggle("active", hotspotStep === 2);
+    $("hotspotSteps").classList.toggle("hidden", !(isHotspotMode && hs.active));
+
+    $("lblTokenChip").textContent = t("tokenChip");
+    $("lblSsidKey").textContent = t("ssidKey");
+    $("lblPassKey").textContent = t("passKey");
+
+    if (isHotspotMode) {
+      if (hs.active && hs.wifiQr) {
+        $("qrSection").classList.remove("hidden");
+        $("stoppedHint").classList.add("hidden");
+        const stepBtn = $("btnStepAction");
+        stepBtn.classList.remove("hidden");
+
+        if (hotspotStep === 1) {
+          $("lblScanTip").textContent = t("step1Tip");
+          $("hotspotCreds").classList.remove("hidden");
+          $("lanMetaBlock").classList.add("hidden");
+          $("ssidValue").textContent = hs.ssid || "--";
+          $("passValue").textContent = hs.password || "--";
+          stepBtn.textContent = t("stepNext");
+          if (window.HaloDeckQR) {
+            $("qrMount").innerHTML = window.HaloDeckQR.toSvg(hs.wifiQr, { quietZone: 2, fg: "#0f172a", bg: "#ffffff" });
+          }
+        } else {
+          $("lblScanTip").textContent = t("step2Tip");
+          $("hotspotCreds").classList.add("hidden");
+          $("lanMetaBlock").classList.remove("hidden");
+          $("tokenValue").textContent = state.token || "------";
+          $("urlBox").textContent = state.url || "--";
+          $("ipChips").classList.add("hidden");
+          stepBtn.textContent = t("stepBack");
+          if (window.HaloDeckQR && state.url) {
+            $("qrMount").innerHTML = window.HaloDeckQR.toSvg(state.url, { quietZone: 2, fg: "#0f172a", bg: "#ffffff" });
+          }
+        }
+      } else {
+        $("qrSection").classList.add("hidden");
+        $("stoppedHint").classList.remove("hidden");
+        $("stoppedHint").textContent = t("hotspotStoppedHint");
+        $("qrMount").innerHTML = "";
       }
     } else {
-      $("qrSection").classList.add("hidden");
-      $("stoppedHint").classList.remove("hidden");
-      $("qrMount").innerHTML = "";
+      $("hotspotCreds").classList.add("hidden");
+      $("btnStepAction").classList.add("hidden");
+      $("lanMetaBlock").classList.remove("hidden");
+      $("ipChips").classList.remove("hidden");
+      $("lblScanTip").textContent = t("scanTip");
+
+      if (state.running && state.url) {
+        $("qrSection").classList.remove("hidden");
+        $("stoppedHint").classList.add("hidden");
+        $("tokenValue").textContent = state.token || "------";
+        $("urlBox").textContent = state.url;
+        if (window.HaloDeckQR) {
+          $("qrMount").innerHTML = window.HaloDeckQR.toSvg(state.url, { quietZone: 2, fg: "#0f172a", bg: "#ffffff" });
+        }
+      } else {
+        $("qrSection").classList.add("hidden");
+        $("stoppedHint").classList.remove("hidden");
+        $("stoppedHint").textContent = t("stoppedHint");
+        $("qrMount").innerHTML = "";
+      }
     }
 
     const chips = $("ipChips");
@@ -341,14 +454,29 @@
   function applyState(next) {
     if (!next || typeof next !== "object") return;
     state = Object.assign({}, state, next);
+    if (state.hotspot && state.hotspot.active) {
+      connMode = "hotspot";
+    }
     render();
   }
 
-  async function toggleServer() {
+  async function togglePrimaryAction() {
     busy = true;
     render();
     try {
-      if (state.running) {
+      if (connMode === "hotspot") {
+        const hs = state.hotspot || { active: false };
+        if (hs.active) {
+          const res = await rpc("stopHotspot");
+          applyState(res);
+          toast(t("toastHotspotStopped"), "info");
+        } else {
+          const res = await rpc("startHotspot", { autoClipboard: state.autoClipboard });
+          hotspotStep = 1;
+          applyState(res);
+          toast(t("toastHotspotStarted"), "success");
+        }
+      } else if (state.running) {
         const res = await rpc("stopServer");
         applyState(res);
         toast(t("toastStopped"), "info");
@@ -450,7 +578,12 @@
     }
   }
 
-  $("btnToggleServer").addEventListener("click", toggleServer);
+  $("btnToggleServer").addEventListener("click", togglePrimaryAction);
+  $("btnModeLan").addEventListener("click", () => { connMode = "lan"; render(); });
+  $("btnModeHotspot").addEventListener("click", () => { connMode = "hotspot"; render(); });
+  $("btnStep1").addEventListener("click", () => { hotspotStep = 1; render(); });
+  $("btnStep2").addEventListener("click", () => { hotspotStep = 2; render(); });
+  $("btnStepAction").addEventListener("click", () => { hotspotStep = hotspotStep === 1 ? 2 : 1; render(); });
   $("tabSend").addEventListener("click", () => { activeTab = "send"; render(); });
   $("tabRecv").addEventListener("click", () => { activeTab = "recv"; render(); });
   $("btnSendClip").addEventListener("click", () => sendClipboard(""));
@@ -467,7 +600,13 @@
   window.__LAN_DROP_PREVIEW__ = function (mockState, opts) {
     if (opts && opts.lang) lang = resolveLang(opts.lang);
     if (opts && opts.tab) activeTab = opts.tab;
+    if (opts && opts.mode) connMode = opts.mode;
+    if (opts && opts.step) hotspotStep = opts.step;
     applyState(mockState);
+    if (opts && opts.mode) {
+      connMode = opts.mode;
+      render();
+    }
   };
 
   async function init() {

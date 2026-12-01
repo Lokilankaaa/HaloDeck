@@ -215,9 +215,32 @@ public sealed class OfficialPluginsV1Tests
                 Assert.Equal("mod_pack.bin", Path.GetFileName(savedPath));
                 Assert.Equal(payload, File.ReadAllBytes(savedPath));
 
-                // Verify stopServer + pushed events
+                // Verify stopServer + pushed events + hotspot status shape
                 JsonElement stopRes = await host.CallAsync(lanDrop, "stopServer", null, context: null, timeoutMs: 10000);
                 Assert.False(stopRes.GetProperty("running").GetBoolean());
+                Assert.True(stopRes.TryGetProperty("hotspot", out var hsObj));
+                Assert.False(hsObj.GetProperty("active").GetBoolean());
+                Assert.Equal("", hsObj.GetProperty("ssid").GetString());
+                Assert.Equal("", hsObj.GetProperty("wifiQr").GetString());
+
+                // Verify WIFI: QR escaping directly against compiled HaloDeck.Plugin.LanDrop.dll
+                string lanBuiltDll = Path.Combine(lanDrop.RootDirectory, "backend", "HaloDeck.Plugin.LanDrop.dll");
+                var alc = new System.Runtime.Loader.AssemblyLoadContext("LanDropUnitCheck", isCollectible: true);
+                try
+                {
+                    var asm = alc.LoadFromAssemblyPath(lanBuiltDll);
+                    var hotspotType = asm.GetType("HaloDeck.Plugin.LanDrop.WiFiDirectHotspot", throwOnError: true)!;
+                    var buildQr = hotspotType.GetMethod("BuildWifiQrPayload", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+                    string qrNormal = (string)buildQr.Invoke(null, ["DIRECT-HD-HaloDeck-3A7F", "A7K9M2P4"])!;
+                    Assert.Equal("WIFI:T:WPA;S:DIRECT-HD-HaloDeck-3A7F;P:A7K9M2P4;;", qrNormal);
+
+                    string qrEscaped = (string)buildQr.Invoke(null, ["HD;A:B,C\"D\\E", "P;1:2,3\"4\\5"])!;
+                    Assert.Equal(@"WIFI:T:WPA;S:HD\;A\:B\,C\""D\\E;P:P\;1\:2\,3\""4\\5;;", qrEscaped);
+                }
+                finally
+                {
+                    alc.Unload();
+                }
 
                 var evList = events.ToList();
                 Assert.Contains(evList, e => e.PluginId == "halodeck.lan-drop" && e.EventName == "lanDropEvent" && e.RawData.Contains("\"type\":\"text\""));

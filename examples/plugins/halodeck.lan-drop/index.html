@@ -21,16 +21,42 @@
         <button id="btnToggleServer" class="btn primary" type="button" data-focusable="true"></button>
       </div>
 
+      <div class="mode-switch" role="tablist">
+        <button id="btnModeLan" class="mode-btn active" type="button" role="tab" data-focusable="true"></button>
+        <button id="btnModeHotspot" class="mode-btn" type="button" role="tab" data-focusable="true"></button>
+      </div>
+
+      <div id="hotspotSteps" class="step-tabs hidden" role="tablist">
+        <button id="btnStep1" class="step-btn active" type="button" role="tab" data-focusable="true"></button>
+        <button id="btnStep2" class="step-btn" type="button" role="tab" data-focusable="true"></button>
+      </div>
+
       <div id="qrSection" class="qr-panel">
         <div class="qr-frame" id="qrMount" aria-label="Pairing QR Code"></div>
         <div class="qr-meta">
           <div class="meta-label" id="lblScanTip"></div>
-          <div class="token-row">
-            <span class="meta-chip" id="lblTokenChip"></span>
-            <span class="meta-chip accent" id="tokenValue">------</span>
+
+          <div id="hotspotCreds" class="cred-list hidden">
+            <div class="cred-row">
+              <span id="lblSsidKey" class="meta-chip"></span>
+              <span id="ssidValue" class="cred-val">--</span>
+            </div>
+            <div class="cred-row">
+              <span id="lblPassKey" class="meta-chip"></span>
+              <span id="passValue" class="cred-val accent">--</span>
+            </div>
           </div>
-          <div id="urlBox" class="url-box">--</div>
-          <div id="ipChips" class="ip-chips"></div>
+
+          <div id="lanMetaBlock" class="lan-meta">
+            <div class="token-row">
+              <span class="meta-chip" id="lblTokenChip"></span>
+              <span class="meta-chip accent" id="tokenValue">------</span>
+            </div>
+            <div id="urlBox" class="url-box">--</div>
+            <div id="ipChips" class="ip-chips"></div>
+          </div>
+
+          <button id="btnStepAction" class="btn sm step-next hidden" type="button" data-focusable="true"></button>
         </div>
       </div>
 
