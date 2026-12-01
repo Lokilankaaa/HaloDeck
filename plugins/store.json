@@ -13,8 +13,14 @@
       "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.skin-studio",
       "sourceRepo": "https://github.com/Lokilankaaa/HaloDeck",
       "sourceCommit": "1317dd3320fe098198eaab82c76fffe5b319cade",
-      "mount": ["console", "qam"],
-      "permissions": ["ui:theme", "storage"],
+      "mount": [
+        "console",
+        "qam"
+      ],
+      "permissions": [
+        "ui:theme",
+        "storage"
+      ],
       "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/v0.6.1/halodeck.skin-studio.zip",
       "sha256": "c11b082adc02e3e4eadf0b3a33d071e325326f34cb8c6aa1286f934855daf2a9"
     },
@@ -28,8 +34,15 @@
       "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.game-notes",
       "sourceRepo": "https://github.com/Lokilankaaa/HaloDeck",
       "sourceCommit": "1317dd3320fe098198eaab82c76fffe5b319cade",
-      "mount": ["console", "qam"],
-      "permissions": ["games:read", "events:game", "storage"],
+      "mount": [
+        "console",
+        "qam"
+      ],
+      "permissions": [
+        "games:read",
+        "events:game",
+        "storage"
+      ],
       "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/v0.6.1/halodeck.game-notes.zip",
       "sha256": "df49c53f657e67148a8300f7a014666128caf902ec86878db011bc409a81ffa7"
     },
@@ -43,10 +56,63 @@
       "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.backend-demo",
       "sourceRepo": "https://github.com/Lokilankaaa/HaloDeck",
       "sourceCommit": "1317dd3320fe098198eaab82c76fffe5b319cade",
-      "mount": ["console", "qam"],
-      "permissions": ["games:read", "telemetry:read", "shell:openFolder", "backend"],
+      "mount": [
+        "console",
+        "qam"
+      ],
+      "permissions": [
+        "games:read",
+        "telemetry:read",
+        "shell:openFolder",
+        "backend"
+      ],
       "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/v0.6.1/halodeck.backend-demo.zip",
       "sha256": "b68e3fc360f6867dbf9ffde93fd6906e8b0b377c128cea6ea562be7374bc9f06"
+    },
+    {
+      "id": "halodeck.lan-drop",
+      "name": "扫码双向闪传 · LAN Drop",
+      "version": "1.0.0",
+      "author": "HaloDeck",
+      "category": "utility",
+      "description": "掌机与手机免装 App 局域网扫码互传：手机扫码上传文件/Mod/剪贴板文字到掌机，或直接下载掌机原图截图。",
+      "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.lan-drop",
+      "sourceRepo": "https://github.com/Lokilankaaa/HaloDeck",
+      "sourceCommit": "122b85098b75758b7a5c04b4869c803baa544c31",
+      "mount": [
+        "console",
+        "qam"
+      ],
+      "permissions": [
+        "storage",
+        "shell:openFolder",
+        "backend"
+      ],
+      "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/plugin-store-builds/halodeck.lan-drop-1.0.0-122b8509.zip",
+      "sha256": "7b59798f768f989733159990b51cd198d08dc17a5ccaaa07151743d0515c6ce5"
+    },
+    {
+      "id": "halodeck.lossless-scaling",
+      "name": "小黄鸭侧栏快控 · Lossless Scaling",
+      "version": "1.0.0",
+      "author": "HaloDeck",
+      "category": "utility",
+      "description": "在掌机 QAM 侧栏一键触发小黄鸭补帧，切换 LSFG 3.1/2.3 倍率、自适应目标帧率、缩放算法与流式缩放比例，并支持当前游戏专属配置。",
+      "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.lossless-scaling",
+      "sourceRepo": "https://github.com/Lokilankaaa/HaloDeck",
+      "sourceCommit": "122b85098b75758b7a5c04b4869c803baa544c31",
+      "mount": [
+        "console",
+        "qam"
+      ],
+      "permissions": [
+        "games:read",
+        "storage",
+        "shell:openFolder",
+        "backend"
+      ],
+      "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/plugin-store-builds/halodeck.lossless-scaling-1.0.0-122b8509.zip",
+      "sha256": "5356f58d6711c49cc985df03cb6dfed20f5beb40e0bcb4a1a5a59fc90621e49c"
     }
   ]
 }
