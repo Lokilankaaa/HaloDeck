@@ -45,7 +45,20 @@ jobs:
           "$hash  HaloDeck-win-x64-portable.zip" | Set-Content -Path ./artifacts/HaloDeck-win-x64-portable.zip.sha256 -Encoding ASCII
           if (Test-Path ./examples/plugins) {
             Get-ChildItem ./examples/plugins -Directory | ForEach-Object {
-              Compress-Archive -Path $_.FullName -DestinationPath "./artifacts/$($_.Name).zip" -Force
+              $stageRoot = Join-Path $env:RUNNER_TEMP ("stage_example_" + $_.Name)
+              if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+              $stageDir = Join-Path $stageRoot $_.Name
+              New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+              Get-ChildItem -Path $_.FullName -Force | Where-Object { $_.Name -notin @('.git','bin','obj') } | ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $stageDir $_.Name) -Recurse -Force
+              }
+              $csproj = Get-ChildItem -Path $stageDir -Filter "*.csproj" -Recurse | Select-Object -First 1
+              if ($csproj) {
+                dotnet publish $csproj.FullName -c Release --self-contained false -p:UseAppHost=false -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $stageDir "backend")
+                if ($LASTEXITCODE -ne 0) { throw "Failed to build plugin backend $($csproj.FullName)" }
+              }
+              Get-ChildItem -Path $stageDir -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('bin','obj') } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+              Compress-Archive -Path $stageDir -DestinationPath "./artifacts/$($_.Name).zip" -Force
             }
           }
 

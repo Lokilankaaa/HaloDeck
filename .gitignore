@@ -6,6 +6,19 @@ publish/
 artifacts/
 TestResults/
 
+# Compiled C# plugin backends & intermediate build artifacts (never commit binaries)
+examples/plugins/*/backend/*.dll
+examples/plugins/*/backend/*.exe
+examples/plugins/*/backend/*.pdb
+examples/plugins/*/backend/*.deps.json
+examples/plugins/*/backend/*.runtimeconfig.json
+examples/plugins/halodeck.lan-drop/backend/
+examples/plugins/halodeck.lossless-scaling/backend/
+examples/plugins/*/backend-src/bin/
+examples/plugins/*/backend-src/obj/
+plugins/template/backend-src/bin/
+plugins/template/backend-src/obj/
+
 # User-specific and IDE files
 .vs/
 *.user

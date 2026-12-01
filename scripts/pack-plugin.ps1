@@ -20,6 +20,8 @@ param(
 
     [switch]$BuildCSharpBackend,
 
+    [switch]$BuildInPlace,
+
     [switch]$AllowBuiltBackend,
 
     [switch]$AuditOnly
@@ -75,12 +77,19 @@ $hasBackend = ($null -ne $manifest.backend) -and (-not [string]::IsNullOrWhiteSp
 if ($hasBackend -and ($perms -notcontains 'backend')) {
     throw "配置了 backend.executable 时必须在 permissions 中声明 'backend'"
 }
+$backendIsDll = $hasBackend -and $manifest.backend.executable.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)
+$sourceCsproj = Get-ChildItem -Path $resolvedDir -Filter "*.csproj" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($backendIsDll -and -not $sourceCsproj -and -not $AllowBuiltBackend) {
+    throw "声明了 .NET 插件后端 '$($manifest.backend.executable)'，但源码目录中未找到 *.csproj 文件"
+}
 
 # 2. Decky zero-binary rule check (reject pre-compiled opaque binaries in source tree)
 $forbiddenExts = @('.exe', '.dll', '.sys', '.ocx', '.scr', '.com', '.msi', '.pyd', '.so', '.dylib')
 if (-not $AllowBuiltBackend) {
     $binaries = Get-ChildItem -Path $resolvedDir -Recurse -File | Where-Object {
-        $forbiddenExts -contains $_.Extension.ToLowerInvariant()
+        $relPath = $_.FullName.Substring($resolvedDir.Length).TrimStart('\')
+        $isBuildTemp = $relPath -match '(^|\\)(bin|obj)(\\|$)'
+        (-not $isBuildTemp) -and ($forbiddenExts -contains $_.Extension.ToLowerInvariant())
     }
     if ($binaries) {
         $list = ($binaries | ForEach-Object { $_.FullName.Substring($resolvedDir.Length).TrimStart('\') }) -join ', '
@@ -102,7 +111,9 @@ $suspiciousPatterns = @(
 
 $scanExts = @('.js', '.ts', '.html', '.ps1', '.cmd', '.bat', '.cs', '.py')
 $textFiles = Get-ChildItem -Path $resolvedDir -Recurse -File | Where-Object {
-    $scanExts -contains $_.Extension.ToLowerInvariant()
+    $relPath = $_.FullName.Substring($resolvedDir.Length).TrimStart('\')
+    $isBuildTemp = $relPath -match '(^|\\)(bin|obj)(\\|$)'
+    (-not $isBuildTemp) -and ($scanExts -contains $_.Extension.ToLowerInvariant())
 }
 foreach ($tf in $textFiles) {
     $content = Get-Content $tf.FullName -Raw -ErrorAction SilentlyContinue
@@ -121,6 +132,32 @@ if ($AuditOnly) {
     exit 0
 }
 
+function Invoke-PublishCSharpBackend([string]$CsprojPath, [string]$TargetBackendDir, [bool]$AsDll) {
+    Write-Host "[BUILD] 正在编译 C# 后端：$(Split-Path $CsprojPath -Leaf) -> $TargetBackendDir" -ForegroundColor Cyan
+    $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    $dotnetExe = if ($dotnetCmd) { $dotnetCmd.Source } else { Join-Path $env:LOCALAPPDATA "Microsoft\dotnet\dotnet.exe" }
+    New-Item -ItemType Directory -Force -Path $TargetBackendDir | Out-Null
+    if ($AsDll) {
+        & $dotnetExe publish $CsprojPath -c Release --self-contained false -p:UseAppHost=false -p:DebugType=none -p:DebugSymbols=false -o $TargetBackendDir
+    } else {
+        & $dotnetExe publish $CsprojPath -c Release -r win-x64 --self-contained false -p:DebugType=none -p:DebugSymbols=false -o $TargetBackendDir
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "C# 后端编译失败（退出码 $LASTEXITCODE）"
+    }
+}
+
+$shouldBuildCSharp = $BuildCSharpBackend -or ($backendIsDll -and $null -ne $sourceCsproj)
+
+if ($BuildInPlace) {
+    if (-not $sourceCsproj) {
+        throw "指定了 -BuildInPlace，但插件目录中未找到 *.csproj 文件"
+    }
+    Invoke-PublishCSharpBackend -CsprojPath $sourceCsproj.FullName -TargetBackendDir (Join-Path $resolvedDir "backend") -AsDll $backendIsDll
+    Write-Host "[OK] 已原地编译到 $(Join-Path $resolvedDir 'backend')，可直接在 HaloDeck 开发者模式「导入本地目录」调试。" -ForegroundColor Green
+    exit 0
+}
+
 # 4. Stage & optionally compile C# backend
 $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("HaloDeck_Pack_" + [Guid]::NewGuid().ToString("N"))
 $stagePlugin = Join-Path $stageRoot $manifest.id
@@ -133,18 +170,22 @@ try {
         Copy-Item -Path $_.FullName -Destination (Join-Path $stagePlugin $_.Name) -Recurse -Force
     }
 
-    if ($BuildCSharpBackend) {
+    # Remove any nested bin/obj copied from backend-src before building
+    Get-ChildItem -Path $stagePlugin -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -in @('bin', 'obj')
+    } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+    if ($shouldBuildCSharp) {
         $csproj = Get-ChildItem -Path $stagePlugin -Filter "*.csproj" -Recurse | Select-Object -First 1
         if (-not $csproj) {
-            throw "指定了 -BuildCSharpBackend，但插件目录中未找到 .csproj 文件"
+            throw "需要编译 C# 后端，但插件目录中未找到 .csproj 文件"
         }
-        Write-Host "[BUILD] 正在编译 C# 后端：$($csproj.Name)" -ForegroundColor Cyan
-        $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
-        $dotnetExe = if ($dotnetCmd) { $dotnetCmd.Source } else { Join-Path $env:LOCALAPPDATA "Microsoft\dotnet\dotnet.exe" }
-        & $dotnetExe publish $csproj.FullName -c Release -r win-x64 --self-contained false -o (Join-Path $stagePlugin "backend")
-        if ($LASTEXITCODE -ne 0) {
-            throw "C# 后端编译失败（退出码 $LASTEXITCODE）"
-        }
+        Invoke-PublishCSharpBackend -CsprojPath $csproj.FullName -TargetBackendDir (Join-Path $stagePlugin "backend") -AsDll $backendIsDll
+        # Clean build intermediates inside stagePlugin so final zip stays tiny (~30-50 KB)
+        Get-ChildItem -Path $stagePlugin -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -in @('bin', 'obj')
+        } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path (Join-Path $stagePlugin "backend") -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
     if ($hasBackend) {

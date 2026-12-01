@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HaloDeck Plugin Template</title>
+  <script src="https://app.halodeck.local/plugin-sdk.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <div class="header-row">
+        <div class="title-col">
+          <h1 id="titleText" class="title"></h1>
+          <p id="subText" class="sub"></p>
+        </div>
+        <span id="statusBadge" class="badge"></span>
+      </div>
+
+      <div class="input-row">
+        <input id="noteInput" class="input" type="text" data-focusable="true" />
+        <button id="btnSave" class="btn primary" type="button" data-focusable="true"></button>
+      </div>
+
+      <div class="btn-row">
+        <button id="btnPing" class="btn" type="button" data-focusable="true"></button>
+        <button id="btnOpenData" class="btn" type="button" data-focusable="true"></button>
+      </div>
+
+      <pre id="outputBox" class="output"></pre>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

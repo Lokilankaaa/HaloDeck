@@ -201,24 +201,38 @@ public sealed class PluginProcessHost : IDisposable
         string fileName;
         var args = new List<string>();
 
-        if (ext == ".ps1")
+        if (ext == ".dll")
         {
-            fileName = "powershell.exe";
-            args.AddRange(new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fullExe });
-        }
-        else if (ext is ".cmd" or ".bat")
-        {
-            fileName = "cmd.exe";
-            args.AddRange(new[] { "/c", fullExe });
+            fileName = ResolveHostExecutablePath();
+            args.Add(PluginWorkerRunner.Flag);
+            args.Add(fullExe);
+            if (backend.Args is { Count: > 0 })
+            {
+                args.Add("--");
+                args.AddRange(backend.Args);
+            }
         }
         else
         {
-            fileName = fullExe;
-        }
+            if (ext == ".ps1")
+            {
+                fileName = "powershell.exe";
+                args.AddRange(new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fullExe });
+            }
+            else if (ext is ".cmd" or ".bat")
+            {
+                fileName = "cmd.exe";
+                args.AddRange(new[] { "/c", fullExe });
+            }
+            else
+            {
+                fileName = fullExe;
+            }
 
-        if (backend.Args is { Count: > 0 })
-        {
-            args.AddRange(backend.Args);
+            if (backend.Args is { Count: > 0 })
+            {
+                args.AddRange(backend.Args);
+            }
         }
 
         var psi = new ProcessStartInfo
@@ -245,6 +259,29 @@ public sealed class PluginProcessHost : IDisposable
         psi.Environment["HALODECK_PLUGIN_DATA_DIR"] = plugin.DataDirectory;
         psi.Environment["HALODECK_PLUGIN_API"] = "1";
         return psi;
+    }
+
+    public static string ResolveHostExecutablePath()
+    {
+        string? procPath = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(procPath) &&
+            procPath.EndsWith("HaloDeck.exe", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(procPath))
+        {
+            return procPath;
+        }
+
+        string? asmDir = Path.GetDirectoryName(typeof(PluginProcessHost).Assembly.Location);
+        if (!string.IsNullOrWhiteSpace(asmDir))
+        {
+            string sibling = Path.Combine(asmDir, "HaloDeck.exe");
+            if (File.Exists(sibling))
+            {
+                return sibling;
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(procPath) ? procPath : "HaloDeck.exe";
     }
 
     private sealed class WorkerSession : IDisposable

@@ -173,7 +173,12 @@ jobs:
               if ($csproj) {
                 $backendType = "C# 源码编译"
                 Write-Host "Building backend from source: $($csproj.FullName)"
-                dotnet publish $csproj.FullName -c Release -r win-x64 --self-contained false -o (Join-Path $pluginDir "backend")
+                $isDllBackend = $manifest.backend -and $manifest.backend.executable -and $manifest.backend.executable.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)
+                if ($isDllBackend) {
+                  dotnet publish $csproj.FullName -c Release --self-contained false -p:UseAppHost=false -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $pluginDir "backend")
+                } else {
+                  dotnet publish $csproj.FullName -c Release -r win-x64 --self-contained false -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $pluginDir "backend")
+                }
               } elseif ($manifest.backend -and $manifest.backend.executable) {
                 $backendType = "脚本后端 ($($manifest.backend.executable))"
               }
@@ -186,6 +191,7 @@ jobs:
               Get-ChildItem -Path $pluginDir -Force | Where-Object { $_.Name -notin @('.git','bin','obj') } | ForEach-Object {
                 Copy-Item -Path $_.FullName -Destination (Join-Path $stageInner $_.Name) -Recurse -Force
               }
+              Get-ChildItem -Path $stageInner -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('bin','obj') } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
               $zipOut = Join-Path $env:GITHUB_WORKSPACE ("dist/audited-plugins/$($sub.id)-$($manifest.version).zip")
               Compress-Archive -Path $stageInner -DestinationPath $zipOut -Force

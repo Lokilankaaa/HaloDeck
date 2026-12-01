@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "author.my-plugin",
+  "name": "我的掌机插件 · My Plugin",
+  "version": "1.0.0",
+  "author": "yourname",
+  "category": "utility",
+  "description": "HaloDeck Plugin SDK v1 最小化起步模板（支持双主题、中英双语、440px QAM 与独立 JSON-RPC 后端）。",
+  "homepage": "https://github.com/Lokilankaaa/HaloDeck/blob/main/docs/AI_PLUGIN_GUIDE.md",
+  "minHaloDeckVersion": "0.6.4",
+  "mount": ["console", "qam"],
+  "activation": ["onView"],
+  "entry": "index.html",
+  "backend": {
+    "type": "stdio-jsonrpc",
+    "executable": "backend/worker.ps1",
+    "idleTimeoutSeconds": 300
+  },
+  "permissions": ["storage", "shell:openFolder", "backend"]
+}
