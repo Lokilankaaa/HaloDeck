@@ -132,6 +132,20 @@ public sealed class SettingsStore
 
         string rawOsk = (settings.PreferredOskMode ?? "tabtip").Trim().ToLowerInvariant();
         settings.PreferredOskMode = rawOsk == "osk" ? "osk" : "tabtip";
+        settings.UiLanguage = Services.UiLanguageResolver.NormalizeUiLanguage(settings.UiLanguage);
         settings.OverlayRenderer = Services.RtssOsdFormatter.NormalizeRendererMode(settings.OverlayRenderer);
+
+        settings.Gyro ??= new GyroSettings();
+        Services.GyroSignalProcessor.NormalizeSettings(settings.Gyro);
+
+        settings.PerGameProfiles ??= new(StringComparer.OrdinalIgnoreCase);
+        foreach (var prof in settings.PerGameProfiles.Values)
+        {
+            if (prof is null) continue;
+            prof.GyroModeOverride = Services.GyroSignalProcessor.NormalizeModeOverride(prof.GyroModeOverride);
+            prof.GyroSensitivityScale = (!double.IsFinite(prof.GyroSensitivityScale) || prof.GyroSensitivityScale <= 0.0)
+                ? 1.0
+                : Math.Clamp(prof.GyroSensitivityScale, 0.3, 2.5);
+        }
     }
 }

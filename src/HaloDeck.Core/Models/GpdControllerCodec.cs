@@ -84,6 +84,7 @@ public static class GpdV2PacketCodec
         [0x0068] = "F13（HaloDeck 侧边栏）",
         [0x0069] = "F14（HaloDeck 性能 OSD）",
         [0x006A] = "F15（OptiScaler Insert）",
+        [0x006C] = "F17（体感触发）",
         [0x0049] = "Insert（呼出插件菜单）",
         [0x0046] = "PrintScreen（截图）",
         [0x0029] = "Esc",
@@ -154,6 +155,7 @@ public static class GpdV2PacketCodec
         [0x0069] = "F14 (HaloDeck OSD)",
         [0x006A] = "F15 (OptiScaler 菜单)",
         [0x006B] = "F16 (HaloDeck 主界面)",
+        [0x006C] = "F17 (体感触发)",
         [0x00E0] = "LCtrl",
         [0x00E1] = "LShift (冲刺)",
         [0x00E2] = "LAlt",
@@ -173,7 +175,7 @@ public static class GpdV2PacketCodec
         [0x800F] = "手柄L3", [0x8010] = "手柄R3",
         [0x0008] = "E", [0x0009] = "F", [0x0010] = "M", [0x0015] = "R", [0x0019] = "V",
         [0x002C] = "Space", [0x0049] = "Insert",
-        [0x0068] = "F13", [0x0069] = "F14", [0x006A] = "F15", [0x006B] = "F16",
+        [0x0068] = "F13", [0x0069] = "F14", [0x006A] = "F15", [0x006B] = "F16", [0x006C] = "F17",
         [0x00E0] = "Ctrl", [0x00E1] = "Shift", [0x00E2] = "Alt", [0x00E3] = "Win",
         [0x00E4] = "RCtrl", [0x00E5] = "RShift", [0x00E6] = "RAlt", [0x00E7] = "RWin"
     };

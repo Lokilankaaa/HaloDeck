@@ -90,6 +90,7 @@
     { value: 0x0069, label: "F14 (切换帧率窗)" },
     { value: 0x006A, label: "F15 (超分菜单)" },
     { value: 0x006B, label: "F16 (打开主界面)" },
+    { value: 0x006C, label: "F17 (体感触发 · 零冲突)" },
     { value: 0x0049, label: "Insert (超分菜单)" }
   ];
 
@@ -113,7 +114,8 @@
       { value: 0x0068, label: "F13 侧栏", special: true },
       { value: 0x0069, label: "F14 帧率窗", special: true },
       { value: 0x006A, label: "F15 超分", special: true },
-      { value: 0x006B, label: "F16 主界面", special: true }
+      { value: 0x006B, label: "F16 主界面", special: true },
+      { value: 0x006C, label: "F17 体感", special: true }
     );
 
     const modifiers = [
@@ -149,7 +151,7 @@
     return [
       { title: "字母键 (A–Z)", keys: letters },
       { title: "数字与符号", keys: numbers },
-      { title: "功能键 (F1–F16)", keys: fnKeys },
+      { title: "功能键 (F1–F17)", keys: fnKeys },
       { title: "修饰键", keys: modifiers },
       { title: "控制与方向键", keys: controls }
     ];
@@ -177,6 +179,7 @@
     m.F14 = 0x0069;
     m.F15 = 0x006A;
     m.F16 = 0x006B;
+    m.F17 = 0x006C;
     return m;
   })();
 
@@ -192,7 +195,7 @@
       [0x004F, "→"], [0x0050, "←"], [0x0051, "↓"], [0x0052, "↑"],
       [0x00E0, "Ctrl"], [0x00E1, "Shift"], [0x00E2, "Alt"], [0x00E3, "Win"],
       [0x00E4, "RCtrl"], [0x00E5, "RShift"], [0x00E6, "RAlt"], [0x00E7, "RWin"],
-      [0x0068, "F13"], [0x0069, "F14"], [0x006A, "F15"], [0x006B, "F16"]
+      [0x0068, "F13"], [0x0069, "F14"], [0x006A, "F15"], [0x006B, "F16"], [0x006C, "F17"]
     ]);
     for (let i = 0; i < 26; i++) map.set(0x0004 + i, String.fromCharCode(65 + i));
     for (let i = 1; i <= 9; i++) map.set(0x001E + (i - 1), String(i));
@@ -249,6 +252,30 @@
     { id: "cockpit", shortLabel: "仪表盘", label: "桌面仪表盘风", desc: "顶部实时遥测带 · 三栏高密度参数矩阵" }
   ];
 
+  const UI_LANGUAGES = [
+    { id: "auto", label: "跟随系统", desc: "按 Windows 系统语言自动选择", noI18nLabel: false },
+    { id: "zh-CN", label: "简体中文", desc: "固定显示简体中文界面", noI18nLabel: true },
+    { id: "en-US", label: "English", desc: "Display interface in English", noI18nLabel: true }
+  ];
+
+  function tr(text) {
+    return window.HD_I18N ? window.HD_I18N.tr(text) : String(text ?? "");
+  }
+
+  function localizeSubtree(el, options) {
+    if (el && window.HD_I18N) {
+      window.HD_I18N.localizeElement(el, options);
+    }
+  }
+
+  function syncLanguageDom(pref, sysLang) {
+    if (!window.HD_I18N) return "zh-CN";
+    return window.HD_I18N.setLanguage(
+      pref !== undefined ? pref : (state.snapshot?.settings?.uiLanguage || "auto"),
+      sysLang !== undefined ? sysLang : state.snapshot?.systemLanguage
+    );
+  }
+
   function resolveTdpSceneLabel(w) {
     if (w <= 12) return "长续航";
     if (w <= 20) return "省电模式";
@@ -256,6 +283,37 @@
     if (w <= 50) return "性能模式";
     if (w <= 75) return "满血模式";
     return "极速释放";
+  }
+
+  function getHwProfile() {
+    return state.snapshot?.hardwareProfile || {};
+  }
+
+  function getDisplayModel() {
+    return getHwProfile().displayModel || "GPD WIN 5";
+  }
+
+  function getShortGpuName() {
+    return getHwProfile().shortGpuName || "8060S";
+  }
+
+  function supportsGpdBackKeysUi(gpd) {
+    const hp = getHwProfile();
+    return !!(gpd && gpd.connected) || hp.supportsGpdBackKeys !== false;
+  }
+
+  function isBiosAutoFanMode(hw) {
+    const hp = getHwProfile();
+    return !!hw?.serviceRunning && !hw?.ecReady && hp.supportsEcFan === false;
+  }
+
+  function stopLearnQamCountdown() {
+    if (state.learnQamTimer) {
+      clearInterval(state.learnQamTimer);
+      state.learnQamTimer = null;
+    }
+    state.learningQamKey = false;
+    state.learnQamSecLeft = 0;
   }
 
   const state = {
@@ -275,6 +333,9 @@
     fanNodesOpen: false,
     cpuAdvancedOpen: false,
     controlsAdvancedOpen: false,
+    learningQamKey: false,
+    learnQamSecLeft: 0,
+    learnQamTimer: null,
     mirrorDropdownOpen: false,
     mirrorCustomOpen: false,
     mirrorCustomDraft: "",
@@ -314,6 +375,11 @@
     menuKeyDiagRunning: false,
     menuKeyDiagSecLeft: 0,
     menuKeyDiagReport: null,
+    gyroLive: null,
+    gyroCalibrating: false,
+    gyroRecordingTrigger: false,
+    gyroPollTimer: null,
+    gyroSaveTimer: null,
     lastSyncedGpdSig: "",
     gpdDraft: {
       l4Key: -1,
@@ -466,6 +532,43 @@
       if (typeof count === "number") updateControllerChip(count);
     } else if (name === "gamepadComboRecorded" && Array.isArray(data?.buttons)) {
       finishGamepadComboRecord(data.buttons);
+    } else if (name === "gyroTriggerRecorded" && data) {
+      state.gyroRecordingTrigger = false;
+      if (!data.cancelled && data.activation) {
+        rpc("updateGyroSettings", { activation: data.activation }).then((res) => {
+          if (res?.gyro && state.snapshot?.settings) state.snapshot.settings.gyro = res.gyro;
+          if (res?.gyroStatus && state.snapshot) state.snapshot.gyroStatus = res.gyroStatus;
+          showToast(`已绑定体感触发键：${data.label || data.activation}`, "success");
+          render();
+        }).catch((err) => {
+          showToast(err.message || "绑定触发键失败", "error");
+          render();
+        });
+      } else {
+        showToast("已取消体感触发键录制", "info");
+        render();
+      }
+    } else if (name === "qamKeyLearned" && data) {
+      if (data.rejected) {
+        showToast(data.reason || "该按键暂不可单独绑定，请换用功能键或组合键", "warn");
+        return;
+      }
+      stopLearnQamCountdown();
+      if (data.learned && data.displayText) {
+        if (state.snapshot?.settings) {
+          state.snapshot.settings.qamHotkey = {
+            modifiers: data.modifiers || 0,
+            virtualKey: data.virtualKey || 0,
+            displayText: data.displayText
+          };
+        }
+        showToast(`已绑定本机侧栏快捷键：${data.displayText}`, "success");
+      } else if (data.timedOut) {
+        showToast("学习快捷键超时（6 秒内未检测到有效按键）", "info");
+      } else {
+        showToast("已取消侧栏快捷键学习", "info");
+      }
+      render();
     } else if (name === "gamepadAction" && data?.action) {
       const expectedTarget = IS_QAM ? "qam" : "console";
       if (!data.target || data.target === expectedTarget) {
@@ -559,6 +662,7 @@
     topVerBtn.title = hasUpd
       ? `发现新版本 v${upd.latestVersion}，点击前往「设置 → 更新与诊断」`
       : `当前版本 v${curVer}，点击前往「设置 → 更新与诊断」`;
+    localizeSubtree(topVerBtn, { cacheOriginal: true });
   }
 
   function formatRefreshTag(sys) {
@@ -988,17 +1092,18 @@
     if (topSysLabel) {
       const hzShort = sys.isDynamicRefreshRate ? `动态${sys.refreshRateHz || 120}Hz` : `${sys.refreshRateHz || "--"}Hz`;
       topSysLabel.textContent = `${hzShort} · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC直供"}`;
+      localizeSubtree(topSysLabel, { cacheOriginal: true });
     }
 
     const dispRefreshSub = document.getElementById("dispRefreshSub");
     if (dispRefreshSub) {
-      dispRefreshSub.textContent = `${formatRefreshTag(sys)}${sys.dynamicRefreshSupported ? " · VRR 自适应" : ""}`;
+      dispRefreshSub.textContent = tr(`${formatRefreshTag(sys)}${sys.dynamicRefreshSupported ? " · VRR 自适应" : ""}`);
     }
 
     const ckFps = document.getElementById("ckFps");
-    if (ckFps) ckFps.textContent = sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待机";
+    if (ckFps) ckFps.textContent = tr(sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待机");
     const ckFpsSub = document.getElementById("ckFpsSub");
-    if (ckFpsSub) ckFpsSub.textContent = sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : "DX12/VK 就绪";
+    if (ckFpsSub) ckFpsSub.textContent = tr(sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : "DX12/VK 就绪");
     const ckTemp = document.getElementById("ckTemp");
     if (ckTemp) ckTemp.textContent = `C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°`;
     const ckCpuSub = document.getElementById("ckCpuSub");
@@ -1006,7 +1111,7 @@
     const ckGpuClk = document.getElementById("ckGpuClk");
     if (ckGpuClk) ckGpuClk.textContent = `${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz`;
     const ckVramSub = document.getElementById("ckVramSub");
-    if (ckVramSub) ckVramSub.textContent = `显存 ${vramUsedGb}/${vramTotalGb}G`;
+    if (ckVramSub) ckVramSub.textContent = tr(`显存 ${vramUsedGb}/${vramTotalGb}G`);
     const ckApuBar = document.getElementById("ckApuBar");
     if (ckApuBar) ckApuBar.style.width = `${Math.max(4, Math.min(100, ((sys.apuPowerWatts || 0) / Math.max(15, curTdp)) * 100)).toFixed(0)}%`;
     const ckGpuBar = document.getElementById("ckGpuBar");
@@ -1021,48 +1126,49 @@
 
     const qamDispSummary = document.getElementById("qamDispSummary");
     if (qamDispSummary) {
-      qamDispSummary.textContent = `${formatRefreshTag(sys)} · ${formatResShort(`${sys.screenWidth}x${sys.screenHeight}`)}`;
+      qamDispSummary.textContent = tr(`${formatRefreshTag(sys)} · ${formatResShort(`${sys.screenWidth}x${sys.screenHeight}`)}`);
     }
 
     const pfModeBadge = document.getElementById("pfModeBadge");
     if (pfModeBadge) {
-      pfModeBadge.textContent = pfUi.modeText;
+      pfModeBadge.textContent = tr(pfUi.modeText);
       pfModeBadge.className = `hh-card-badge ${pfUi.modeClass}`.trim();
     }
 
     const pfApuVal = document.getElementById("pfApuVal");
-    if (pfApuVal) pfApuVal.textContent = pfUi.apuPowerText;
+    if (pfApuVal) pfApuVal.textContent = tr(pfUi.apuPowerText);
 
     const pfApuSub = document.getElementById("pfApuSub");
     if (pfApuSub) pfApuSub.textContent = `GPU ${sys.gpuUsagePercent || 0}% · CPU ${sys.cpuTempC || "--"}° / GPU ${sys.gpuTempC || "--"}°C`;
 
     const pfSysVal = document.getElementById("pfSysVal");
-    if (pfSysVal) pfSysVal.textContent = pfUi.sysVal;
+    if (pfSysVal) pfSysVal.textContent = tr(pfUi.sysVal);
 
     const pfSysSub = document.getElementById("pfSysSub");
-    if (pfSysSub) pfSysSub.textContent = pfUi.sysSub;
+    if (pfSysSub) pfSysSub.textContent = tr(pfUi.sysSub);
 
     const pfBatVal = document.getElementById("pfBatVal");
     if (pfBatVal) {
-      pfBatVal.textContent = pfUi.batVal;
+      pfBatVal.textContent = tr(pfUi.batVal);
       pfBatVal.classList.toggle("warn-amber", !!pfUi.batWarn);
     }
 
     const pfBatSub = document.getElementById("pfBatSub");
-    if (pfBatSub) pfBatSub.textContent = pfUi.batSub;
+    if (pfBatSub) pfBatSub.textContent = tr(pfUi.batSub);
 
     const pfEtaVal = document.getElementById("pfEtaVal");
-    if (pfEtaVal) pfEtaVal.textContent = pfUi.etaVal;
+    if (pfEtaVal) pfEtaVal.textContent = tr(pfUi.etaVal);
 
     const pfEtaSub = document.getElementById("pfEtaSub");
-    if (pfEtaSub) pfEtaSub.textContent = pfUi.etaSub;
+    if (pfEtaSub) pfEtaSub.textContent = tr(pfUi.etaSub);
 
+    const biosAutoFan = isBiosAutoFanMode(hw);
     const fanRpmBadge = document.getElementById("fanRpmBadge");
     if (fanRpmBadge) {
       const pwmPct = hw.appliedFanPwm > 0 ? Math.round((hw.appliedFanPwm / 244) * 100) : 0;
-      fanRpmBadge.textContent = hw.ecReady && hw.fanRpm > 0
+      fanRpmBadge.textContent = tr(hw.ecReady && hw.fanRpm > 0
         ? `${hw.fanRpm} RPM · PWM ${pwmPct}%`
-        : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权");
+        : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权")));
     }
 
     const pmReadback = document.getElementById("pmReadbackLine");
@@ -1070,7 +1176,7 @@
       if (hw.hwStapmLimitWatts != null) {
         const sStr = hw.hwSlowLimitWatts != null ? hw.hwSlowLimitWatts.toFixed(1) : "--";
         const fStr = hw.hwFastLimitWatts != null ? hw.hwFastLimitWatts.toFixed(1) : "--";
-        pmReadback.textContent = `PM 实读 (${hw.pmTableVersion || "SMU"})：SPL ${hw.hwStapmLimitWatts.toFixed(1)}W · sPPT ${sStr}W · fPPT ${fStr}W`;
+        pmReadback.textContent = tr(`PM 实读 (${hw.pmTableVersion || "SMU"})：SPL ${hw.hwStapmLimitWatts.toFixed(1)}W · sPPT ${sStr}W · fPPT ${fStr}W`);
       }
     }
 
@@ -1088,7 +1194,7 @@
 
     const setEl = (id, text) => {
       const el = document.getElementById(id);
-      if (el) el.textContent = text;
+      if (el) el.textContent = tr(text);
     };
 
     setEl("kpiFps", fpsText);
@@ -1111,7 +1217,7 @@
     setEl("bentoLiveFps", sys.currentFps > 0 ? `${sys.currentFps} FPS` : "桌面待命");
     setEl("bentoLiveTemp", `C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°`);
     setEl("bentoLiveGpu", `${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz`);
-    setEl("bentoLiveFan", hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (hw.serviceRunning ? "自动温控" : "待授权"));
+    setEl("bentoLiveFan", hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权")));
 
     // QAM live tiles & monitor grid
     setEl("qamStripApu", sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)}W / ${state.snapshot?.settings?.currentTdpWatts || 40}W` : "--W");
@@ -1285,7 +1391,10 @@
     document.body.dataset.theme = norm;
     const found = UI_THEMES.find((t) => t.id === norm) || UI_THEMES[0];
     const lbl = document.getElementById("topThemeLabel");
-    if (lbl) lbl.textContent = found.shortLabel;
+    if (lbl) {
+      lbl.textContent = found.shortLabel;
+      localizeSubtree(lbl, { cacheOriginal: true });
+    }
   }
 
   function syncLayoutDom(rawLayout) {
@@ -1293,7 +1402,10 @@
     document.body.dataset.layout = norm;
     const found = UI_LAYOUTS.find((l) => l.id === norm) || UI_LAYOUTS[0];
     const lbl = document.getElementById("topLayoutLabel");
-    if (lbl) lbl.textContent = found.shortLabel;
+    if (lbl) {
+      lbl.textContent = found.shortLabel;
+      localizeSubtree(lbl, { cacheOriginal: true });
+    }
   }
 
   const PLUGIN_THEME_VAR_ALLOWLIST = [
@@ -1361,6 +1473,7 @@
 
   function applySnapshot(snap) {
     state.snapshot = snap;
+    syncLanguageDom(snap?.settings?.uiLanguage || "auto", snap?.systemLanguage);
     syncThemeDom(snap?.settings?.uiTheme || "aurora");
     applyPluginThemeOverride(snap?.activePluginTheme || null);
     syncLayoutDom(snap?.settings?.uiLayout || "bento");
@@ -1375,10 +1488,10 @@
     }
     updateControllerChip(snap?.connectedControllers || 0);
     patchLiveTelemetryDom(snap?.systemControl);
-    if (snap?.hardwareProfile?.deviceName) {
+    if (snap?.hardwareProfile) {
       const el = document.getElementById("deviceTag");
-      const curVer = snap?.appVersion || "0.6.2";
-      if (el) el.textContent = `GPD WIN 5 · v${curVer}`;
+      const subtitle = snap.hardwareProfile.headerSubtitle || `${getDisplayModel()} · ${getShortGpuName()}`;
+      if (el) el.textContent = subtitle;
     }
     if (state.isDraggingRange || Date.now() < state.dragCooldownUntil) {
       state.pendingSnapshot = snap;
@@ -1393,6 +1506,7 @@
     if (!chip || !label) return;
     chip.classList.toggle("connected", count > 0);
     label.textContent = count > 0 ? `已连接手柄 (${count})` : "键鼠 / 触摸";
+    localizeSubtree(label, { cacheOriginal: true });
   }
 
   function showToast(message, kind = "info") {
@@ -1400,7 +1514,7 @@
     if (!stack) return;
     const el = document.createElement("div");
     el.className = `toast-item ${kind}`;
-    el.textContent = message;
+    el.textContent = tr(message);
     stack.appendChild(el);
     setTimeout(() => el.remove(), 3400);
   }
@@ -1825,10 +1939,17 @@
       </div>
     `;
 
+    const hp = getHwProfile();
+    const shortGpu = getShortGpuName();
+    const biosAutoFan = isBiosAutoFanMode(hw);
+    const dmiBoard = hp.dmiBoard || "";
+    const biosFanNoteText = dmiBoard
+      ? `当前主板（${dmiBoard}）已安全保持 BIOS 自动温控，可复制诊断提交适配`
+      : "当前主板已安全保持 BIOS 自动温控，可复制诊断提交适配";
     const pwmPctNow = hw.appliedFanPwm > 0 ? Math.round((hw.appliedFanPwm / 244) * 100) : 0;
     const fanBadgeText = hw.ecReady && hw.fanRpm > 0
       ? `${hw.fanRpm} RPM`
-      : (hw.serviceRunning ? "SMU 就绪" : "待授权");
+      : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "SMU 就绪" : "待授权"));
     const boostMode = sys.cpuBoostMode || "off";
     const boostBadgeText = boostMode === "off" ? "已关睿频" : (boostMode === "efficient" ? "智能平衡" : "积极满血");
     const savedProfileCount = Object.values(perGameProfiles).filter((p) => p && p.enabled).length;
@@ -1886,7 +2007,7 @@
 
             <div class="ck-cell">
               <div class="ck-cell-top">
-                <span class="ck-label">8060S 核显频率</span>
+                <span class="ck-label">${esc(shortGpu)} 核显频率</span>
                 <span id="ckVramSub" class="ck-mini-sub">显存 ${vramUsedGb}/${vramTotalGb}G</span>
               </div>
               <strong id="ckGpuClk" class="ck-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
@@ -1905,7 +2026,7 @@
             <div class="ck-cell">
               <div class="ck-cell-top">
                 <span class="ck-label">双风扇转速</span>
-                <span class="ck-mini-sub">${esc(formatFanModeLabel(settings.fanMode))}</span>
+                <span class="ck-mini-sub">${esc(biosAutoFan ? "BIOS 自动温控" : formatFanModeLabel(settings.fanMode))}</span>
               </div>
               <strong id="fanRpmBadge" class="ck-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : fanBadgeText}</strong>
               <div class="ck-meter"><div id="ckFanBar" class="ck-meter-fill teal" style="width:${fanBarPct}%;"></div></div>
@@ -2031,20 +2152,26 @@
                 <div class="ck-widget-head">
                   <div style="display:flex;align-items:center;gap:6px;">
                     <span>风扇控制</span>
-                    <span class="hh-card-badge live">${curTempEval}°C → ${fanMode === "manual" ? `${manualFanPct}%` : `${curveEvalPct}%`}</span>
+                    <span class="hh-card-badge ${biosAutoFan ? "" : "live"}">${biosAutoFan ? "BIOS 自动温控" : `${curTempEval}°C → ${fanMode === "manual" ? `${manualFanPct}%` : `${curveEvalPct}%`}`}</span>
                   </div>
                   <div class="seg-group compact">
                     ${[
                       { value: "auto", label: "自动静音" },
                       { value: "curve", label: "温控曲线" },
                       { value: "manual", label: "手动定速" }
-                    ].map((opt) => `
-                      <button class="seg-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                    `).join("")}
+                    ].map((opt) => {
+                      const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                      const softDis = biosAutoFan && opt.value !== "auto";
+                      return `
+                        <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                      `;
+                    }).join("")}
                   </div>
                 </div>
 
-                ${fanMode === "manual" ? `
+                ${biosAutoFan ? `
+                  <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
+                ` : (fanMode === "manual" ? `
                   <div class="ck-fan-manual-body">
                     <div style="display:flex;align-items:center;gap:6px;">
                       <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
@@ -2069,7 +2196,7 @@
                       ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
                     </div>
                   </div>
-                `}
+                `)}
               </div>
             </section>
 
@@ -2218,12 +2345,12 @@
                   <strong id="bentoLiveTemp" class="bento-tele-val">C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°</strong>
                 </div>
                 <div class="bento-tele-cell">
-                  <span class="bento-tele-label">8060S 核显</span>
+                  <span class="bento-tele-label">${esc(shortGpu)} 核显</span>
                   <strong id="bentoLiveGpu" class="bento-tele-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
                 </div>
                 <div class="bento-tele-cell">
                   <span class="bento-tele-label">双风扇转速</span>
-                  <strong id="bentoLiveFan" class="bento-tele-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (hw.serviceRunning ? "自动温控" : "待授权")}</strong>
+                  <strong id="bentoLiveFan" class="bento-tele-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权"))}</strong>
                 </div>
               </div>
             </section>
@@ -2373,7 +2500,7 @@
                 ], boostMode, "compact")}
               </div>
 
-              <div class="bento-ctrl-row">
+              <div class="bento-ctrl-row ${biosAutoFan || fanMode === "manual" ? "has-subnote" : ""}">
                 <div class="bento-ctrl-meta">
                   <span class="bento-ctrl-title">风扇控制</span>
                   <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${fanBadgeText}</span>
@@ -2383,18 +2510,24 @@
                     { value: "auto", label: "自动静音" },
                     { value: "curve", label: "温控曲线" },
                     { value: "manual", label: "手动定速" }
-                  ].map((opt) => `
-                    <button class="seg-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                  `).join("")}
+                  ].map((opt) => {
+                    const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                    const softDis = biosAutoFan && opt.value !== "auto";
+                    return `
+                      <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                    `;
+                  }).join("")}
                 </div>
-                ${fanMode === "manual" ? `
+                ${biosAutoFan ? `
+                  <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
+                ` : (fanMode === "manual" ? `
                   <div style="display:flex;align-items:center;gap:6px;margin-top:6px;">
                     <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
                     <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
                     <strong id="fanManualVal" style="font-size:12px;min-width:34px;text-align:right;">${manualFanPct}%</strong>
                     <button id="btnFanPctInc" class="step-btn" data-focusable="true">+5%</button>
                   </div>
-                ` : ""}
+                ` : "")}
               </div>
             </section>
 
@@ -2442,6 +2575,13 @@
       ? `${sys.frameTimeMs.toFixed(1)} ms · ETW 无钩子`
       : (daemonVer >= 3 ? "DX11 / DX12 / Vulkan 就绪" : "升级硬件服务 v4 解锁");
 
+    const hp = getHwProfile();
+    const shortGpu = getShortGpuName();
+    const biosAutoFan = isBiosAutoFanMode(hw);
+    const dmiBoard = hp.dmiBoard || "";
+    const biosFanNoteText = dmiBoard
+      ? `当前主板（${dmiBoard}）已安全保持 BIOS 自动温控，可复制诊断提交适配`
+      : "当前主板已安全保持 BIOS 自动温控，可复制诊断提交适配";
     const curTdp = settings.currentTdpWatts || 40;
     const fanMode = normalizeFanModeUi(settings.fanMode);
     const manualFanPct = settings.manualFanPercent || 55;
@@ -2480,7 +2620,7 @@
           <div class="hh-card">
             <div class="hh-card-head">
               <span class="hh-card-title">风扇温控曲线</span>
-              <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM · PWM ${pwmPctNow}%` : "EC 待命"}</span>
+              <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM · PWM ${pwmPctNow}%` : (biosAutoFan ? "BIOS 自动温控" : "EC 待命")}</span>
             </div>
 
             <div class="fan-mode-pills" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:8px;">
@@ -2488,10 +2628,15 @@
                 { value: "auto", label: "EC 自动静音" },
                 { value: "curve", label: "温度曲线" },
                 { value: "manual", label: "手动定速 %" }
-              ].map((opt) => `
-                <button class="pill-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-              `).join("")}
+              ].map((opt) => {
+                const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                const softDis = biosAutoFan && opt.value !== "auto";
+                return `
+                  <button class="pill-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                `;
+              }).join("")}
             </div>
+            ${biosAutoFan ? `<div class="bios-fan-note" style="margin-bottom:8px;">${esc(biosFanNoteText)}</div>` : ""}
 
             ${fanMode === "manual" ? `
               <div class="fan-direct-box is-active">
@@ -2562,7 +2707,7 @@
               <div class="cw-row" style="min-height:46px;padding:9px 12px;">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">CPU 睿频模式</span>
-                  <span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 8060S 核显</span>
+                  <span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 ${esc(shortGpu)} 核显</span>
                 </div>
                 ${renderSegmented("data-cpu-boost", [
                   { value: "off", label: "关闭睿频" },
@@ -2639,7 +2784,7 @@
             <span id="kpiApuSub" class="mon-kpi-sub">设定 ${curTdp}W · ${hw.hwStapmLimitWatts != null ? `PM ${hw.hwStapmLimitWatts.toFixed(0)}W` : "ADL2"}</span>
           </div>
           <div class="mon-kpi-card">
-            <span class="pf-label">8060S 负载与频率</span>
+            <span class="pf-label">${esc(shortGpu)} 负载与频率</span>
             <span id="kpiGpuLoad" class="mon-kpi-val">${sys.gpuUsagePercent || 0}%</span>
             <span id="kpiGpuSub" class="mon-kpi-sub">${sys.gfxClockMhz || 0} MHz · 显存 ${sys.memClockMhz || 0} MHz</span>
           </div>
@@ -2862,6 +3007,372 @@
     ].join("\n");
   }
 
+  function getGyroSettings() {
+    const raw = state.snapshot?.settings?.gyro || {};
+    const mode = String(raw.mode || "off").toLowerCase();
+    let activation = String(raw.activation || "lt").trim();
+    let triggerBehavior = String(raw.triggerBehavior || "hold").toLowerCase();
+    if (activation.toLowerCase() === "lt_pause") {
+      activation = "lt";
+      triggerBehavior = "hold_pause";
+    }
+    if (!activation.toLowerCase().startsWith("vk:")) {
+      activation = activation.toLowerCase();
+    } else {
+      const hex = activation.slice(3).replace(/^0x/i, "").toUpperCase();
+      activation = `vk:0x${hex.padStart(2, "0")}`;
+    }
+    if (!["hold", "hold_pause", "toggle"].includes(triggerBehavior)) triggerBehavior = "hold";
+    const sensX = Math.max(0.1, Math.min(5.0, Number(raw.sensitivityX ?? 1.0) || 1.0));
+    const sensY = Math.max(0.1, Math.min(5.0, Number(raw.sensitivityY ?? sensX) || sensX));
+    return {
+      mode,
+      mouseEnabled: mode === "mouse" || mode === "both",
+      dsuEnabled: mode === "dsu" || mode === "both",
+      triggerBehavior,
+      activation,
+      horizontalAxis: String(raw.horizontalAxis || "yaw").toLowerCase(),
+      sensitivityX: sensX,
+      sensitivityY: sensY,
+      deadzoneDegPerSec: Math.max(0, Math.min(5.0, Number(raw.deadzoneDegPerSec ?? 0.8) || 0)),
+      smoothing: Math.max(0, Math.min(0.85, Number(raw.smoothing ?? 0.25) || 0)),
+      invertX: !!raw.invertX,
+      invertY: !!raw.invertY,
+      swapXY: raw.swapXY !== false,
+      dsuPort: Math.max(1024, Math.min(65535, Number(raw.dsuPort || 26760) || 26760)),
+      biasX: Number(raw.biasX || 0),
+      biasY: Number(raw.biasY || 0),
+      biasZ: Number(raw.biasZ || 0)
+    };
+  }
+
+  function composeGyroMode(mouseEnabled, dsuEnabled) {
+    if (mouseEnabled && dsuEnabled) return "both";
+    if (mouseEnabled) return "mouse";
+    if (dsuEnabled) return "dsu";
+    return "off";
+  }
+
+  function formatGyroTriggerLabel(activation) {
+    const act = String(activation || "lt").trim();
+    if (/^vk:/i.test(act)) {
+      const vk = parseInt(act.slice(3), 16);
+      if (!Number.isFinite(vk)) return act;
+      if (vk === 0x80) return "F17 (背键)";
+      if (vk >= 0x70 && vk <= 0x87) return `F${vk - 0x6F}`;
+      if (vk >= 0x41 && vk <= 0x5A) return String.fromCharCode(vk);
+      if (vk >= 0x30 && vk <= 0x39) return String.fromCharCode(vk);
+      const vkMap = {
+        0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x14: "CapsLock",
+        0x20: "Space", 0x21: "PgUp", 0x22: "PgDn", 0x23: "End", 0x24: "Home",
+        0x25: "←", 0x26: "↑", 0x27: "→", 0x28: "↓", 0x2C: "PrtSc",
+        0x2D: "Insert", 0x2E: "Delete", 0x5B: "LWin", 0x5C: "RWin",
+        0xA0: "LShift", 0xA1: "RShift", 0xA2: "LCtrl", 0xA3: "RCtrl",
+        0xA4: "LAlt", 0xA5: "RAlt"
+      };
+      return vkMap[vk] || `VK 0x${vk.toString(16).toUpperCase().padStart(2, "0")}`;
+    }
+    const padMap = {
+      always: "常开", lt: "LT", rt: "RT", lb: "LB", rb: "RB",
+      ls: "L3", rs: "R3", a: "手柄 A", b: "手柄 B", x: "手柄 X", y: "手柄 Y",
+      start: "Start", back: "Back", dpad_up: "十字 ↑", dpad_down: "十字 ↓",
+      dpad_left: "十字 ←", dpad_right: "十字 →"
+    };
+    return padMap[act.toLowerCase()] || act.toUpperCase();
+  }
+
+  function formatGyroBehaviorLabel(behavior, compact = false) {
+    if (behavior === "hold_pause") return compact ? "按住暂停" : "按住暂停";
+    if (behavior === "toggle") return compact ? "单按开关" : "单按开关";
+    return compact ? "按住开启" : "按住开启";
+  }
+
+  function detectBackButtonF17Slot(gpd, draft) {
+    const l4 = (draft?.l4Key != null && draft.l4Key >= 0 ? draft.l4Key : (gpd?.l4KeyCode ?? gpd?.l4Key)) || 0;
+    const r4 = (draft?.r4Key != null && draft.r4Key >= 0 ? draft.r4Key : (gpd?.r4KeyCode ?? gpd?.r4Key)) || 0;
+    if (l4 === 0x006C && r4 === 0x006C) return "L4/R4";
+    if (l4 === 0x006C) return "L4";
+    if (r4 === 0x006C) return "R4";
+    return null;
+  }
+
+  function formatGyroSensorBadge(status) {
+    if (!status?.sensorAvailable) return { text: "未检测到传感器", live: false };
+    const name = String(status.sensorName || "");
+    const model = /BMI260/i.test(name) ? "BMI260" : (/BMI160/i.test(name) ? "BMI160" : "IMU");
+    return { text: `${model} · 就绪`, live: true };
+  }
+
+  function formatSignedDegPerSec(val) {
+    const num = Number(val) || 0;
+    const absText = Math.abs(num).toFixed(1);
+    return `${num >= 0 ? "+" : "−"}${absText}°/s`;
+  }
+
+  function resolveGyroLiveSummary(gyro, live, st) {
+    const isCal = !!(live?.isCalibrating || st?.isCalibrating || state.gyroCalibrating);
+    if (isCal) {
+      const pct = Math.round(((live?.calibrationProgress ?? st?.calibrationProgress ?? 0) || 0) * 100);
+      return { text: `校准中 ${pct}%`, live: true, warn: false };
+    }
+    if (!gyro.mouseEnabled && gyro.dsuEnabled) {
+      const listening = !!(live?.dsuListening ?? st?.dsuListening);
+      return { text: listening ? "DSU 广播中" : "DSU 待命", live: listening, warn: false };
+    }
+    if (live?.pausedByUiFocus) {
+      return { text: "界面聚焦已暂停 · 切回游戏/桌面生效", live: false, warn: true };
+    }
+    if (live?.mouseOutputActive) {
+      return { text: gyro.triggerBehavior === "toggle" ? "单按已激活" : "体感瞄准激活", live: true, warn: false };
+    }
+    if (gyro.activation === "always") return { text: "常开输出中", live: true, warn: false };
+    if (gyro.triggerBehavior === "toggle") return { text: "待单按切换", live: false, warn: false };
+    if (gyro.triggerBehavior === "hold_pause") return { text: "已暂停输出", live: false, warn: false };
+    return { text: "待触发键按下", live: false, warn: false };
+  }
+
+  function patchGyroLiveDom(live) {
+    if (!live) return;
+    const yawEl = document.getElementById("gyroLiveYaw");
+    const pitchEl = document.getElementById("gyroLivePitch");
+    const rollEl = document.getElementById("gyroLiveRoll");
+    if (yawEl) yawEl.textContent = formatSignedDegPerSec(live.yawDegPerSec);
+    if (pitchEl) pitchEl.textContent = formatSignedDegPerSec(live.pitchDegPerSec);
+    if (rollEl) rollEl.textContent = formatSignedDegPerSec(live.rollDegPerSec);
+
+    const gyro = getGyroSettings();
+    const actBadge = document.getElementById("gyroLiveActBadge");
+    if (actBadge) {
+      const info = resolveGyroLiveSummary(gyro, live, state.snapshot?.gyroStatus);
+      actBadge.textContent = tr(info.text);
+      actBadge.classList.toggle("live", info.live);
+      actBadge.classList.toggle("warn", !!info.warn);
+    }
+
+    const dsuLine = document.getElementById("gyroDsuLineText");
+    if (dsuLine) {
+      const port = live.dsuPort || gyro.dsuPort || 26760;
+      const clients = live.dsuClientCount || 0;
+      dsuLine.textContent = tr(live.dsuError
+        ? `端口异常：${live.dsuError}`
+        : `UDP 127.0.0.1:${port} · ${live.dsuListening ? "已监听" : "待命"} · ${clients} 客户端`);
+    }
+
+    const calBtn = document.getElementById("btnGyroCalibrate");
+    if (calBtn && (live.isCalibrating || state.gyroCalibrating)) {
+      const pct = Math.round((live.calibrationProgress || 0) * 100);
+      calBtn.textContent = tr(`校准中 ${pct}%...`);
+    }
+  }
+
+  function shouldPollGyroLive() {
+    if (typeof document !== "undefined" && document.hidden) return false;
+    const gyro = getGyroSettings();
+    if (!gyro.mouseEnabled && !gyro.dsuEnabled) return false;
+    if (IS_QAM) return state.qamTab === "controls";
+    return state.tab === "controls" && (SETTINGS_SUB_TABS.includes(state.settingsSubTab) ? state.settingsSubTab : "gamepad") === "gamepad";
+  }
+
+  function syncGyroLivePolling() {
+    const active = shouldPollGyroLive();
+    if (!active) {
+      if (state.gyroPollTimer) {
+        clearInterval(state.gyroPollTimer);
+        state.gyroPollTimer = null;
+      }
+      return;
+    }
+    if (state.gyroPollTimer) return;
+
+    const tick = async () => {
+      if (!shouldPollGyroLive()) {
+        syncGyroLivePolling();
+        return;
+      }
+      try {
+        const reading = await rpc("getGyroLiveReading");
+        if (reading) {
+          state.gyroLive = reading;
+          patchGyroLiveDom(reading);
+        }
+      } catch {
+        // Ignore transient bridge polling timeouts while UI transitions
+      }
+    };
+    tick();
+    state.gyroPollTimer = setInterval(tick, 120);
+  }
+
+  function renderGyroConsoleCard(gyro, status, live, gpd, draft) {
+    const mouseOn = gyro.mouseEnabled;
+    const dsuOn = gyro.dsuEnabled;
+    const anyOn = mouseOn || dsuOn;
+    const sensorBadge = formatGyroSensorBadge(status);
+    const ratioPct = Math.round(Math.max(0.4, Math.min(1.6, gyro.sensitivityY / Math.max(0.1, gyro.sensitivityX))) * 100);
+    const smoothPct = Math.round(gyro.smoothing * 100);
+    const liveData = live || {};
+    const liveState = resolveGyroLiveSummary(gyro, liveData, status);
+    const port = status?.dsuPort || gyro.dsuPort || 26760;
+    const dsuListening = !!(liveData.dsuListening ?? status?.dsuListening);
+    const dsuClients = liveData.dsuClientCount ?? status?.dsuClientCount ?? 0;
+    const dsuErr = liveData.dsuError || status?.dsuError || "";
+    const f17Slot = detectBackButtonF17Slot(gpd, draft);
+    const triggerLabel = formatGyroTriggerLabel(gyro.activation);
+    const isAlways = gyro.activation === "always";
+
+    return `
+      <div class="hh-card gyro-card ${!anyOn ? "is-off" : "is-on"}">
+        <div class="gyro-head-row">
+          <div class="gyro-title-wrap">
+            <span class="hh-card-title">体感陀螺仪</span>
+            <span class="hh-card-badge ${sensorBadge.live ? "live" : ""}">${esc(sensorBadge.text)}</span>
+          </div>
+          ${anyOn ? `<span class="cw-row-sub">零驱动直读机身 IMU · 参数实时生效</span>` : ""}
+        </div>
+
+        <div class="cw-group gyro-toggle-group">
+          <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+            <div class="cw-row-copy">
+              <span class="cw-row-title">体感模拟鼠标</span>
+              <span class="cw-row-sub">给 PC 游戏用：转动掌机模拟鼠标微调准星，关闭时不占资源</span>
+            </div>
+            ${renderSwitch("swGyroMouse", mouseOn)}
+          </div>
+          <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+            <div class="cw-row-copy">
+              <span class="cw-row-title">模拟器体感服务 (DSU)</span>
+              <span class="cw-row-sub">给 Switch / WiiU 模拟器用（Ryujinx / Yuzu / Cemu / Dolphin）：通过本地 UDP 26760 输出 6 轴体感，不会移动鼠标</span>
+            </div>
+            ${renderSwitch("swGyroDsu", dsuOn)}
+          </div>
+        </div>
+
+        ${anyOn ? `
+          <div class="gyro-expand-body">
+            ${mouseOn ? `
+              <div class="gyro-row-block">
+                <div class="gyro-behavior-row">
+                  <div class="gyro-axis-left">
+                    <span class="gyro-mini-label">触发方式</span>
+                    ${renderSegmented("data-gyro-behavior", [
+                      { value: "hold", label: "按住开启" },
+                      { value: "hold_pause", label: "按住暂停" },
+                      { value: "toggle", label: "单按开关" }
+                    ], gyro.triggerBehavior, "compact")}
+                  </div>
+                  <div class="gyro-custom-bind-wrap">
+                    <span class="gyro-mini-label">当前触发键</span>
+                    <span class="keycap-pill gyro-keycap">${esc(triggerLabel)}</span>
+                    <button id="btnRecordGyroTrigger" class="btn btn-sm ${state.gyroRecordingTrigger ? "btn-primary gyro-rec-active" : ""}" data-focusable="true">${state.gyroRecordingTrigger ? "请按手柄或键盘键... (Esc取消)" : "录制按键"}</button>
+                    ${gyro.activation !== "lt" ? `<button id="btnResetGyroTrigger" class="btn btn-sm" data-focusable="true" title="重置为 LT">重置</button>` : ""}
+                  </div>
+                </div>
+
+                <div class="gyro-preset-bar">
+                  <span class="gyro-mini-label">快捷预设</span>
+                  <div class="gyro-preset-pills">
+                    ${[
+                      { value: "lt", label: "LT" },
+                      { value: "rt", label: "RT" },
+                      { value: "lb", label: "LB" },
+                      { value: "rb", label: "RB" },
+                      { value: "always", label: "常开（无需按键）" }
+                    ].map((opt) => `
+                      <button class="pill-btn small ${gyro.activation === opt.value ? "active" : ""}" data-gyro-act="${opt.value}" data-focusable="true">${esc(opt.label)}</button>
+                    `).join("")}
+                    ${f17Slot ? `
+                      <button class="pill-btn small gyro-f17-pill ${gyro.activation === "vk:0x80" ? "active" : ""}" data-gyro-act="vk:0x80" data-focusable="true">${esc(f17Slot)} · F17</button>
+                    ` : ""}
+                  </div>
+                </div>
+
+                <span class="cw-row-sub">${f17Slot
+                  ? `已检测到 ${esc(f17Slot)} 背键绑定 F17（零冲突专用键），可直接一键选用或录制任意手柄 / 键盘键${isAlways ? "；当前为常开输出模式" : ""}`
+                  : "支持录制任意手柄键或键盘键（含 F1–F24 / Shift 等）；推荐在上方 L4 / R4 背键绑定「F17 体感触发」"}</span>
+              </div>
+
+              <div class="gyro-slider-grid">
+                <div class="gyro-slider-cell">
+                  <div class="gyro-slider-label">
+                    <span>灵敏度</span>
+                    <strong id="gyroSensVal">${gyro.sensitivityX.toFixed(2)}×</strong>
+                  </div>
+                  <input id="gyroSensRange" class="hh-range gyro-range" type="range" min="0.2" max="3.5" step="0.05" value="${gyro.sensitivityX.toFixed(2)}" style="--pct:${(((gyro.sensitivityX - 0.2) / 3.3) * 100).toFixed(1)}%;" aria-label="陀螺仪灵敏度" />
+                </div>
+                <div class="gyro-slider-cell">
+                  <div class="gyro-slider-label">
+                    <span>竖轴比例</span>
+                    <strong id="gyroRatioVal">${ratioPct}%</strong>
+                  </div>
+                  <input id="gyroRatioRange" class="hh-range gyro-range" type="range" min="0.4" max="1.6" step="0.05" value="${(ratioPct / 100).toFixed(2)}" style="--pct:${(((ratioPct / 100 - 0.4) / 1.2) * 100).toFixed(1)}%;" aria-label="陀螺仪竖轴比例" />
+                </div>
+                <div class="gyro-slider-cell">
+                  <div class="gyro-slider-label">
+                    <span>平滑滤波</span>
+                    <strong id="gyroSmoothVal">${smoothPct}%</strong>
+                  </div>
+                  <input id="gyroSmoothRange" class="hh-range gyro-range" type="range" min="0" max="0.85" step="0.05" value="${gyro.smoothing.toFixed(2)}" style="--pct:${((gyro.smoothing / 0.85) * 100).toFixed(1)}%;" aria-label="陀螺仪平滑滤波" />
+                </div>
+                <div class="gyro-slider-cell">
+                  <div class="gyro-slider-label">
+                    <span>防抖死区</span>
+                    <strong id="gyroDeadzoneVal">${gyro.deadzoneDegPerSec.toFixed(1)} °/s</strong>
+                  </div>
+                  <input id="gyroDeadzoneRange" class="hh-range gyro-range" type="range" min="0" max="4.0" step="0.1" value="${gyro.deadzoneDegPerSec.toFixed(1)}" style="--pct:${((gyro.deadzoneDegPerSec / 4.0) * 100).toFixed(1)}%;" aria-label="陀螺仪防抖死区" />
+                </div>
+              </div>
+
+              <div class="gyro-axis-row">
+                <div class="gyro-axis-left">
+                  <span class="gyro-mini-label">水平映射</span>
+                  ${renderSegmented("data-gyro-axis", [
+                    { value: "yaw", label: "偏航 Yaw" },
+                    { value: "roll", label: "横滚 Roll" },
+                    { value: "combined", label: "混合" }
+                  ], gyro.horizontalAxis, "compact")}
+                </div>
+                <div class="gyro-axis-right">
+                  <button id="btnGyroInvertX" class="pill-btn small ${gyro.invertX ? "active" : ""}" data-focusable="true">反转 X</button>
+                  <button id="btnGyroInvertY" class="pill-btn small ${gyro.invertY ? "active" : ""}" data-focusable="true">反转 Y</button>
+                  <button id="btnGyroSwapXY" class="pill-btn small ${gyro.swapXY ? "active" : ""}" data-focusable="true">交换 X/Y</button>
+                </div>
+              </div>
+            ` : ""}
+
+            ${dsuOn ? `
+              <div class="gyro-dsu-row">
+                <div class="gyro-dsu-copy">
+                  <span class="gyro-dsu-dot ${dsuListening && !dsuErr ? "live" : (dsuErr ? "err" : "")}"></span>
+                  <div>
+                    <span class="cw-row-title">Cemuhook DSU 服务</span>
+                    <span id="gyroDsuLineText" class="cw-row-sub" style="display:block;">${esc(dsuErr ? `端口异常：${dsuErr}` : `UDP 127.0.0.1:${port} · ${dsuListening ? "已监听" : "待命"} · ${dsuClients} 客户端`)}</span>
+                  </div>
+                </div>
+                <div class="gyro-dsu-port-wrap">
+                  <label for="gyroDsuPortInput" class="gyro-mini-label">端口</label>
+                  <input id="gyroDsuPortInput" class="num-mini-input gyro-port-input" type="number" min="1024" max="65535" value="${gyro.dsuPort}" aria-label="DSU UDP 端口" />
+                  <button id="btnGyroDsuApply" class="btn btn-sm" data-focusable="true">应用</button>
+                </div>
+              </div>
+            ` : ""}
+
+            <div class="gyro-calib-footer">
+              <div class="gyro-posture-strip">
+                <span id="gyroLiveActBadge" class="hh-card-badge ${liveState.live ? "live" : (liveState.warn ? "warn" : "")}">${esc(liveState.text)}</span>
+                <div class="gyro-posture-axes">
+                  <span>偏航 <strong id="gyroLiveYaw">${formatSignedDegPerSec(liveData.yawDegPerSec)}</strong></span>
+                  <span>俯仰 <strong id="gyroLivePitch">${formatSignedDegPerSec(liveData.pitchDegPerSec)}</strong></span>
+                  <span>横滚 <strong id="gyroLiveRoll">${formatSignedDegPerSec(liveData.rollDegPerSec)}</strong></span>
+                </div>
+              </div>
+              <button id="btnGyroCalibrate" class="btn btn-sm btn-primary" data-focusable="true" ${!status?.sensorAvailable || state.gyroCalibrating ? "disabled" : ""}>${state.gyroCalibrating ? "校准中..." : "平放零漂校准"}</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
   function renderControlsView() {
     const snap = state.snapshot || {};
     const sys = snap.systemControl || {};
@@ -2893,7 +3404,7 @@
     };
 
     const navItems = [
-      { id: "gamepad", label: "手柄与按键", desc: "背键 · 震动 · 菜单键" },
+      { id: "gamepad", label: "手柄与按键", desc: "背键 · 陀螺仪 · 菜单键" },
       { id: "system", label: "外观与系统", desc: "布局 · 主题 · 电源偏好" },
       { id: "components", label: "组件与许可", desc: "驱动 · 超分内核 · MIT" },
       { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 按键抓包", dot: hasUpd },
@@ -2911,6 +3422,9 @@
       const interceptMenuBtn = settings.interceptPhysicalMenuButton !== false;
       const interceptGuideBtn = !!settings.interceptGuideMenuButton;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
+      const displayModel = getDisplayModel();
+      const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
+      const qamHotkeyText = settings.qamHotkey?.displayText || "Ctrl + Alt + O";
 
       paneHtml = `
         <div class="settings-section-head">
@@ -2918,9 +3432,12 @@
             <h2>手柄与按键</h2>
             <p>自定义实体背键映射、马达震动强度与机身快捷键行为</p>
           </div>
-          <span class="hh-card-badge ${gpd.connected ? "live" : ""}">${gpd.connected ? `已连接 · FW X${gpd.firmwareX || "?"}${gpd.firmwareK ? ` / K${gpd.firmwareK}` : ""}` : "未检测到手柄"}</span>
+          <span class="hh-card-badge ${gpd.connected ? "live" : ""}">${hasGpdBackKeys
+            ? (gpd.connected ? `已连接 · FW X${gpd.firmwareX || "?"}${gpd.firmwareK ? ` / K${gpd.firmwareK}` : ""}` : "未检测到手柄")
+            : "通用兼容模式"}</span>
         </div>
 
+        ${hasGpdBackKeys ? `
         <div class="hh-card">
           <div class="hh-card-head">
             <span class="hh-card-title">L4 / R4 实体背键与马达震动</span>
@@ -2968,6 +3485,19 @@
             </div>
           </div>
         </div>
+        ` : `
+        <div class="hh-card compat-fallback-card">
+          <div class="hh-card-head">
+            <span class="hh-card-title">机身背键与主板震动</span>
+            <span class="hh-card-badge">通用兼容模式</span>
+          </div>
+          <p class="compat-fallback-copy">当前机型（${esc(displayModel)}）暂未接入厂商背键协议，超分 / 功耗 / 悬浮窗 / 陀螺仪 / 侧栏与插件均可正常使用。</p>
+          <div class="compat-fallback-actions">
+            <button id="btnCopyCompatDiag" class="btn btn-sm btn-primary" data-focusable="true">复制诊断帮助适配</button>
+            <button id="btnReadGpd" class="btn btn-sm" data-focusable="true" ${state.gpdSaving ? "disabled" : ""}>仍尝试读取 GPD V2</button>
+          </div>
+        </div>
+        `}
 
         <div class="hh-card">
           <div class="hh-card-head">
@@ -2982,6 +3512,17 @@
                 <span class="cw-row-sub">短按机身切换鼠标键直接呼出或收起 HaloDeck 快捷侧栏，不占用手柄 Menu 键</span>
               </div>
               ${renderSwitch("swPhysicalMenuQam", interceptMenuBtn)}
+            </div>
+            <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">自定义侧栏快捷键</span>
+                <span class="cw-row-sub">适配 Win Max 3 / Ally / Legion Go 等任意掌机：点「按一下学习」按下机身快捷键或组合键即可呼出侧栏</span>
+              </div>
+              <div class="qam-learn-controls">
+                <span id="qamHotkeyPill" class="pill-badge blue">${esc(qamHotkeyText)}</span>
+                <button id="btnLearnQamKey" class="btn btn-sm ${state.learningQamKey ? "btn-primary" : ""}" data-focusable="true">${state.learningQamKey ? `请按快捷键 (${state.learnQamSecLeft || 6}s)...` : "按一下学习"}</button>
+                <button id="btnResetQamKey" class="btn btn-sm" data-focusable="true" title="恢复默认 Ctrl + Alt + O">重置</button>
+              </div>
             </div>
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -2999,6 +3540,8 @@
             </div>
           </div>
         </div>
+
+        ${renderGyroConsoleCard(getGyroSettings(), snap.gyroStatus || {}, state.gyroLive, gpd, draft)}
 
         <div class="cw-group settings-disclosure-card">
           <button id="btnToggleControlsAdv" class="cw-disclosure-btn" data-focusable="true">
@@ -3094,6 +3637,9 @@
     } else if (sub === "system") {
       const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
+      const curLangPref = window.HD_I18N
+        ? window.HD_I18N.normalizePref(settings.uiLanguage || "auto")
+        : (settings.uiLanguage || "auto");
       const curTdp = settings.currentTdpWatts || 40;
       const customPresets = (settings.customTdpPresets && settings.customTdpPresets.length)
         ? settings.customTdpPresets
@@ -3136,6 +3682,19 @@
                   <strong>${esc(t.label)}</strong>
                   <span>${esc(t.desc)}</span>
                 </div>
+              </button>
+            `).join("")}
+          </div>
+
+          <div class="style-studio-label" style="margin-top:11px;">3. 界面语言</div>
+          <div class="lang-choice-grid">
+            ${UI_LANGUAGES.map((l) => `
+              <button class="lang-choice-card ${curLangPref === l.id ? "active" : ""}" data-ui-lang="${l.id}" data-focusable="true">
+                <div class="layout-choice-head">
+                  <strong${l.noI18nLabel ? ` data-no-i18n="true"` : ""}>${esc(l.label)}</strong>
+                  <span class="hh-card-badge ${curLangPref === l.id ? "live" : ""}">${curLangPref === l.id ? "当前使用" : "点击切换"}</span>
+                </div>
+                <span class="layout-choice-desc">${esc(l.desc)}</span>
               </button>
             `).join("")}
           </div>
@@ -3413,7 +3972,7 @@
                     ? `<span class="hh-card-badge live">发现新版 v${esc(upd.latestVersion)}${upd.isPrerelease ? " RC" : ""}</span>`
                     : (upd ? `<span class="hh-card-badge live">已是最新版本</span>` : `<span class="hh-card-badge">点击检查更新</span>`)}
                 </div>
-                <span class="cw-row-sub">GPD Win 5 / AMD Strix Halo 掌机全能控制中心 · 完整保留本地配置原地升级</span>
+                <span class="cw-row-sub">AMD 掌机全能控制中心 · GPD Win 5 满血特调 · 完整保留本地配置原地升级</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -3484,7 +4043,10 @@
 
         <div class="hh-card">
           <div class="hh-card-head">
-            <span class="hh-card-title">系统诊断与本地目录</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="hh-card-title">系统诊断与本地目录</span>
+              <span class="hh-card-badge ${getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 满血特调" : "通用 AMD 掌机兼容模式"))}</span>
+            </div>
             <button id="btnCopyFullDiag" class="btn btn-sm btn-primary" data-focusable="true">一键复制完整诊断信息</button>
           </div>
           <div class="cw-group">
@@ -3760,7 +4322,7 @@
           ${active && gamePerf ? `
             <div class="hh-card" style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="hh-card-title">游戏专属功耗与刷新率</span>
+                <span class="hh-card-title">游戏专属功耗、刷新率与陀螺仪</span>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
                   <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
                   <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
@@ -3784,6 +4346,19 @@
                       { value: "-1", label: "动态" }
                     ], String(gamePerf.refreshRateHz || 0), "compact")}
                   </div>
+                </div>
+                <div class="game-perf-cell is-gyro">
+                  <div class="game-perf-gyro-head">
+                    <span>体感陀螺仪策略</span>
+                    <span class="cw-row-sub">${gamePerf.gyroModeOverride ? "独立覆盖中" : "跟随全局设置"}</span>
+                  </div>
+                  ${renderSegmented("data-game-perf-gyro", [
+                    { value: "", label: "跟随全局" },
+                    { value: "off", label: "关闭" },
+                    { value: "mouse", label: "体感模拟鼠标" },
+                    { value: "dsu", label: "仅 DSU 服务" },
+                    { value: "both", label: "模拟鼠标 + DSU" }
+                  ], String(gamePerf.gyroModeOverride || ""), "compact")}
                 </div>
               </div>
             </div>
@@ -3845,7 +4420,7 @@
               <div class="cw-row">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">超分辨率模型 (SR)</span>
-                  <span class="cw-row-sub">8060S 推荐 FSR 4.1.2；追求更高帧可选 Lite</span>
+                  <span class="cw-row-sub">${esc(getShortGpuName())} 推荐 FSR 4.1.2；追求更高帧可选 Lite</span>
                 </div>
                 ${renderSegmented("data-sr-mode", [
                   { value: "fsr4_int8", label: "FSR 4.1.2" },
@@ -4359,18 +4934,26 @@
             </div>
 
             <div class="qam-labeled-row">
-              <span class="qam-row-label">风扇控制</span>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="qam-row-label">风扇控制</span>
+                ${isBiosAutoFanMode(hw) ? `<span class="hh-card-badge">BIOS 自动温控</span>` : ""}
+              </div>
               <div class="seg-group compact">
                 ${[
                   { value: "auto", label: "自动静音" },
                   { value: "curve", label: "温控曲线" },
                   { value: "manual", label: "手动定速" }
-                ].map((opt) => `
-                  <button class="seg-btn ${fanMode === opt.value ? "active" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                `).join("")}
+                ].map((opt) => {
+                  const biosAuto = isBiosAutoFanMode(hw);
+                  const activeOpt = biosAuto ? opt.value === "auto" : fanMode === opt.value;
+                  const softDis = biosAuto && opt.value !== "auto";
+                  return `
+                    <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                  `;
+                }).join("")}
               </div>
             </div>
-            ${fanMode === "manual" ? `
+            ${!isBiosAutoFanMode(hw) && fanMode === "manual" ? `
               <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
                 <button id="btnFanPctDec" class="step-btn qam-step" data-focusable="true">−5%</button>
                 <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
@@ -4418,7 +5001,7 @@
                 <strong id="qamKpiApu">${sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W"}</strong>
               </div>
               <div class="qam-kpi-card">
-                <span class="pf-label">8060S 频率</span>
+                <span class="pf-label">${esc(getShortGpuName())} 频率</span>
                 <strong id="qamKpiGpu">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}M</strong>
               </div>
               <div class="qam-kpi-card">
@@ -4509,9 +5092,12 @@
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
       const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
+      const displayModel = getDisplayModel();
+      const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
 
       return `
         <div class="qam-body">
+          ${hasGpdBackKeys ? `
           <div class="qam-section">
             <div class="qam-section-title">
               <span>手柄背键 (L4 / R4)</span>
@@ -4532,11 +5118,83 @@
               <button id="btnResetGpdFactory" class="btn btn-sm" data-focusable="true" ${!gpd.connected || state.gpdSaving ? "disabled" : ""} title="清空 L4/R4 恢复原厂">恢复原厂</button>
             </div>
           </div>
+          ` : `
+          <div class="qam-compat-pill">
+            <span class="qam-compat-model">${esc(displayModel)}</span>
+            <span class="hh-card-badge">通用兼容模式</span>
+          </div>
+          `}
 
           <div class="qam-section">
             <div class="qam-section-title">
               <span>常用快捷开关</span>
             </div>
+            ${(() => {
+              const gyro = getGyroSettings();
+              const gStatus = snap.gyroStatus || {};
+              const gLive = state.gyroLive || {};
+              const mouseOn = gyro.mouseEnabled;
+              const dsuOn = gyro.dsuEnabled;
+              const sensorBadge = formatGyroSensorBadge(gStatus);
+              const qamDsuPort = gLive.dsuPort || gStatus.dsuPort || gyro.dsuPort || 26760;
+              const qamDsuListen = !!(gLive.dsuListening ?? gStatus.dsuListening);
+              const qamDsuClients = gLive.dsuClientCount ?? gStatus.dsuClientCount ?? 0;
+              const f17Slot = detectBackButtonF17Slot(gpd, draft);
+              const qamTriggerLabel = formatGyroTriggerLabel(gyro.activation);
+              const qamBehaviorLabel = formatGyroBehaviorLabel(gyro.triggerBehavior, true);
+              const qamPresets = [
+                { value: "lt", label: "LT" },
+                { value: "rt", label: "RT" },
+                { value: "lb", label: "LB" },
+                { value: "rb", label: "RB" },
+                f17Slot ? { value: "vk:0x80", label: "F17" } : { value: "always", label: "常开" }
+              ];
+              return `
+                <div class="qam-gyro-block">
+                  <div class="cw-row qam-compact-row">
+                    <span class="cw-row-title">体感模拟鼠标</span>
+                    ${renderSwitch("swQamGyroMouse", mouseOn)}
+                  </div>
+                  ${mouseOn ? `
+                    <div class="qam-gyro-expand">
+                      <div class="qam-gyro-slider-row">
+                        <span class="qam-gyro-label">灵敏度</span>
+                        <input id="gyroSensRange" class="hh-range gyro-range" type="range" min="0.2" max="3.5" step="0.05" value="${gyro.sensitivityX.toFixed(2)}" style="--pct:${(((gyro.sensitivityX - 0.2) / 3.3) * 100).toFixed(1)}%;flex:1;" aria-label="陀螺仪灵敏度" />
+                        <strong id="gyroSensVal" class="qam-gyro-val">${gyro.sensitivityX.toFixed(2)}×</strong>
+                      </div>
+                      <div class="qam-gyro-trigger-meta">
+                        <span class="qam-gyro-label">触发：<strong style="color:var(--text-primary);">${esc(qamTriggerLabel)}</strong></span>
+                        <div style="display:flex;align-items:center;gap:4px;">
+                          <button id="btnQamCycleGyroBehavior" class="pill-btn small" data-focusable="true" title="点击切换按住/暂停/单按">${esc(qamBehaviorLabel)}</button>
+                          <button id="btnRecordGyroTrigger" class="pill-btn small ${state.gyroRecordingTrigger ? "active" : ""}" data-focusable="true">${state.gyroRecordingTrigger ? "请按键..." : "录制"}</button>
+                        </div>
+                      </div>
+                      ${renderSegmented("data-gyro-act", qamPresets, gyro.activation, "compact full")}
+                      <div class="qam-gyro-foot">
+                        <span class="hh-card-badge ${sensorBadge.live ? "live" : ""}">${esc(sensorBadge.text)}</span>
+                        <button id="btnGyroCalibrate" class="btn btn-sm" data-focusable="true" ${!gStatus.sensorAvailable || state.gyroCalibrating ? "disabled" : ""}>${state.gyroCalibrating ? "校准中..." : "平放校准"}</button>
+                      </div>
+                    </div>
+                  ` : ""}
+
+                  <div class="cw-row qam-compact-row">
+                    <span class="cw-row-title">模拟器 DSU 服务</span>
+                    ${renderSwitch("swQamGyroDsu", dsuOn)}
+                  </div>
+                  ${dsuOn ? `
+                    <div class="qam-gyro-dsu-box">
+                      <div class="qam-gyro-dsu-line">
+                        <span class="gyro-dsu-dot ${qamDsuListen ? "live" : ""}"></span>
+                        <span id="gyroDsuLineText">UDP 127.0.0.1:${qamDsuPort} · ${qamDsuListen ? "已监听" : "待命"} · ${qamDsuClients} 客户端</span>
+                      </div>
+                      ${!mouseOn ? `
+                        <button id="btnGyroCalibrate" class="btn btn-sm" data-focusable="true" ${!gStatus.sensorAvailable || state.gyroCalibrating ? "disabled" : ""}>${state.gyroCalibrating ? "校准中..." : "校准"}</button>
+                      ` : ""}
+                    </div>
+                  ` : ""}
+                </div>
+              `;
+            })()}
             <div class="cw-row qam-compact-row">
               <span class="cw-row-title">切换鼠标键呼出侧栏</span>
               ${renderSwitch("swInterceptMenuBtn", physicalMenuQam)}
@@ -4563,13 +5221,17 @@
                 <button class="pill-btn qam-pill ${curLayout === l.id ? "active" : ""}" data-ui-layout="${l.id}" data-focusable="true">${esc(l.label)}</button>
               `).join("")}
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
               ${UI_THEMES.map((t) => `
                 <button class="skin-swatch-btn ${curTheme === t.id ? "active" : ""}" data-ui-theme="${t.id}" data-focusable="true">
                   <span class="skin-dot ${t.id}"></span>
                   <span>${esc(t.label)}</span>
                 </button>
               `).join("")}
+            </div>
+            <div class="qam-lang-row" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+              <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "zh-CN" ? "active" : ""}" data-ui-lang="zh-CN" data-no-i18n="true" data-focusable="true">简体中文</button>
+              <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "en-US" ? "active" : ""}" data-ui-lang="en-US" data-no-i18n="true" data-focusable="true">English</button>
             </div>
             <button id="btnQamToConsoleControls" class="btn btn-sm" style="width:100%;" data-focusable="true">打开主控台完整设置 ▸</button>
           </div>
@@ -4723,7 +5385,7 @@
       legend.innerHTML = `
         <div class="legend-group" style="gap:10px;">
           <span class="legend-item"><span class="gp-btn-glyph a">A</span>${inGamePicker ? "选定" : "确认"}</span>
-          <span class="legend-item"><span class="gp-btn-glyph b">B</span>${inGamePicker ? "返回" : "关闭"}</span>
+          <span class="legend-item"><span class="gp-btn-glyph b">B</span><span ${inGamePicker ? "" : `data-i18n-en="Close"`}>${inGamePicker ? "返回" : "关闭"}</span></span>
           ${showXInject ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>注入</span>` : ""}
         </div>
         <div class="legend-group" style="gap:8px;">
@@ -4857,8 +5519,12 @@
     }
 
     renderFooterLegend();
+    if (mainView) localizeSubtree(mainView);
+    localizeSubtree(document.getElementById("gamepadLegend"));
+    window.HD_I18N?.localizeChrome();
     bindViewEvents();
     bindPluginViewEvents();
+    syncGyroLivePolling();
     applySpatialFocus(false);
   }
 
@@ -4913,6 +5579,7 @@
       __halodeckPluginTheme: true,
       theme,
       surface: IS_QAM ? "qam" : "console",
+      language: window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN",
       cssVars: {
         "--bg-base": pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
         "--bg-app": pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
@@ -4974,8 +5641,9 @@
   function buildPluginIframeSrc(plugin) {
     const theme = state.snapshot?.settings?.uiTheme || "aurora";
     const surface = IS_QAM ? "qam" : "console";
+    const lang = window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN";
     const sep = plugin.entryUrl.includes("?") ? "&" : "?";
-    return `${plugin.entryUrl}${sep}surface=${encodeURIComponent(surface)}&theme=${encodeURIComponent(theme)}&v=${state.pluginReloadNonce}`;
+    return `${plugin.entryUrl}${sep}surface=${encodeURIComponent(surface)}&theme=${encodeURIComponent(theme)}&lang=${encodeURIComponent(lang)}&v=${state.pluginReloadNonce}`;
   }
 
   function renderPluginPermBadges(perms) {
@@ -5419,6 +6087,7 @@
     `;
 
     modal.classList.remove("hidden");
+    localizeSubtree(modal);
     document.getElementById("btnPluginConsentCancel")?.addEventListener("click", () => {
       modal.classList.add("hidden");
       applySpatialFocus();
@@ -5449,6 +6118,7 @@
       const lines = Array.isArray(res?.logs) && res.logs.length ? res.logs.join("\n") : "（暂无 stderr 调试输出）";
       body.innerHTML = `<pre class="log-viewer">${esc(lines)}</pre>`;
       modal.classList.remove("hidden");
+      localizeSubtree(modal);
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -5507,11 +6177,12 @@
 
         <div class="modal-actions" style="margin-top:12px;">
           ${!item.isRevoked && (!item.isInstalled || item.hasUpdate) ? `<button id="btnDetailInstallPlugin" class="btn btn-primary" data-focusable="true">${item.hasUpdate ? `立即更新至 v${esc(item.version)}` : `安装 v${esc(item.version)}`}</button>` : ""}
-          <button id="btnDetailClose" class="btn" data-focusable="true">关闭</button>
+          <button id="btnDetailClose" class="btn" data-i18n-en="Close" data-focusable="true">关闭</button>
         </div>
       </div>
     `;
     modal.classList.remove("hidden");
+    localizeSubtree(modal);
 
     body.querySelectorAll("[data-open-ext-url]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -6002,13 +6673,13 @@
     const consoleBadge = document.getElementById("consoleTdpBadge");
     if (consoleBadge) {
       const isCockpit = state.snapshot?.settings?.uiLayout === "cockpit";
-      consoleBadge.textContent = isCockpit
+      consoleBadge.textContent = tr(isCockpit
         ? (hw.smuReady ? `目标 ${w}W` : `设定 ${w}W`)
-        : resolveTdpSceneLabel(w);
+        : resolveTdpSceneLabel(w));
     }
     const qamReadout = document.getElementById("qamTdpReadout");
     if (qamReadout) {
-      qamReadout.textContent = `${w}W · ${resolveTdpSceneLabel(w)}`;
+      qamReadout.textContent = `${w}W · ${tr(resolveTdpSceneLabel(w))}`;
     }
     const apuNow = state.snapshot?.systemControl?.apuPowerWatts;
     const qamStripApu = document.getElementById("qamStripApu");
@@ -6017,11 +6688,11 @@
     }
     const kpiApuSub = document.getElementById("kpiApuSub");
     if (kpiApuSub) {
-      kpiApuSub.textContent = `设定 ${w}W · ${state.snapshot?.systemControl?.adlAvailable ? "ADL2 采样" : "待命"}`;
+      kpiApuSub.textContent = tr(`设定 ${w}W · ${state.snapshot?.systemControl?.adlAvailable ? "ADL2 采样" : "待命"}`);
     }
     const pmLine = document.getElementById("pmReadbackLine");
     if (pmLine && !state.snapshot?.settings?.unlockThreeStagePower) {
-      pmLine.textContent = `SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`;
+      pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`);
     }
     document.querySelectorAll("[data-tdp-watt]").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.tdpWatt) === w);
@@ -6038,7 +6709,7 @@
     const valEl = document.getElementById("brightVal");
     if (valEl) {
       const supported = state.snapshot?.systemControl?.brightnessSupported !== false;
-      valEl.textContent = supported ? `亮度 ${p}%` : "外接屏不支持";
+      valEl.textContent = tr(supported ? `亮度 ${p}%` : "外接屏不支持");
     }
     const rangeEl = document.getElementById("brightRange");
     if (rangeEl && state.activeSliderDrag !== "bright") rangeEl.value = String(p);
@@ -6053,13 +6724,13 @@
     const fill = document.getElementById("volFill");
     if (fill) fill.style.width = `${isMuted ? 0 : p}%`;
     const valEl = document.getElementById("volVal");
-    if (valEl) valEl.textContent = isMuted ? "静音" : `${p}%`;
+    if (valEl) valEl.textContent = tr(isMuted ? "静音" : `${p}%`);
     const rangeEl = document.getElementById("volRange");
     if (rangeEl && state.activeSliderDrag !== "vol") rangeEl.value = String(p);
     const muteBtn = document.getElementById("btnToggleMute");
     if (muteBtn) {
       muteBtn.classList.toggle("active", !!isMuted);
-      muteBtn.textContent = isMuted ? "静音" : "🔊";
+      muteBtn.textContent = tr(isMuted ? "静音" : "🔊");
     }
   }
 
@@ -6217,6 +6888,11 @@
       el.addEventListener("click", async () => {
         try {
           const mode = el.dataset.fanMode;
+          const hw = state.snapshot?.systemControl?.hardwareService || {};
+          if (isBiosAutoFanMode(hw) && mode !== "auto") {
+            showToast("当前主板已安全保持 BIOS 自动温控，可在「设置 → 更新与诊断」复制诊断提交风扇适配", "info");
+            return;
+          }
           const s = state.snapshot?.settings || {};
           const res = await rpc("setFanMode", {
             mode,
@@ -6231,6 +6907,11 @@
     });
 
     const applyDirectFanPct = async (pct) => {
+      const hw = state.snapshot?.systemControl?.hardwareService || {};
+      if (isBiosAutoFanMode(hw)) {
+        showToast("当前主板已安全保持 BIOS 自动温控，可在「设置 → 更新与诊断」复制诊断提交风扇适配", "info");
+        return;
+      }
       const clamped = Math.max(20, Math.min(100, Math.round(pct)));
       try {
         const res = await rpc("setFanMode", { mode: "manual", manualPercent: clamped });
@@ -6371,6 +7052,34 @@
         await rpc("setUiTheme", { theme: themeId });
         const meta = UI_THEMES.find((t) => t.id === themeId);
         showToast(`已切换界面皮肤：${meta?.label || themeId}`, "info");
+      });
+    });
+
+    document.querySelectorAll("[data-ui-lang]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const nextPref = window.HD_I18N
+          ? window.HD_I18N.normalizePref(el.dataset.uiLang || "auto")
+          : (el.dataset.uiLang || "auto");
+        if (state.snapshot?.settings) {
+          state.snapshot.settings.uiLanguage = nextPref;
+        }
+        const effective = syncLanguageDom(nextPref, state.snapshot?.systemLanguage);
+        render();
+        pushThemeToActivePluginFrame(true);
+        try {
+          if (state.snapshot?.settings) {
+            await rpc("saveSettings", { ...state.snapshot.settings, uiLanguage: nextPref });
+          } else {
+            await rpc("setUiLanguage", { language: nextPref });
+          }
+        } catch (err) {
+          showToast(err.message || "操作失败", "error");
+          return;
+        }
+        const toastMsg = nextPref === "auto"
+          ? (effective === "en-US" ? "Language: System Default (English)" : "已切换界面语言：跟随系统 (简体中文)")
+          : (nextPref === "en-US" ? "Interface language set to English" : "已切换界面语言：简体中文");
+        showToast(toastMsg, "info");
       });
     });
 
@@ -6524,7 +7233,9 @@
         enabled: false,
         tdpWatts: state.snapshot?.settings?.currentTdpWatts || 25,
         refreshRateHz: 0,
-        cpuMaxFreqMhz: 0
+        cpuMaxFreqMhz: 0,
+        gyroModeOverride: "",
+        gyroSensitivityScale: 1.0
       };
       await rpc("saveGamePerfProfile", { ...existing, ...patch, gameId: active.id, gameName: active.title });
     };
@@ -6545,6 +7256,9 @@
     });
     document.querySelectorAll("[data-game-perf-hz]").forEach((el) => {
       el.addEventListener("click", () => saveGamePerf({ enabled: true, refreshRateHz: Number(el.dataset.gamePerfHz) }));
+    });
+    document.querySelectorAll("[data-game-perf-gyro]").forEach((el) => {
+      el.addEventListener("click", () => saveGamePerf({ enabled: true, gyroModeOverride: el.dataset.gamePerfGyro || "" }));
     });
     document.getElementById("btnHomeGoOpti")?.addEventListener("click", () => {
       state.tab = "opti";
@@ -6711,6 +7425,215 @@
       const next = !s.interceptGuideMenuButton;
       await rpc("saveSettings", { ...s, interceptGuideMenuButton: next });
       showToast(next ? "已开启手柄 Menu / Guide 键短按呼出侧栏" : "已关闭手柄 Menu / Guide 键接管", "info");
+    });
+
+    // Built-in IMU Gyroscope events (Console + QAM Tab 4)
+    const commitGyroPatch = async (patch, deferSave = false, toastMsg = null) => {
+      if (!state.snapshot) state.snapshot = {};
+      if (!state.snapshot.settings) state.snapshot.settings = {};
+      const nextGyro = { ...getGyroSettings(), ...patch };
+      state.snapshot.settings.gyro = nextGyro;
+      try {
+        const res = await rpc("updateGyroSettings", { ...patch, deferSave });
+        if (res?.gyro && state.snapshot?.settings) state.snapshot.settings.gyro = res.gyro;
+        if (res?.gyroStatus && state.snapshot) state.snapshot.gyroStatus = res.gyroStatus;
+        if (toastMsg) showToast(toastMsg, "info");
+        if (!deferSave && !state.isDraggingRange) render();
+      } catch (err) {
+        showToast(err.message || "保存陀螺仪设置失败", "error");
+      }
+    };
+    const scheduleGyroSliderPatch = (patch) => {
+      if (state.gyroSaveTimer) clearTimeout(state.gyroSaveTimer);
+      state.gyroSaveTimer = setTimeout(() => {
+        state.gyroSaveTimer = null;
+        commitGyroPatch(patch, true);
+      }, 45);
+    };
+    const updateGyroRangeCssPct = (el) => {
+      if (!el) return;
+      const min = Number(el.min) || 0;
+      const max = Number(el.max) || 100;
+      const val = Number(el.value) || 0;
+      const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+      el.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`);
+    };
+
+    const toggleGyroMouse = async () => {
+      const cur = getGyroSettings();
+      const nextMouse = !cur.mouseEnabled;
+      const mode = composeGyroMode(nextMouse, cur.dsuEnabled);
+      await commitGyroPatch({ mouseEnabled: nextMouse, mode }, false, nextMouse ? "已开启体感模拟鼠标" : "已关闭体感模拟鼠标");
+      syncGyroLivePolling();
+    };
+    const toggleGyroDsu = async () => {
+      const cur = getGyroSettings();
+      const nextDsu = !cur.dsuEnabled;
+      const mode = composeGyroMode(cur.mouseEnabled, nextDsu);
+      await commitGyroPatch({ dsuEnabled: nextDsu, mode }, false, nextDsu ? `已开启模拟器 DSU 服务 (UDP ${cur.dsuPort})` : "已关闭模拟器 DSU 服务");
+      syncGyroLivePolling();
+    };
+    document.getElementById("swGyroMouse")?.addEventListener("click", toggleGyroMouse);
+    document.getElementById("swQamGyroMouse")?.addEventListener("click", toggleGyroMouse);
+    document.getElementById("swGyroDsu")?.addEventListener("click", toggleGyroDsu);
+    document.getElementById("swQamGyroDsu")?.addEventListener("click", toggleGyroDsu);
+
+    document.querySelectorAll("[data-gyro-behavior]").forEach((el) => {
+      el.addEventListener("click", () => commitGyroPatch({ triggerBehavior: el.dataset.gyroBehavior || "hold" }, false));
+    });
+    document.getElementById("btnQamCycleGyroBehavior")?.addEventListener("click", () => {
+      const order = ["hold", "hold_pause", "toggle"];
+      const cur = getGyroSettings().triggerBehavior;
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      commitGyroPatch({ triggerBehavior: next }, false, `触发方式已切换为：${formatGyroBehaviorLabel(next)}`);
+    });
+    document.getElementById("btnRecordGyroTrigger")?.addEventListener("click", async () => {
+      if (state.gyroRecordingTrigger) {
+        state.gyroRecordingTrigger = false;
+        await rpc("cancelRecordGyroTrigger").catch(() => {});
+        render();
+        showToast("已取消体感触发键录制", "info");
+        return;
+      }
+      state.gyroRecordingTrigger = true;
+      render();
+      showToast("请按下任意手柄按键、L4/R4 或键盘按键作为体感触发键（按 Esc 取消）", "info");
+      try {
+        await rpc("beginRecordGyroTrigger");
+      } catch (err) {
+        state.gyroRecordingTrigger = false;
+        render();
+        showToast(err.message || "无法启动按键录制", "error");
+      }
+    });
+    document.getElementById("btnResetGyroTrigger")?.addEventListener("click", () => {
+      commitGyroPatch({ activation: "lt" }, false, "已恢复默认触发键 LT");
+    });
+    document.querySelectorAll("[data-gyro-act]").forEach((el) => {
+      el.addEventListener("click", () => commitGyroPatch({ activation: el.dataset.gyroAct || "lt" }, false));
+    });
+    document.querySelectorAll("[data-gyro-axis]").forEach((el) => {
+      el.addEventListener("click", () => commitGyroPatch({ horizontalAxis: el.dataset.gyroAxis || "yaw" }, false));
+    });
+    document.getElementById("btnGyroInvertX")?.addEventListener("click", () => {
+      commitGyroPatch({ invertX: !getGyroSettings().invertX }, false);
+    });
+    document.getElementById("btnGyroInvertY")?.addEventListener("click", () => {
+      commitGyroPatch({ invertY: !getGyroSettings().invertY }, false);
+    });
+    document.getElementById("btnGyroSwapXY")?.addEventListener("click", () => {
+      commitGyroPatch({ swapXY: !getGyroSettings().swapXY }, false);
+    });
+
+    const wireGyroRange = (id, computePatch, updateLabel) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const begin = () => {
+        state.isDraggingRange = true;
+        state.activeSliderDrag = id;
+        state.dragCooldownUntil = Date.now() + 900;
+      };
+      el.addEventListener("pointerdown", begin);
+      el.addEventListener("mousedown", begin);
+      el.addEventListener("touchstart", begin, { passive: true });
+      el.addEventListener("input", () => {
+        state.isDraggingRange = true;
+        state.activeSliderDrag = id;
+        state.dragCooldownUntil = Date.now() + 600;
+        const patch = computePatch(Number(el.value));
+        updateGyroRangeCssPct(el);
+        updateLabel(Number(el.value), patch);
+        if (state.snapshot?.settings) {
+          state.snapshot.settings.gyro = { ...getGyroSettings(), ...patch };
+        }
+        scheduleGyroSliderPatch(patch);
+      });
+      el.addEventListener("change", async () => {
+        if (state.gyroSaveTimer) {
+          clearTimeout(state.gyroSaveTimer);
+          state.gyroSaveTimer = null;
+        }
+        const patch = computePatch(Number(el.value));
+        updateGyroRangeCssPct(el);
+        updateLabel(Number(el.value), patch);
+        state.isDraggingRange = false;
+        state.activeSliderDrag = null;
+        state.dragCooldownUntil = Date.now() + 260;
+        await commitGyroPatch(patch, false);
+      });
+    };
+
+    wireGyroRange(
+      "gyroSensRange",
+      (v) => {
+        const cur = getGyroSettings();
+        const ratio = cur.sensitivityY / Math.max(0.1, cur.sensitivityX);
+        const sx = Math.max(0.2, Math.min(3.5, Math.round(v * 20) / 20));
+        const sy = Math.max(0.1, Math.min(5.0, Math.round(sx * ratio * 100) / 100));
+        return { sensitivityX: sx, sensitivityY: sy };
+      },
+      (v) => {
+        const valEl = document.getElementById("gyroSensVal");
+        if (valEl) valEl.textContent = `${v.toFixed(2)}×`;
+      }
+    );
+    wireGyroRange(
+      "gyroRatioRange",
+      (v) => {
+        const cur = getGyroSettings();
+        const ratio = Math.max(0.4, Math.min(1.6, v));
+        const sy = Math.max(0.1, Math.min(5.0, Math.round(cur.sensitivityX * ratio * 100) / 100));
+        return { sensitivityY: sy };
+      },
+      (v) => {
+        const valEl = document.getElementById("gyroRatioVal");
+        if (valEl) valEl.textContent = `${Math.round(v * 100)}%`;
+      }
+    );
+    wireGyroRange(
+      "gyroSmoothRange",
+      (v) => ({ smoothing: Math.max(0, Math.min(0.85, Math.round(v * 20) / 20)) }),
+      (v) => {
+        const valEl = document.getElementById("gyroSmoothVal");
+        if (valEl) valEl.textContent = `${Math.round(v * 100)}%`;
+      }
+    );
+    wireGyroRange(
+      "gyroDeadzoneRange",
+      (v) => ({ deadzoneDegPerSec: Math.max(0, Math.min(5.0, Math.round(v * 10) / 10)) }),
+      (v) => {
+        const valEl = document.getElementById("gyroDeadzoneVal");
+        if (valEl) valEl.textContent = `${v.toFixed(1)} °/s`;
+      }
+    );
+
+    const applyGyroDsuPort = async () => {
+      const input = document.getElementById("gyroDsuPortInput");
+      if (!input) return;
+      const port = Math.max(1024, Math.min(65535, Math.round(Number(input.value) || 26760)));
+      input.value = String(port);
+      await commitGyroPatch({ dsuPort: port }, false, `Cemuhook DSU 端口已设为 UDP ${port}`);
+    };
+    document.getElementById("btnGyroDsuApply")?.addEventListener("click", applyGyroDsuPort);
+    document.getElementById("gyroDsuPortInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") applyGyroDsuPort();
+    });
+
+    document.getElementById("btnGyroCalibrate")?.addEventListener("click", async () => {
+      if (state.gyroCalibrating) return;
+      state.gyroCalibrating = true;
+      render();
+      showToast("请将掌机平放桌面保持静止 2 秒，正在采集零漂基准...", "info");
+      try {
+        const res = await rpc("calibrateGyro");
+        if (res?.gyroStatus && state.snapshot) state.snapshot.gyroStatus = res.gyroStatus;
+        showToast(res?.message || "陀螺仪零漂校准完成", "success");
+      } catch (err) {
+        showToast(err.message || "零漂校准失败", "error");
+      } finally {
+        state.gyroCalibrating = false;
+        render();
+      }
     });
     document.getElementById("btnMenuKeyDiag")?.addEventListener("click", async () => {
       if (state.menuKeyDiagRunning) return;
@@ -6881,6 +7804,59 @@
       } catch (err) {
         showToast(`复制失败：${err.message || err}`, "error");
       }
+    });
+
+    document.getElementById("btnCopyCompatDiag")?.addEventListener("click", async () => {
+      try {
+        const report = await fetchSanitizedDiagnosticReport();
+        await copyTextToClipboard(report);
+        showToast("已复制设备诊断信息，欢迎提交至 GitHub Issues 帮助适配本机背键与风扇", "success");
+      } catch (err) {
+        showToast(`复制失败：${err.message || err}`, "error");
+      }
+    });
+
+    document.getElementById("btnLearnQamKey")?.addEventListener("click", async () => {
+      if (state.learningQamKey) {
+        stopLearnQamCountdown();
+        await rpc("cancelLearnQamKey").catch(() => {});
+        render();
+        showToast("已取消侧栏快捷键学习", "info");
+        return;
+      }
+      stopLearnQamCountdown();
+      state.learningQamKey = true;
+      state.learnQamSecLeft = 6;
+      render();
+      showToast("请在 6 秒内按下机身快捷键或键盘组合键（按 Esc 取消）", "info");
+      state.learnQamTimer = setInterval(() => {
+        if (!state.learningQamKey) {
+          stopLearnQamCountdown();
+          return;
+        }
+        state.learnQamSecLeft = Math.max(1, (state.learnQamSecLeft || 1) - 1);
+        const btn = document.getElementById("btnLearnQamKey");
+        if (btn) btn.textContent = tr(`请按快捷键 (${state.learnQamSecLeft}s)...`);
+      }, 1000);
+      try {
+        await rpc("beginLearnQamKey");
+      } catch (err) {
+        stopLearnQamCountdown();
+        render();
+        showToast(err.message || "无法启动快捷键学习", "error");
+      }
+    });
+
+    document.getElementById("btnResetQamKey")?.addEventListener("click", async () => {
+      if (state.learningQamKey) {
+        stopLearnQamCountdown();
+        await rpc("cancelLearnQamKey").catch(() => {});
+      }
+      const s = state.snapshot?.settings;
+      if (!s) return;
+      const def = { modifiers: 3, virtualKey: 0x4F, displayText: "Ctrl + Alt + O" };
+      await rpc("saveSettings", { ...s, qamHotkey: def });
+      showToast("已恢复默认侧栏快捷键：Ctrl + Alt + O", "success");
     });
 
     document.getElementById("btnReportIssue")?.addEventListener("click", async () => {
@@ -7661,7 +8637,9 @@
         <div class="section-label"><span>OptiScaler.log 最近输出</span></div>
         <pre class="code-block">${esc(data?.logSnippet || "未发现 OptiScaler.log（注入后进入游戏一次即可产生诊断日志）")}</pre>
       `;
-      document.getElementById("modalBackdrop").classList.remove("hidden");
+      const modal = document.getElementById("modalBackdrop");
+      modal.classList.remove("hidden");
+      localizeSubtree(modal);
       applySpatialFocus();
     } catch (err) {
       showToast(err.message, "error");
@@ -7910,6 +8888,7 @@
         }
       });
 
+      localizeSubtree(document.getElementById("modalBackdrop"));
       applySpatialFocus();
     };
 
@@ -8271,6 +9250,7 @@
       </div>
     `;
     body.scrollTop = 0;
+    localizeSubtree(modal);
 
     document.getElementById("btnModalTogglePre")?.addEventListener("click", async () => {
       state.appUpdateIncludePrerelease = !state.appUpdateIncludePrerelease;
@@ -8443,6 +9423,8 @@
     else if (e.key === "ArrowRight") { e.preventDefault(); moveSpatial("RIGHT"); }
     else if (e.key === "Escape") handleGamepadAction("B");
   });
+
+  document.addEventListener("visibilitychange", () => syncGyroLivePolling());
 
   (async function boot() {
     try {

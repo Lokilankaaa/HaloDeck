@@ -48,6 +48,7 @@ public sealed class WebUiBridge : IDisposable
     private readonly HandheldToolboxService _toolbox = new();
     private readonly GameXInputIsolator _xinputIsolator = new();
     private readonly RtssSharedMemoryClient _rtssClient = new();
+    private readonly GyroMotionService _gyroService;
     private readonly PluginStoreService _pluginStore = new();
     private readonly PluginProcessHost _pluginHost = new();
     private readonly PluginRegistryClient _pluginRegistry = new();
@@ -91,6 +92,10 @@ public sealed class WebUiBridge : IDisposable
     private DateTime _lastPollTickUtc = DateTime.MinValue;
     private readonly object _saveLock = new();
     private CancellationTokenSource? _saveCts;
+    private readonly object _gyroRecLock = new();
+    private CancellationTokenSource? _gyroRecCts;
+    private readonly object _qamLearnLock = new();
+    private CancellationTokenSource? _qamLearnCts;
 
     public event Action? RequestHideQam;
     public event Func<Task>? RequestHideQamAsync;
@@ -101,6 +106,10 @@ public sealed class WebUiBridge : IDisposable
     public event Action? RequestRepositionQam;
     public event Action? RequestExitForRelaunch;
     public event Action? OverlayHudUpdated;
+    public event Action<string>? LanguageChanged;
+
+    public string EffectiveLanguage =>
+        UiLanguageResolver.ResolveEffectiveLanguage(_settings.UiLanguage, CultureInfo.CurrentUICulture.Name);
 
     public void NotifyToast(string kind, string message)
         => BroadcastEvent("toast", new { kind, message });
@@ -126,6 +135,7 @@ public sealed class WebUiBridge : IDisposable
         _settings = _settingsStore.Load();
         _settings.UiTheme = string.Equals(_settings.UiTheme, "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
+        _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
         if (IsVerifyOrCaptureCliRun)
         {
             string verifyBackup = Path.Combine(Path.GetTempPath(), $"halodeck_verify_steady_{Environment.ProcessId}.json");
@@ -144,6 +154,8 @@ public sealed class WebUiBridge : IDisposable
             }
         }
         _systemControl = new SystemControlService(_powerOptimizer);
+        _gyroService = new GyroMotionService(_inputHub, enableHardware: !IsVerifyOrCaptureCliRun);
+        SyncGyroEffectiveProfile(null);
 
         _inputHub.GamepadCountChanged += count =>
             BroadcastEvent("gamepadStatus", new { connectedCount = count });
@@ -156,6 +168,8 @@ public sealed class WebUiBridge : IDisposable
 
         _inputHub.BackButtonGamepadRecorded += codes =>
             BroadcastEvent("backButtonGamepadRecorded", new { codes });
+
+        _inputHub.QamKeyCaptured += OnQamKeyCaptured;
 
         _pluginHost.PluginBackendEvent += (pluginId, eventName, data) =>
             BroadcastEvent("pluginEvent", new { pluginId, eventName, data });
@@ -235,6 +249,10 @@ public sealed class WebUiBridge : IDisposable
         {
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
         }
+        CancelRecordGyroTrigger();
+        _inputHub.QamKeyCaptured -= OnQamKeyCaptured;
+        CancelLearnQamKey();
+        _gyroService.Dispose();
         _pluginHost.Dispose();
         _pluginRegistry.Dispose();
         _pluginInstallGate.Dispose();
@@ -272,6 +290,11 @@ public sealed class WebUiBridge : IDisposable
     {
         _cachedGames = await _libraryService.ScanAllAsync(_settings.ExcludedGameIds).ConfigureAwait(false);
         _runningGame = _runningTracker.Poll(_cachedGames);
+        SyncGyroEffectiveProfile(_runningGame);
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            _ = Task.Run(() => _gyroService.InitializeProbe());
+        }
         if (_settings.LaunchAtWindowsStartup && _settings.RunAsAdministrator && Win32Interop.IsCurrentProcessElevated())
         {
             ApplyWindowsStartup(enabled: true, runAsAdmin: true);
@@ -628,6 +651,7 @@ public sealed class WebUiBridge : IDisposable
                         _tdpReconciler.RecordApplied(DateTime.UtcNow, fallbackTarget);
                     }
                 }
+                SyncGyroEffectiveProfile(null);
             }
             else if (runningId is not null &&
                      _settings.PerGameProfiles.TryGetValue(runningId, out var prof) &&
@@ -661,16 +685,19 @@ public sealed class WebUiBridge : IDisposable
                         _tdpReconciler.RecordApplied(DateTime.UtcNow, profTarget);
                     }
                 }
+                SyncGyroEffectiveProfile(running);
                 string hzTag = prof.RefreshRateHz == -1 ? " · 动态Hz" : (prof.RefreshRateHz > 0 ? $" · {prof.RefreshRateHz}Hz" : "");
+                string gyroTag = string.IsNullOrEmpty(prof.GyroModeOverride) ? "" : $" · 陀螺仪:{prof.GyroModeOverride}";
                 BroadcastEvent("toast", new
                 {
                     kind = "info",
-                    message = $"已应用《{running!.Title}》专属档：{prof.TdpWatts}W{hzTag}"
+                    message = $"已应用《{running!.Title}》专属档：{prof.TdpWatts}W{hzTag}{gyroTag}"
                 });
             }
             else
             {
                 _appliedProfileGameId = runningId;
+                SyncGyroEffectiveProfile(running);
             }
         }
 
@@ -955,6 +982,8 @@ public sealed class WebUiBridge : IDisposable
                 "cancelRecordGamepadCombo" => CancelRecordGamepadCombo(),
                 "beginRecordBackButton" => InvokeBeginRecordBackButton(),
                 "cancelRecordBackButton" => InvokeCancelRecordBackButton(),
+                "beginLearnQamKey" => BeginLearnQamKey(),
+                "cancelLearnQamKey" => CancelLearnQamKey(),
                 "runMenuKeyDiagnostic" => await RunMenuKeyDiagnosticAsync(payload),
                 "sendInsertKey" => await TriggerInsertFromUiAsync(),
                 "toggleLiveFg" => await TriggerFgToggleFromUiAsync(),
@@ -984,6 +1013,11 @@ public sealed class WebUiBridge : IDisposable
                 "setOverlayHud" => await SetOverlayHudAsync(payload),
                 "ensureRtssReady" => await EnsureRtssReadyAsync(),
                 "setGamepadMouseMode" => SetGamepadMouseMode(payload),
+                "updateGyroSettings" => UpdateGyroSettings(payload),
+                "calibrateGyro" => await CalibrateGyroAsync().ConfigureAwait(false),
+                "getGyroLiveReading" => _gyroService.GetLiveReading(),
+                "beginRecordGyroTrigger" => BeginRecordGyroTrigger(),
+                "cancelRecordGyroTrigger" => CancelRecordGyroTrigger(),
                 "installHardwareService" => await InstallHardwareServiceAsync(),
                 "toggleGpdService" => await ToggleGpdServiceAsync(payload),
                 "runToolboxAction" => await RunToolboxActionAsync(payload),
@@ -994,6 +1028,7 @@ public sealed class WebUiBridge : IDisposable
                 "toggleOfflineWifi" => await ToggleOfflineWifiAsync(payload),
                 "setUiTheme" => SetUiTheme(payload),
                 "setUiLayout" => SetUiLayout(payload),
+                "setUiLanguage" => SetUiLanguage(payload),
                 "openPawnIoDownload" => OpenPawnIoDownloadPage(),
                 "relaunchAsAdmin" => RelaunchAsAdmin(payload),
                 "listPlugins" => ListPluginsWithStatus(),
@@ -1037,11 +1072,23 @@ public sealed class WebUiBridge : IDisposable
         }
     }
 
+    private DeviceCapabilityProfile DetectCurrentDeviceProfile(SystemControlState sysState)
+    {
+        return DeviceProfileDetector.Detect(
+            manufacturer: _systemControl.DmiManufacturer,
+            productName: _systemControl.DmiProductName,
+            baseboardProduct: _systemControl.DmiBaseboardProduct,
+            gpuName: string.IsNullOrWhiteSpace(sysState.GpuName) ? _systemControl.GpuAdapterName : sysState.GpuName,
+            gpdV2Connected: _gpdController.CachedConfig?.Connected ?? false,
+            ecReady: sysState.HardwareService.EcReady);
+    }
+
     private object BuildSnapshot()
     {
         var activeGame = ResolveInspectGame();
         var sysState = EnrichSystemState(_systemControl.GetState(targetPid: ResolveTargetRenderPid()));
         _latestSystemState = sysState;
+        var profile = DetectCurrentDeviceProfile(sysState);
         return new
         {
             runningGame = _runningGame,
@@ -1051,6 +1098,8 @@ public sealed class WebUiBridge : IDisposable
             components = _componentManager.GetComponents(),
             customExtensions = _componentManager.GetCustomExtensions(_settings.DisabledCustomDlls),
             settings = _settings,
+            systemLanguage = CultureInfo.CurrentUICulture.Name,
+            effectiveLanguage = EffectiveLanguage,
             settingsFilePath = _settingsStore.SettingsFilePath,
             userDataDirectory = HaloDeckPaths.ResolveAppDataRoot(),
             logDirectory = HaloDeckPaths.ResolveLogsDirectory(),
@@ -1066,13 +1115,27 @@ public sealed class WebUiBridge : IDisposable
             systemControl = sysState,
             frozenGames = _toolbox.GetFrozenGames(),
             gpdController = _gpdController.CachedConfig,
+            gyroStatus = _gyroService.GetStatus(),
             plugins = ListPluginsWithStatus(),
             activePluginTheme = _pluginStore.GetActiveThemeOverride(),
             hardwareProfile = new
             {
-                deviceName = "HaloDeck · GPD Win 5",
-                recommendedArch = "AMD Strix Halo · RDNA 3.5",
-                menuKeyHint = "L4/R4 可写 F13(侧栏) / F14(OSD) / Insert(插件)"
+                deviceName = $"HaloDeck · {profile.DisplayModel}",
+                displayModel = profile.DisplayModel,
+                shortGpuName = profile.ShortGpuName,
+                headerSubtitle = profile.HeaderSubtitle,
+                dmiBoard = profile.DmiBoard,
+                dmiManufacturer = profile.DmiManufacturer,
+                dmiProductName = profile.DmiProductName,
+                gpuName = profile.FullGpuName,
+                isGpdWin5 = profile.IsGpdWin5,
+                supportsGpdBackKeys = profile.SupportsGpdBackKeys,
+                supportsEcFan = profile.SupportsEcFan,
+                compatModeLabel = profile.CompatModeLabel,
+                recommendedArch = profile.IsGpdWin5 ? "AMD Strix Halo · RDNA 3.5" : $"AMD · {profile.ShortGpuName}",
+                menuKeyHint = profile.SupportsGpdBackKeys
+                    ? "L4/R4 可写 F13(侧栏) / F14(OSD) / Insert(插件)"
+                    : "可在「手柄与按键」一键学习本机侧栏快捷键"
             }
         };
     }
@@ -1175,6 +1238,11 @@ public sealed class WebUiBridge : IDisposable
     {
         _cachedGames = await _libraryService.ScanAllAsync(_settings.ExcludedGameIds).ConfigureAwait(false);
         _runningGame = _runningTracker.Poll(_cachedGames);
+        SyncGyroEffectiveProfile(_runningGame);
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            _ = Task.Run(() => _gyroService.InitializeProbe());
+        }
         BroadcastStateSnapshot();
         return _cachedGames;
     }
@@ -1484,10 +1552,17 @@ public sealed class WebUiBridge : IDisposable
         bool backHotkeyToggledOn = updated.EnableBackButtonHotkeys && !_settings.EnableBackButtonHotkeys;
         bool startupChanged = updated.LaunchAtWindowsStartup != _settings.LaunchAtWindowsStartup ||
                               updated.RunAsAdministrator != _settings.RunAsAdministrator;
+        string prevEffectiveLanguage = EffectiveLanguage;
+        updated.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(updated.UiLanguage);
         _settings = updated;
         _settings.BackButtonHotkeysSchemaVersion = 1;
         _settings.GuideMenuButtonSchemaVersion = 1;
         _settingsStore.Save(_settings);
+        string nextEffectiveLanguage = EffectiveLanguage;
+        if (!string.Equals(prevEffectiveLanguage, nextEffectiveLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageChanged?.Invoke(nextEffectiveLanguage);
+        }
         if (backHotkeyToggledOn && CollectAssignedBackButtonFnCodes(_gpdController.CachedConfig).Count == 0)
         {
             // User explicitly enabled F13-F16 hotkey takeover via UI switch
@@ -1499,6 +1574,7 @@ public sealed class WebUiBridge : IDisposable
             SyncInputHubWithGpdConfig(cachedGpd);
         }
         _inputHub.UpdateSettings(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
 
         if (!_settings.MuteGameGamepadInOverlay && _xinputIsolator.HasMutedProcesses)
         {
@@ -1911,6 +1987,24 @@ public sealed class WebUiBridge : IDisposable
         _settingsStore.Save(_settings);
         BroadcastStateSnapshot();
         return new { ok = true, layout = normalized };
+    }
+
+    private object SetUiLanguage(JsonElement payload)
+    {
+        string raw = payload.TryGetProperty("language", out var lp)
+            ? (lp.GetString() ?? UiLanguageResolver.Auto)
+            : (payload.TryGetProperty("uiLanguage", out var ulp) ? (ulp.GetString() ?? UiLanguageResolver.Auto) : UiLanguageResolver.Auto);
+        string prevEffective = EffectiveLanguage;
+        string normalized = UiLanguageResolver.NormalizeUiLanguage(raw);
+        _settings.UiLanguage = normalized;
+        _settingsStore.Save(_settings);
+        string nextEffective = EffectiveLanguage;
+        if (!string.Equals(prevEffective, nextEffective, StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageChanged?.Invoke(nextEffective);
+        }
+        BroadcastStateSnapshot();
+        return new { ok = true, uiLanguage = normalized, effectiveLanguage = nextEffective };
     }
 
     private async Task<object> ToggleOfflineWifiAsync(JsonElement payload)
@@ -2543,9 +2637,16 @@ public sealed class WebUiBridge : IDisposable
 
     private object ReloadSettingsJson()
     {
+        string prevEffectiveLanguage = EffectiveLanguage;
         _settings = _settingsStore.Load();
         _settings.UiTheme = string.Equals(_settings.UiTheme, "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
+        _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
+        string nextEffectiveLanguage = EffectiveLanguage;
+        if (!string.Equals(prevEffectiveLanguage, nextEffectiveLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageChanged?.Invoke(nextEffectiveLanguage);
+        }
         var sys = _systemControl.GetState(includeHardwareRefresh: true);
         if (sys.HardwareService.ServiceRunning)
         {
@@ -2571,6 +2672,7 @@ public sealed class WebUiBridge : IDisposable
         ApplyWindowsStartup(_settings.LaunchAtWindowsStartup, _settings.RunAsAdministrator);
         _inputHub.GamepadMouseModeEnabled = _settings.GamepadMouseModeEnabled;
         _inputHub.UpdateSettings(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
         OverlayHudUpdated?.Invoke();
         BroadcastSystemState(sys);
         BroadcastStateSnapshot();
@@ -2896,6 +2998,7 @@ public sealed class WebUiBridge : IDisposable
         _settingsStore.Save(_settings);
         SyncInputHubWithGpdConfig(updated);
         _inputHub.UpdateSettings(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
 
         BroadcastStateSnapshot();
         return updated;
@@ -2909,6 +3012,14 @@ public sealed class WebUiBridge : IDisposable
             throw new ArgumentException("缺少游戏 ID");
         }
 
+        _settings.PerGameProfiles.TryGetValue(gameId, out var prevProfile);
+        string gyroModeOverride = payload.TryGetProperty("gyroModeOverride", out var gmp) && gmp.ValueKind == JsonValueKind.String
+            ? GyroSignalProcessor.NormalizeModeOverride(gmp.GetString())
+            : GyroSignalProcessor.NormalizeModeOverride(prevProfile?.GyroModeOverride);
+        double gyroSensScale = payload.TryGetProperty("gyroSensitivityScale", out var gsp) && gsp.ValueKind == JsonValueKind.Number
+            ? Math.Clamp(gsp.GetDouble(), 0.3, 2.5)
+            : (prevProfile is { GyroSensitivityScale: > 0 } ? Math.Clamp(prevProfile.GyroSensitivityScale, 0.3, 2.5) : 1.0);
+
         var profile = new GamePerformanceProfile
         {
             GameId = gameId,
@@ -2916,11 +3027,14 @@ public sealed class WebUiBridge : IDisposable
             Enabled = payload.TryGetProperty("enabled", out var ep) && ep.GetBoolean(),
             TdpWatts = payload.TryGetProperty("tdpWatts", out var tp) ? Math.Clamp(tp.GetInt32(), 8, 120) : 25,
             RefreshRateHz = payload.TryGetProperty("refreshRateHz", out var hp) ? hp.GetInt32() : 0,
-            CpuMaxFreqMhz = payload.TryGetProperty("cpuMaxFreqMhz", out var cp) ? (cp.GetInt32() <= 0 ? 0 : Math.Clamp(cp.GetInt32(), 1600, 5500)) : 0
+            CpuMaxFreqMhz = payload.TryGetProperty("cpuMaxFreqMhz", out var cp) ? (cp.GetInt32() <= 0 ? 0 : Math.Clamp(cp.GetInt32(), 1600, 5500)) : 0,
+            GyroModeOverride = gyroModeOverride,
+            GyroSensitivityScale = gyroSensScale
         };
 
         _settings.PerGameProfiles[gameId] = profile;
         _settingsStore.Save(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
 
         if (_runningGame is { IsCurrentlyRunning: true } &&
             string.Equals(_runningGame.Id, gameId, StringComparison.OrdinalIgnoreCase) &&
@@ -2945,6 +3059,380 @@ public sealed class WebUiBridge : IDisposable
 
         BroadcastStateSnapshot();
         return new { ok = true, profile };
+    }
+
+    private void SyncGyroEffectiveProfile(GameEntry? running)
+    {
+        _settings.Gyro ??= new GyroSettings();
+        GamePerformanceProfile? prof = null;
+        if (running is { IsCurrentlyRunning: true })
+        {
+            _settings.PerGameProfiles.TryGetValue(running.Id, out prof);
+        }
+
+        bool hasOverride = prof is { Enabled: true } &&
+            (!string.IsNullOrEmpty(GyroSignalProcessor.NormalizeModeOverride(prof.GyroModeOverride)) ||
+             Math.Abs((prof.GyroSensitivityScale <= 0 ? 1.0 : prof.GyroSensitivityScale) - 1.0) > 0.001);
+
+        var effective = GyroSignalProcessor.ResolveEffectiveSettings(_settings.Gyro, prof);
+        _gyroService.UpdateEffectiveSettings(effective, hasOverride);
+    }
+
+    private object UpdateGyroSettings(JsonElement payload)
+    {
+        _settings.Gyro ??= new GyroSettings();
+        var g = _settings.Gyro;
+
+        if (payload.TryGetProperty("mode", out var modeProp) && modeProp.ValueKind == JsonValueKind.String)
+            g.Mode = modeProp.GetString() ?? g.Mode;
+
+        var (curMouse, curDsu) = GyroSignalProcessor.SplitMode(g.Mode);
+        bool hasMouseProp = payload.TryGetProperty("mouseEnabled", out var meProp) && meProp.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        bool hasDsuProp = payload.TryGetProperty("dsuEnabled", out var deProp) && deProp.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        if (hasMouseProp || hasDsuProp)
+        {
+            bool nextMouse = hasMouseProp ? meProp.GetBoolean() : curMouse;
+            bool nextDsu = hasDsuProp ? deProp.GetBoolean() : curDsu;
+            g.Mode = GyroSignalProcessor.ComposeMode(nextMouse, nextDsu);
+        }
+
+        if (payload.TryGetProperty("triggerBehavior", out var tbProp) && tbProp.ValueKind == JsonValueKind.String)
+            g.TriggerBehavior = tbProp.GetString() ?? g.TriggerBehavior;
+        if (payload.TryGetProperty("activation", out var actProp) && actProp.ValueKind == JsonValueKind.String)
+            g.Activation = actProp.GetString() ?? g.Activation;
+        if (payload.TryGetProperty("horizontalAxis", out var axisProp) && axisProp.ValueKind == JsonValueKind.String)
+            g.HorizontalAxis = axisProp.GetString() ?? g.HorizontalAxis;
+        if (payload.TryGetProperty("sensitivityX", out var sxProp) && sxProp.ValueKind == JsonValueKind.Number)
+            g.SensitivityX = sxProp.GetDouble();
+        if (payload.TryGetProperty("sensitivityY", out var syProp) && syProp.ValueKind == JsonValueKind.Number)
+            g.SensitivityY = syProp.GetDouble();
+        if (payload.TryGetProperty("deadzoneDegPerSec", out var dzProp) && dzProp.ValueKind == JsonValueKind.Number)
+            g.DeadzoneDegPerSec = dzProp.GetDouble();
+        if (payload.TryGetProperty("smoothing", out var smProp) && smProp.ValueKind == JsonValueKind.Number)
+            g.Smoothing = smProp.GetDouble();
+        if (payload.TryGetProperty("invertX", out var ixProp) && ixProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.InvertX = ixProp.GetBoolean();
+        if (payload.TryGetProperty("invertY", out var iyProp) && iyProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.InvertY = iyProp.GetBoolean();
+        if (payload.TryGetProperty("swapXY", out var sxyProp) && sxyProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.SwapXY = sxyProp.GetBoolean();
+        if (payload.TryGetProperty("dsuPort", out var portProp) && portProp.ValueKind == JsonValueKind.Number)
+            g.DsuPort = portProp.GetInt32();
+        if (payload.TryGetProperty("biasX", out var bxProp) && bxProp.ValueKind == JsonValueKind.Number)
+            g.BiasX = bxProp.GetDouble();
+        if (payload.TryGetProperty("biasY", out var byProp) && byProp.ValueKind == JsonValueKind.Number)
+            g.BiasY = byProp.GetDouble();
+        if (payload.TryGetProperty("biasZ", out var bzProp) && bzProp.ValueKind == JsonValueKind.Number)
+            g.BiasZ = bzProp.GetDouble();
+
+        GyroSignalProcessor.NormalizeSettings(g);
+
+        bool deferSave = payload.TryGetProperty("deferSave", out var dsProp) && dsProp.GetBoolean();
+        if (deferSave)
+        {
+            ScheduleSaveSettings();
+        }
+        else
+        {
+            _settingsStore.Save(_settings);
+        }
+
+        SyncGyroEffectiveProfile(_runningGame);
+        BroadcastStateSnapshot();
+        return new { ok = true, gyro = g, gyroStatus = _gyroService.GetStatus() };
+    }
+
+    private async Task<object> CalibrateGyroAsync()
+    {
+        var result = await _gyroService.CalibrateAsync().ConfigureAwait(false);
+        _settings.Gyro ??= new GyroSettings();
+        _settings.Gyro.BiasX = result.BiasX;
+        _settings.Gyro.BiasY = result.BiasY;
+        _settings.Gyro.BiasZ = result.BiasZ;
+        _settingsStore.Save(_settings);
+        SyncGyroEffectiveProfile(_runningGame);
+        BroadcastStateSnapshot();
+
+        return new
+        {
+            ok = true,
+            biasX = result.BiasX,
+            biasY = result.BiasY,
+            biasZ = result.BiasZ,
+            sampleCount = result.SampleCount,
+            gyroStatus = _gyroService.GetStatus(),
+            message = $"陀螺仪零漂校准完成（采样 {result.SampleCount} 帧 · 已持久化）"
+        };
+    }
+
+    private object BeginRecordGyroTrigger()
+    {
+        CancellationTokenSource cts;
+        lock (_gyroRecLock)
+        {
+            _gyroRecCts?.Cancel();
+            _gyroRecCts?.Dispose();
+            cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            _gyroRecCts = cts;
+        }
+
+        _inputHub.IsRecordingGyroTrigger = true;
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                static bool ShouldIgnoreVirtualKey(int vk) =>
+                    vk is < 0x08 or > 0xFE or 0x10 or 0x11 or 0x12 or 0x14 or 0x90 or 0x91;
+
+                var initialPad = _inputHub.LatestGamepadSnapshot;
+                var initialVk = new bool[256];
+                for (int vk = 0x08; vk <= 0xFE; vk++)
+                {
+                    if (!ShouldIgnoreVirtualKey(vk) && (Win32Interop.GetAsyncKeyState(vk) & 0x8000) != 0)
+                    {
+                        initialVk[vk] = true;
+                    }
+                }
+
+                // Wait slightly if trigger button/click is still held right when recording begins
+                for (int waitMs = 0; waitMs < 400 && !token.IsCancellationRequested; waitMs += 15)
+                {
+                    bool mouseDown = (Win32Interop.GetAsyncKeyState(0x01) & 0x8000) != 0;
+                    if (!mouseDown) break;
+                    await Task.Delay(15, token).ConfigureAwait(false);
+                }
+
+                string? capturedActivation = null;
+                while (!token.IsCancellationRequested)
+                {
+                    var pad = _inputHub.LatestGamepadSnapshot;
+                    var pressedBtn = FindNewlyPressedXInputTrigger(initialPad, pad);
+                    if (pressedBtn is not null)
+                    {
+                        capturedActivation = pressedBtn;
+                        break;
+                    }
+
+                    // Update baseline for keys that were already held when recording started and now released
+                    for (int vk = 0x08; vk <= 0xFE; vk++)
+                    {
+                        if (ShouldIgnoreVirtualKey(vk)) continue;
+                        bool down = (Win32Interop.GetAsyncKeyState(vk) & 0x8000) != 0;
+                        if (!down)
+                        {
+                            initialVk[vk] = false;
+                            continue;
+                        }
+                        if (!initialVk[vk])
+                        {
+                            if (vk == 0x1B) // Esc cancels recording
+                            {
+                                BroadcastEvent("gyroTriggerRecorded", new { cancelled = true });
+                                return;
+                            }
+                            capturedActivation = $"vk:0x{vk:X2}";
+                            break;
+                        }
+                    }
+
+                    if (capturedActivation is not null) break;
+
+                    // Refresh initialPad release edge so keys held at entry can be pressed cleanly again
+                    initialPad = new GamepadInputSnapshot(
+                        pad.Connected,
+                        (ushort)(initialPad.Buttons & pad.Buttons),
+                        pad.LeftTrigger > 40 ? initialPad.LeftTrigger : (byte)0,
+                        pad.RightTrigger > 40 ? initialPad.RightTrigger : (byte)0,
+                        0, 0, 0, 0);
+
+                    await Task.Delay(15, token).ConfigureAwait(false);
+                }
+
+                if (capturedActivation is not null && !token.IsCancellationRequested)
+                {
+                    string label = GyroSignalProcessor.FormatActivationLabel(capturedActivation);
+                    BroadcastEvent("gyroTriggerRecorded", new
+                    {
+                        cancelled = false,
+                        activation = capturedActivation,
+                        label
+                    });
+                }
+                else
+                {
+                    BroadcastEvent("gyroTriggerRecorded", new { cancelled = true });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled explicitly or timed out
+            }
+            finally
+            {
+                _inputHub.IsRecordingGyroTrigger = false;
+                lock (_gyroRecLock)
+                {
+                    if (ReferenceEquals(_gyroRecCts, cts))
+                    {
+                        _gyroRecCts = null;
+                        cts.Dispose();
+                    }
+                }
+            }
+        }, token);
+
+        return new { recording = true };
+    }
+
+    private object CancelRecordGyroTrigger()
+    {
+        lock (_gyroRecLock)
+        {
+            _gyroRecCts?.Cancel();
+            _gyroRecCts?.Dispose();
+            _gyroRecCts = null;
+        }
+        _inputHub.IsRecordingGyroTrigger = false;
+        return new { recording = false };
+    }
+
+    private object BeginLearnQamKey()
+    {
+        CancellationTokenSource cts;
+        lock (_qamLearnLock)
+        {
+            _qamLearnCts?.Cancel();
+            _qamLearnCts?.Dispose();
+            cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            _qamLearnCts = cts;
+        }
+
+        _inputHub.BeginLearnQamKey();
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(6), token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            bool timedOut = false;
+            lock (_qamLearnLock)
+            {
+                if (ReferenceEquals(_qamLearnCts, cts))
+                {
+                    _qamLearnCts = null;
+                    cts.Dispose();
+                    timedOut = true;
+                }
+            }
+
+            if (timedOut)
+            {
+                _inputHub.CancelLearnQamKey();
+                BroadcastEvent("qamKeyLearned", new { cancelled = true, timedOut = true });
+            }
+        });
+
+        return new { learning = true, timeoutSeconds = 6 };
+    }
+
+    private object CancelLearnQamKey()
+    {
+        lock (_qamLearnLock)
+        {
+            _qamLearnCts?.Cancel();
+            _qamLearnCts?.Dispose();
+            _qamLearnCts = null;
+        }
+        _inputHub.CancelLearnQamKey();
+        return new { learning = false };
+    }
+
+    private void OnQamKeyCaptured(uint modifiers, uint vk)
+    {
+        lock (_qamLearnLock)
+        {
+            if (_qamLearnCts is null)
+            {
+                return;
+            }
+        }
+
+        uint cleanMods = modifiers & QamKeyLearnValidator.ValidModifierMask;
+        if (vk == 0x1B && cleanMods == 0)
+        {
+            CancelLearnQamKey();
+            BroadcastEvent("qamKeyLearned", new { cancelled = true, timedOut = false });
+            return;
+        }
+
+        if (!QamKeyLearnValidator.TryValidateLearnedKey(cleanMods, vk, out string displayText, out string rejectReason))
+        {
+            BroadcastEvent("qamKeyLearned", new
+            {
+                cancelled = false,
+                learned = false,
+                rejected = true,
+                reason = rejectReason
+            });
+            return;
+        }
+
+        CancelLearnQamKey();
+        _settings.QamHotkey = new HotkeyBinding
+        {
+            Modifiers = cleanMods,
+            VirtualKey = vk,
+            DisplayText = displayText
+        };
+        _settingsStore.Save(_settings);
+        _inputHub.UpdateSettings(_settings);
+        BroadcastStateSnapshot();
+        BroadcastEvent("qamKeyLearned", new
+        {
+            cancelled = false,
+            learned = true,
+            modifiers = cleanMods,
+            virtualKey = vk,
+            displayText
+        });
+    }
+
+    private static string? FindNewlyPressedXInputTrigger(GamepadInputSnapshot prev, GamepadInputSnapshot cur)
+    {
+        if (!cur.Connected) return null;
+        if (cur.LeftTrigger > 80 && prev.LeftTrigger <= 40) return "lt";
+        if (cur.RightTrigger > 80 && prev.RightTrigger <= 40) return "rt";
+
+        ushort newly = (ushort)(cur.Buttons & ~prev.Buttons);
+        if (newly == 0) return null;
+
+        return newly switch
+        {
+            _ when (newly & (ushort)XInputButtons.LeftShoulder) != 0 => "lb",
+            _ when (newly & (ushort)XInputButtons.RightShoulder) != 0 => "rb",
+            _ when (newly & (ushort)XInputButtons.LeftThumb) != 0 => "ls",
+            _ when (newly & (ushort)XInputButtons.RightThumb) != 0 => "rs",
+            _ when (newly & (ushort)XInputButtons.A) != 0 => "a",
+            _ when (newly & (ushort)XInputButtons.B) != 0 => "b",
+            _ when (newly & (ushort)XInputButtons.X) != 0 => "x",
+            _ when (newly & (ushort)XInputButtons.Y) != 0 => "y",
+            _ when (newly & (ushort)XInputButtons.Start) != 0 => "start",
+            _ when (newly & (ushort)XInputButtons.Back) != 0 => "back",
+            _ when (newly & (ushort)XInputButtons.DPadUp) != 0 => "dpad_up",
+            _ when (newly & (ushort)XInputButtons.DPadDown) != 0 => "dpad_down",
+            _ when (newly & (ushort)XInputButtons.DPadLeft) != 0 => "dpad_left",
+            _ when (newly & (ushort)XInputButtons.DPadRight) != 0 => "dpad_right",
+            _ => null
+        };
     }
 
     private const string ElevatedStartupTaskName = "HaloDeck_AutoStart";
@@ -3394,6 +3882,7 @@ public sealed class WebUiBridge : IDisposable
         var sys = _latestSystemState ?? _systemControl.GetState(targetPid: ResolveTargetRenderPid());
         var hw = sys.HardwareService;
         var gpd = _gpdController.CachedConfig;
+        var profile = DetectCurrentDeviceProfile(sys);
         int dedicatedVramMb = DxgiVramDetector.TryDetectDedicatedVramMb();
         if (dedicatedVramMb <= 0)
         {
@@ -3408,6 +3897,10 @@ public sealed class WebUiBridge : IDisposable
             AppVersion = CurrentAppVersion,
             IsElevated = Win32Interop.IsCurrentProcessElevated(),
             OsVersion = Environment.OSVersion.VersionString,
+            DisplayModel = profile.DisplayModel,
+            DmiBoard = profile.DmiBoard,
+            GpuName = profile.FullGpuName,
+            CompatModeLabel = profile.CompatModeLabel,
             CpuName = sys.CpuName ?? string.Empty,
             DedicatedVramMb = dedicatedVramMb,
             TotalRamGb = sys.TotalRamGb,
@@ -3815,6 +4308,7 @@ public sealed class WebUiBridge : IDisposable
                     permissions = plugin.Permissions,
                     theme = _settings.UiTheme,
                     layout = _settings.UiLayout,
+                    language = EffectiveLanguage,
                     haloDeckVersion = typeof(WebUiBridge).Assembly.GetName().Version?.ToString(3) ?? "0.6.2",
                     isElevated = Win32Interop.IsCurrentProcessElevated()
                 };
