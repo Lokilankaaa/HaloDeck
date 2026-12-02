@@ -137,6 +137,7 @@ HaloDeck 动态识别主板型号与 AMD 核显（例如 `GPD WIN 5 · 8060S`、
    powershell -ExecutionPolicy Bypass -File .\scripts\pack-plugin.ps1 -PluginDir .\my-plugin
    ```
 4. **Decky 风格全自动商店上架**：将源码推送到公开 GitHub 仓库（零黑盒二进制），在 [`plugins/submissions/`](plugins/submissions/README.md) 提交锁定 40 位 Commit SHA 的 JSON PR → GitHub Actions 自动洁净室重编译、审核并推送到全球客户端的官方商店。
+5. **社区第三方源导航（非官方担保）**：不在官方纯净商店收录范围的开源插件（如单机修改器等）可登记至 [**`plugins/COMMUNITY_STORES.md`**](plugins/COMMUNITY_STORES.md)，由社区作者独立维护，玩家可按需复制 `store.json` 在 HaloDeck 商店中手动订阅。
 
 ---
 

@@ -134,7 +134,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\pack-plugin.ps1 -PluginDir .\
 powershell -ExecutionPolicy Bypass -File .\scripts\pack-plugin.ps1 -PluginDir .\my-plugin
 ```
 
-To publish to the official store, submit a PR adding your plugin's immutable 40-char commit SHA under [`plugins/submissions/`](plugins/submissions/README.md) — GitHub Actions automatically audits, clean-room compiles, and publishes to the global store.
+To publish to the official clean store, submit a PR adding your plugin's immutable 40-char commit SHA under [`plugins/submissions/`](plugins/submissions/README.md) — GitHub Actions automatically audits, clean-room compiles, and publishes to the global store. For community plugins outside the official clean-store scope (such as single-player trainers), authors can list their independent `store.json` feeds in [**`plugins/COMMUNITY_STORES.md`**](plugins/COMMUNITY_STORES.md) *(unverified third-party directory; users opt in manually at their own risk)*.
 
 ---
 

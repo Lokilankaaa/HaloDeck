@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "HaloDeck 社区第三方插件源索引（非官方担保）",
+  "disclaimer": "以下插件源由第三方社区作者独立维护，未经过 HaloDeck 官方纯净商店审计与安全担保，不保证纯净性、安全性或反作弊兼容性，开启检索与安装风险由使用者自行承担。",
+  "stores": [
+    {
+      "id": "daxiwow.trainer-hub",
+      "name": "单机修改器中心 (FLiNG)",
+      "author": "daxiwow",
+      "category": "trainer",
+      "warning": "单机修改器类插件，仅限单机游玩，切勿用于联机/反作弊游戏",
+      "homepage": "https://github.com/daxiwow/halodeck-trainer-hub",
+      "storeUrl": "https://cdn.jsdelivr.net/gh/daxiwow/halodeck-trainer-hub@main/store/store.json",
+      "fallbackUrl": "https://raw.githubusercontent.com/daxiwow/halodeck-trainer-hub/main/store/store.json"
+    }
+  ]
+}

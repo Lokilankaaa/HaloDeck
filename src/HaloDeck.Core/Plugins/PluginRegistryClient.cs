@@ -5,12 +5,34 @@ using System.Text.RegularExpressions;
 
 namespace HaloDeck.Core.Plugins;
 
+public sealed class CommunityStoreIndex
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string Name { get; set; } = string.Empty;
+    public string Disclaimer { get; set; } = string.Empty;
+    public List<CommunityStoreFeedEntry> Stores { get; set; } = new();
+}
+
+public sealed class CommunityStoreFeedEntry
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Author { get; set; } = string.Empty;
+    public string Category { get; set; } = string.Empty;
+    public string Warning { get; set; } = string.Empty;
+    public string Homepage { get; set; } = string.Empty;
+    public string StoreUrl { get; set; } = string.Empty;
+    public string FallbackUrl { get; set; } = string.Empty;
+}
+
 public sealed class PluginStoreCatalog
 {
     public string StoreName { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string SourceUrl { get; set; } = string.Empty;
     public bool IsOfficial { get; set; }
+    public bool IsCommunityIndex { get; set; }
+    public string CommunityWarning { get; set; } = string.Empty;
     public string? Error { get; set; }
     public List<string> RevokedIds { get; set; } = new();
     public List<PluginStoreCatalogItem> Plugins { get; set; } = new();
@@ -33,6 +55,8 @@ public sealed class PluginStoreCatalogItem
     public string SourceCommit { get; set; } = string.Empty;
     public string SourceName { get; set; } = string.Empty;
     public bool IsOfficialSource { get; set; }
+    public bool IsCommunityIndex { get; set; }
+    public string CommunityWarning { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -45,6 +69,8 @@ public sealed class PluginRegistryClient : IDisposable
 {
     public const string OfficialStoreCdnUrl = "https://cdn.jsdelivr.net/gh/Lokilankaaa/HaloDeck@main/plugins/store.json";
     public const string OfficialStoreRawUrl = "https://raw.githubusercontent.com/Lokilankaaa/HaloDeck/main/plugins/store.json";
+    public const string CommunityIndexCdnUrl = "https://cdn.jsdelivr.net/gh/Lokilankaaa/HaloDeck@main/plugins/community-stores.json";
+    public const string CommunityIndexRawUrl = "https://raw.githubusercontent.com/Lokilankaaa/HaloDeck/main/plugins/community-stores.json";
 
     private const long MaxZipDownloadBytes = 100L * 1024L * 1024L;
     private static readonly Regex OwnerRepoRegex = new(@"^(?:https?://github\.com/)?(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -74,13 +100,41 @@ public sealed class PluginRegistryClient : IDisposable
         }
     }
 
+    public async Task<CommunityStoreIndex?> FetchCommunityStoreIndexAsync(CancellationToken ct = default)
+    {
+        foreach (string url in new[] { CommunityIndexCdnUrl, CommunityIndexRawUrl })
+        {
+            try
+            {
+                string json = await _http.GetStringAsync(url, ct).ConfigureAwait(false);
+                var parsed = JsonSerializer.Deserialize<CommunityStoreIndex>(json, JsonOpts);
+                if (parsed is not null)
+                {
+                    parsed.Stores ??= new List<CommunityStoreFeedEntry>();
+                    return parsed;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Fall through to next candidate / bundled fallback
+            }
+        }
+
+        return TryLoadBundledCommunityStoreIndex();
+    }
+
     public async Task<List<PluginStoreCatalog>> FetchAllCatalogsAsync(
         IEnumerable<string>? customStoreUrls,
+        bool includeCommunityIndex = false,
         CancellationToken ct = default)
     {
         var results = new List<PluginStoreCatalog>();
 
-        // 1. Official clean store (jsDelivr CDN first for China-friendly speed, GitHub Raw fallback,
+        // 1. Official clean store ALWAYS first (jsDelivr CDN first for China-friendly speed, GitHub Raw fallback,
         //    and bundled local plugins/store.json fallback when offline or before remote tag publish)
         var official = await FetchCatalogWithFallbackAsync(
             new[] { OfficialStoreCdnUrl, OfficialStoreRawUrl },
@@ -97,15 +151,61 @@ public sealed class PluginRegistryClient : IDisposable
         }
         results.Add(official);
 
-        // 2. User-subscribed third-party community store JSONs
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            OfficialStoreCdnUrl,
+            OfficialStoreRawUrl
+        };
+
+        // 2. Opt-in community third-party plugin store index (NEVER fetched unless explicitly enabled)
+        if (includeCommunityIndex)
+        {
+            var communityIndex = await FetchCommunityStoreIndexAsync(ct).ConfigureAwait(false);
+            if (communityIndex?.Stores is { Count: > 0 })
+            {
+                foreach (var entry in communityIndex.Stores)
+                {
+                    if (entry is null) continue;
+
+                    var candidates = new List<string>(2);
+                    foreach (string? rawCandidate in new[] { entry.StoreUrl, entry.FallbackUrl })
+                    {
+                        string trimmed = (rawCandidate ?? string.Empty).Trim();
+                        if (string.IsNullOrWhiteSpace(trimmed)) continue;
+                        if (!IsAllowedHttpsUrl(trimmed)) continue;
+                        if (!seen.Add(trimmed)) continue;
+                        candidates.Add(trimmed);
+                    }
+
+                    if (candidates.Count == 0) continue;
+
+                    string fallbackName = !string.IsNullOrWhiteSpace(entry.Name)
+                        ? entry.Name.Trim()
+                        : new Uri(candidates[0]).Host;
+                    string warning = (entry.Warning ?? string.Empty).Trim();
+
+                    var feedCatalog = await FetchCatalogWithFallbackAsync(
+                        candidates.ToArray(),
+                        isOfficial: false,
+                        fallbackName: fallbackName,
+                        ct).ConfigureAwait(false);
+                    feedCatalog.IsOfficial = false;
+                    feedCatalog.IsCommunityIndex = true;
+                    feedCatalog.CommunityWarning = warning;
+                    foreach (var item in feedCatalog.Plugins)
+                    {
+                        item.IsOfficialSource = false;
+                        item.IsCommunityIndex = true;
+                        item.CommunityWarning = warning;
+                    }
+                    results.Add(feedCatalog);
+                }
+            }
+        }
+
+        // 3. User-subscribed manual third-party community store JSONs (deduplicated against official & indexed feeds)
         if (customStoreUrls is not null)
         {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                OfficialStoreCdnUrl,
-                OfficialStoreRawUrl
-            };
-
             foreach (string rawUrl in customStoreUrls)
             {
                 string trimmed = (rawUrl ?? string.Empty).Trim();
@@ -398,6 +498,12 @@ public sealed class PluginRegistryClient : IDisposable
                 parsed.StoreName = string.IsNullOrWhiteSpace(parsed.StoreName) ? fallbackName : parsed.StoreName;
                 parsed.SourceUrl = url;
                 parsed.IsOfficial = isOfficial;
+                parsed.IsCommunityIndex = false;
+                parsed.CommunityWarning = string.Empty;
+                if (!isOfficial)
+                {
+                    parsed.RevokedIds = new List<string>();
+                }
                 parsed.Error = null;
                 parsed.Plugins = (parsed.Plugins ?? new List<PluginStoreCatalogItem>())
                     .Where(p => !string.IsNullOrWhiteSpace(p.Id) &&
@@ -407,6 +513,8 @@ public sealed class PluginRegistryClient : IDisposable
                     {
                         p.SourceName = parsed.StoreName;
                         p.IsOfficialSource = isOfficial;
+                        p.IsCommunityIndex = false;
+                        p.CommunityWarning = string.Empty;
                         return p;
                     })
                     .ToList();
@@ -457,6 +565,24 @@ public sealed class PluginRegistryClient : IDisposable
                 item.IsOfficialSource = true;
             }
             return catalog;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static CommunityStoreIndex? TryLoadBundledCommunityStoreIndex()
+    {
+        try
+        {
+            string localPath = Path.Combine(AppContext.BaseDirectory, "plugins", "community-stores.json");
+            if (!File.Exists(localPath)) return null;
+            string json = File.ReadAllText(localPath);
+            var index = JsonSerializer.Deserialize<CommunityStoreIndex>(json, JsonOpts);
+            if (index is null) return null;
+            index.Stores ??= new List<CommunityStoreFeedEntry>();
+            return index;
         }
         catch
         {

@@ -5714,6 +5714,9 @@
     const storeData = state.pluginStoreData;
     const settings = state.snapshot?.settings || {};
     const customUrls = settings.pluginStoreUrls || [];
+    const communityIndexEnabled = storeData?.communityIndexEnabled !== undefined
+      ? !!storeData.communityIndexEnabled
+      : !!settings.enableCommunityPluginIndex;
     const devMode = !!settings.pluginDeveloperMode;
     const mirrorValue = state.pluginMirrorDraft !== null ? state.pluginMirrorDraft : (settings.pluginDownloadMirrorPrefix || "");
     const dlProg = state.pluginDownloadProgress;
@@ -5731,7 +5734,9 @@
       return (item.name || "").toLowerCase().includes(q) ||
              (item.id || "").toLowerCase().includes(q) ||
              (item.description || "").toLowerCase().includes(q) ||
-             (item.author || "").toLowerCase().includes(q);
+             (item.author || "").toLowerCase().includes(q) ||
+             (item.sourceName || "").toLowerCase().includes(q) ||
+             (item.category || "").toLowerCase().includes(q);
     });
 
     return `
@@ -5814,6 +5819,10 @@
             ) : sub === "store" ? `
               <div class="plugin-store-toolbar">
                 <input id="pluginStoreSearchInput" class="plugin-text-input" type="text" placeholder="搜索商店插件名称、作者或简介..." value="${esc(state.pluginStoreSearch)}" />
+                <button id="btnToggleCommunityIndex" class="plugin-community-toggle ${communityIndexEnabled ? "is-on" : ""}" role="switch" aria-checked="${communityIndexEnabled ? "true" : "false"}" data-focusable="true">
+                  <span class="plugin-community-toggle-label">包含社区第三方源（非官方）</span>
+                  <span id="swCommunityIndex" class="cw-switch ${communityIndexEnabled ? "on" : ""}" aria-hidden="true"><span class="cw-switch-thumb"></span></span>
+                </button>
                 ${updatableCount > 0 ? `<button id="btnUpdateAllPlugins" class="btn btn-sm btn-primary" data-focusable="true">一键更新全部 (${updatableCount})</button>` : ""}
                 <button id="btnRefreshPluginStore" class="btn btn-sm" data-focusable="true">${state.pluginStoreLoading ? "拉取中..." : "刷新商店"}</button>
               </div>
@@ -5827,9 +5836,9 @@
               <div class="plugin-sources-box">
                 <div class="plugin-sources-list">
                   ${(storeData?.sources || []).map((s) => `
-                    <span class="plugin-source-chip ${s.error ? "is-err" : (s.isOfficial ? "is-official" : "")}" title="${esc(s.error || s.sourceUrl)}">
-                      ${s.isOfficial ? "官方源" : "第三方源"} · ${esc(s.storeName)} (${s.count})${s.error ? " ⚠" : ""}
-                      ${!s.isOfficial ? `<button class="plugin-source-del" data-remove-store-url="${esc(s.sourceUrl)}" title="移除该商店源">×</button>` : ""}
+                    <span class="plugin-source-chip ${s.error ? "is-err" : (s.isOfficial ? "is-official" : (s.isCommunityIndex ? "is-community" : ""))}" title="${esc(s.error || s.sourceUrl)}">
+                      ${s.isOfficial ? "官方源" : (s.isCommunityIndex ? "社区源" : "第三方源")} · ${esc(s.storeName)} (${s.count})${s.error ? " ⚠" : ""}
+                      ${!s.isOfficial && !s.isCommunityIndex ? `<button class="plugin-source-del" data-remove-store-url="${esc(s.sourceUrl)}" title="移除该商店源">×</button>` : ""}
                     </span>
                   `).join("")}
                 </div>
@@ -5839,6 +5848,13 @@
                 </div>
               </div>
 
+              ${communityIndexEnabled ? `
+                <div class="plugin-community-disclaimer" role="note">
+                  <span class="plugin-community-disclaimer-icon" aria-hidden="true">⚠</span>
+                  <span>已开启社区第三方插件源检索：标注「社区第三方 · 非官方」的插件由外部作者独立维护，HaloDeck 不保证其纯净性、安全性或反作弊兼容性，请自行审查源码与权限后按需安装。</span>
+                </div>
+              ` : ""}
+
               ${state.pluginStoreLoading && !storeData ? `
                 <div class="plugins-empty compact"><p>正在通过 jsDelivr / GitHub 拉取商店目录...</p></div>
               ` : storeItems.length === 0 ? `
@@ -5846,17 +5862,22 @@
               ` : `
                 <div class="plugin-list">
                   ${storeItems.map((item) => `
-                    <div class="plugin-card ${item.isInstalled ? "is-enabled" : ""}">
-                      <div class="plugin-card-icon"><span>${item.category === "theme" ? "🎨" : item.category === "developer" ? "🛠" : item.category === "monitor" ? "📊" : "🔌"}</span></div>
+                    <div class="plugin-card ${item.isInstalled ? "is-enabled" : ""} ${item.isCommunityIndex ? "is-community" : ""}">
+                      <div class="plugin-card-icon"><span>${item.category === "theme" ? "🎨" : item.category === "developer" ? "🛠" : item.category === "monitor" ? "📊" : item.category === "trainer" ? "🎮" : "🔌"}</span></div>
                       <div class="plugin-card-main">
                         <div class="plugin-card-head">
                           <strong>${esc(item.name)}</strong>
                           <span class="hh-card-badge">v${esc(item.version)}</span>
                           <span class="cw-row-sub">by ${esc(item.author || "社区")}</span>
-                          <span class="plugin-mount-pill">${item.isOfficialSource ? "官方纯净源" : esc(item.sourceName)}</span>
+                          ${item.isOfficialSource
+                            ? `<span class="plugin-source-badge is-official">官方纯净</span>`
+                            : item.isCommunityIndex
+                              ? `<span class="plugin-source-badge is-community">社区第三方 · 非官方</span>`
+                              : `<span class="plugin-mount-pill">${esc(item.sourceName)}</span>`}
                           ${renderPluginTrustBadge(item)}
                         </div>
                         <div class="plugin-card-desc">${esc(item.description || item.id)}</div>
+                        ${item.isCommunityIndex && item.communityWarning ? `<div class="plugin-community-card-warn">⚠ ${esc(item.communityWarning)}</div>` : ""}
                         <div class="plugin-perm-row">
                           ${(item.mount || []).map((m) => `<span class="plugin-mount-pill">${m === "qam" ? "侧栏" : "主界面"}</span>`).join("")}
                           ${renderPluginPermBadges(item.permissions)}
@@ -5928,6 +5949,10 @@
 
     const qSub = state.qamPluginSubTab || "enabled";
     const storeData = state.pluginStoreData;
+    const settings = state.snapshot?.settings || {};
+    const communityIndexEnabled = storeData?.communityIndexEnabled !== undefined
+      ? !!storeData.communityIndexEnabled
+      : !!settings.enableCommunityPluginIndex;
     const dlProg = state.pluginDownloadProgress;
     if (qSub === "store" && !storeData && !state.pluginStoreLoading) {
       setTimeout(() => ensurePluginStoreLoaded(false), 0);
@@ -5939,7 +5964,9 @@
       return (item.name || "").toLowerCase().includes(q) ||
              (item.id || "").toLowerCase().includes(q) ||
              (item.description || "").toLowerCase().includes(q) ||
-             (item.author || "").toLowerCase().includes(q);
+             (item.author || "").toLowerCase().includes(q) ||
+             (item.sourceName || "").toLowerCase().includes(q) ||
+             (item.category || "").toLowerCase().includes(q);
     });
 
     let bodyHtml = "";
@@ -6000,10 +6027,20 @@
       `;
     } else {
       bodyHtml = `
-        <div class="plugin-store-toolbar" style="margin-bottom:8px;">
+        <div class="plugin-store-toolbar" style="margin-bottom:6px;">
           <input id="pluginStoreSearchInput" class="plugin-text-input" type="text" placeholder="搜索商店插件..." value="${esc(state.pluginStoreSearch)}" />
           <button id="btnRefreshPluginStore" class="btn btn-sm" data-focusable="true">${state.pluginStoreLoading ? "..." : "刷新"}</button>
         </div>
+        <button id="btnToggleCommunityIndex" class="plugin-community-toggle is-qam ${communityIndexEnabled ? "is-on" : ""}" role="switch" aria-checked="${communityIndexEnabled ? "true" : "false"}" data-focusable="true">
+          <span class="plugin-community-toggle-label">包含社区第三方源（非官方）</span>
+          <span id="swCommunityIndex" class="cw-switch ${communityIndexEnabled ? "on" : ""}" aria-hidden="true"><span class="cw-switch-thumb"></span></span>
+        </button>
+        ${communityIndexEnabled ? `
+          <div class="plugin-community-disclaimer is-qam" role="note">
+            <span class="plugin-community-disclaimer-icon" aria-hidden="true">⚠</span>
+            <span>已开启社区第三方插件源检索：标注「社区第三方 · 非官方」的插件由外部作者独立维护，HaloDeck 不保证其纯净性、安全性或反作弊兼容性，请自行审查源码与权限后按需安装。</span>
+          </div>
+        ` : ""}
         <div id="pluginDlProgressBanner" class="plugin-dl-banner ${dlProg ? "" : "hidden"}">
           ${dlProg ? `下载中：${esc(dlProg.label)} · ${Math.round(dlProg.percent || 0)}%` : ""}
         </div>
@@ -6014,11 +6051,11 @@
         ` : `
           <div class="qam-plugin-list">
             ${storeItems.map((item) => `
-              <div class="qam-plugin-manage-row ${item.isInstalled ? "is-enabled" : ""}">
+              <div class="qam-plugin-manage-row ${item.isInstalled ? "is-enabled" : ""} ${item.isCommunityIndex ? "is-community" : ""}">
                 <div class="qam-plugin-manage-top">
                   <div class="qam-plugin-copy">
-                    <strong>${item.category === "theme" ? "🎨 " : "🔌 "}${esc(item.name)}</strong>
-                    <span>v${esc(item.version)} · ${esc(item.author || "社区")}</span>
+                    <strong>${item.category === "theme" ? "🎨 " : item.category === "trainer" ? "🎮 " : "🔌 "}${esc(item.name)}</strong>
+                    <span>v${esc(item.version)} · ${esc(item.author || "社区")}${item.isCommunityIndex ? " · 社区第三方 · 非官方" : ""}</span>
                   </div>
                   ${(() => {
                     const inst = allPlugins.find((x) => x.id === item.id);
@@ -6035,6 +6072,7 @@
                   })()}
                 </div>
                 <div class="qam-plugin-store-desc">${esc(item.description || item.id)}</div>
+                ${item.isCommunityIndex && item.communityWarning ? `<div class="plugin-community-card-warn">⚠ ${esc(item.communityWarning)}</div>` : ""}
               </div>
             `).join("")}
           </div>
@@ -6141,10 +6179,16 @@
     body.innerHTML = `
       <div class="plugin-detail-box">
         <div class="plugin-detail-head">
+          ${item.isOfficialSource
+            ? `<span class="plugin-source-badge is-official">官方纯净</span>`
+            : item.isCommunityIndex
+              ? `<span class="plugin-source-badge is-community">社区第三方 · 非官方</span>`
+              : ""}
           ${renderPluginTrustBadge(item)}
           <span class="hh-card-badge">作者：${esc(item.author || "社区")}</span>
           ${item.isInstalled ? `<span class="hh-card-badge live">已安装 v${esc(item.installedVersion || item.version)}</span>` : ""}
         </div>
+        ${item.isCommunityIndex && item.communityWarning ? `<div class="plugin-community-card-warn">⚠ ${esc(item.communityWarning)}</div>` : ""}
         <p class="plugin-detail-desc">${esc(item.description || "暂无说明")}</p>
 
         <div class="plugin-detail-meta">
@@ -6405,6 +6449,31 @@
     });
 
     document.getElementById("btnRefreshPluginStore")?.addEventListener("click", () => ensurePluginStoreLoaded(true));
+
+    document.getElementById("btnToggleCommunityIndex")?.addEventListener("click", async () => {
+      const current = state.pluginStoreData?.communityIndexEnabled !== undefined
+        ? !!state.pluginStoreData.communityIndexEnabled
+        : !!state.snapshot?.settings?.enableCommunityPluginIndex;
+      const next = !current;
+      try {
+        await rpc("setCommunityPluginIndex", { enabled: next });
+        if (state.snapshot?.settings) {
+          state.snapshot.settings.enableCommunityPluginIndex = next;
+        }
+        if (state.pluginStoreData) {
+          state.pluginStoreData.communityIndexEnabled = next;
+        }
+        showToast(
+          next
+            ? "已开启社区第三方插件源检索（非官方，请自行核验风险）"
+            : "已关闭社区第三方插件源，仅显示官方纯净商店与手动订阅源",
+          next ? "warn" : "info"
+        );
+        await ensurePluginStoreLoaded(true);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
 
     document.getElementById("pluginAddSourceInput")?.addEventListener("input", (e) => {
       state.pluginCustomSourceDraft = e.target.value || "";
