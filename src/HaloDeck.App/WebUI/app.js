@@ -4278,7 +4278,7 @@
       ? `<span class="pill-badge blue">已注入 · ${esc(formatConfigSummary(inj.appliedConfig || cfg, true))}</span>`
       : `<span class="pill-badge">原生未注入</span>`;
 
-    const hasCustomAdvanced = cfg.fgInputMode !== "auto" || cfg.proxyDllName !== "auto" || cfg.fsr4Watermark;
+    const hasCustomAdvanced = cfg.fgInputMode !== "auto" || cfg.proxyDllName !== "auto" || cfg.fsr4Watermark || !cfg.spoofDxgi;
     const kernelShort = kernel.slot === "OptiScalerNightly" ? "Nightly v10+" : "Stable v0.9.4";
     const xeFgMult = Math.min(4, Math.max(2, Number(cfg.xeFgMultiplier) || 2));
     const xeFgDmfg = !!cfg.xeFgDynamicMfg;
@@ -4530,7 +4530,7 @@
               <span>底层兼容参数 ${hasCustomAdvanced ? "(已自定义)" : ""}</span>
               <span style="display:inline-flex;align-items:center;gap:8px;">
                 <span class="cw-disclosure-summary">
-                  FGInput: ${esc(cfg.fgInputMode)} · Proxy: ${esc(cfg.proxyDllName)}
+                  FGInput: ${esc(cfg.fgInputMode)} · Proxy: ${esc(cfg.proxyDllName)} · DXGI: ${cfg.spoofDxgi ? "ON" : "OFF"}
                 </span>
                 ${svgIcon("chevron")}
               </span>
@@ -5458,6 +5458,10 @@
         mainView: mainView.scrollTop,
         pageScroll: mainView.querySelector(".page-scroll")?.scrollTop || 0,
         settingsPane: mainView.querySelector(".settings-pane-scroll")?.scrollTop || 0,
+        settingsNav: mainView.querySelector(".settings-nav")?.scrollTop || 0,
+        tuneLeft: mainView.querySelector(".tune-left")?.scrollTop || 0,
+        tuneRight: mainView.querySelector(".tune-right")?.scrollTop || 0,
+        posterGrid: mainView.querySelector(".poster-grid")?.scrollTop || 0,
         qamBody: mainView.querySelector(".qam-body")?.scrollTop || 0,
         qamList: mainView.querySelector(".qam-game-list")?.scrollTop || 0
       };
@@ -5508,6 +5512,14 @@
         if (ps) ps.scrollTop = saved.pageScroll;
         const sp = mainView.querySelector(".settings-pane-scroll");
         if (sp) sp.scrollTop = saved.settingsPane || 0;
+        const sn = mainView.querySelector(".settings-nav");
+        if (sn) sn.scrollTop = saved.settingsNav || 0;
+        const tl = mainView.querySelector(".tune-left");
+        if (tl) tl.scrollTop = saved.tuneLeft || 0;
+        const tr = mainView.querySelector(".tune-right");
+        if (tr) tr.scrollTop = saved.tuneRight || 0;
+        const pg = mainView.querySelector(".poster-grid");
+        if (pg) pg.scrollTop = saved.posterGrid || 0;
         const qb = mainView.querySelector(".qam-body");
         if (qb) qb.scrollTop = saved.qamBody;
         const ql = mainView.querySelector(".qam-game-list");
@@ -8435,6 +8447,12 @@
     document.getElementById("btnToggleAdvanced")?.addEventListener("click", () => {
       state.advancedOpen = !state.advancedOpen;
       render();
+      if (state.advancedOpen) {
+        requestAnimationFrame(() => {
+          const tr = document.querySelector(".tune-right");
+          if (tr) tr.scrollTop = tr.scrollHeight;
+        });
+      }
     });
     document.getElementById("btnExpandPagefile")?.addEventListener("click", async () => {
       try {

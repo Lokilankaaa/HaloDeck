@@ -589,10 +589,15 @@ body[data-theme="frost"] .btn-danger-soft:hover:not(:disabled) {
 .tune-right {
   min-height: 0;
   overflow-y: auto;
-  padding-right: 3px;
+  padding-right: 4px;
+  padding-bottom: 14px;
   display: flex;
   flex-direction: column;
   gap: 11px;
+}
+
+.tune-right > * {
+  flex-shrink: 0;
 }
 
 .section-label {
@@ -972,11 +977,17 @@ body[data-theme="frost"] .btn-danger-soft:hover:not(:disabled) {
 /* ---------------- View 3 & 4: Clean Hairline Pages ---------------- */
 .page-scroll {
   height: 100%;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding-right: 4px;
+  padding-bottom: 14px;
+}
+
+.page-scroll > * {
+  flex-shrink: 0;
 }
 
 .comp-actions {
@@ -1378,6 +1389,10 @@ body.mode-qam .bottom-legend {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
 }
 
 .code-block {
@@ -2583,6 +2598,10 @@ body.mode-qam .toast-stack {
   padding-right: 2px;
 }
 
+.qam-game-list > * {
+  flex-shrink: 0;
+}
+
 .qam-game-row {
   display: flex;
   flex-direction: column;
@@ -3609,7 +3628,8 @@ body:not([data-theme="frost"]) .pill-badge.live {
 
 .tune-left {
   overflow-y: auto;
-  padding-right: 3px;
+  padding-right: 4px;
+  padding-bottom: 12px;
 }
 
 .tune-left > * {
