@@ -34,7 +34,7 @@
 
 | 名称 / Name | 维护者 / Maintainer | 简介 / Description | 分类 / Notes | 第三方 `store.json` 订阅地址 / Feed URL | 开源仓库 / Repo |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **单机修改器中心 (`community.trainer-hub`)** | `@daxiwow` | 单机游戏 FLiNG 修改器中文搜索、下载与侧栏一键启停（含反作弊游戏二次确认） | 修改器类（非官方纯净商店收录范围，仅限单机） | `https://raw.githubusercontent.com/daxiwow/halodeck-trainer-hub/main/store/store.json` | https://github.com/daxiwow/halodeck-trainer-hub |
+| **单机修改器中心 (`community.trainer-hub`)** | `@daxiwow` | 单机游戏 FLiNG 修改器中文搜索、下载与侧栏一键启停（含反作弊游戏二次确认） | 修改器类（非官方纯净商店收录范围，仅限单机，锁定 Commit `dc6253f`） | `https://cdn.jsdelivr.net/gh/daxiwow/halodeck-trainer-hub@dc6253f46b7dd5952d58261d9dcd98b9f26de1f2/store/store.json` | https://github.com/daxiwow/halodeck-trainer-hub |
 
 ---
 

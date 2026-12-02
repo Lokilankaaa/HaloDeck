@@ -8,10 +8,11 @@
       "name": "单机修改器中心 (FLiNG)",
       "author": "daxiwow",
       "category": "trainer",
+      "pinnedCommit": "dc6253f46b7dd5952d58261d9dcd98b9f26de1f2",
       "warning": "单机修改器类插件，仅限单机游玩，切勿用于联机/反作弊游戏",
       "homepage": "https://github.com/daxiwow/halodeck-trainer-hub",
-      "storeUrl": "https://cdn.jsdelivr.net/gh/daxiwow/halodeck-trainer-hub@main/store/store.json",
-      "fallbackUrl": "https://raw.githubusercontent.com/daxiwow/halodeck-trainer-hub/main/store/store.json"
+      "storeUrl": "https://cdn.jsdelivr.net/gh/daxiwow/halodeck-trainer-hub@dc6253f46b7dd5952d58261d9dcd98b9f26de1f2/store/store.json",
+      "fallbackUrl": "https://raw.githubusercontent.com/daxiwow/halodeck-trainer-hub/dc6253f46b7dd5952d58261d9dcd98b9f26de1f2/store/store.json"
     }
   ]
 }

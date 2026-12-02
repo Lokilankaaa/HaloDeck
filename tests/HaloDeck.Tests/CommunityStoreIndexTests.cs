@@ -45,11 +45,16 @@ public sealed class CommunityStoreIndexTests
             Assert.False(string.IsNullOrWhiteSpace(store.Name));
             Assert.False(string.IsNullOrWhiteSpace(store.Author));
             Assert.False(string.IsNullOrWhiteSpace(store.Warning));
+            Assert.Matches("^[a-fA-F0-9]{40}$", store.PinnedCommit);
             Assert.True(PluginRegistryClient.IsAllowedHttpsUrl(store.Homepage), $"Invalid homepage: {store.Homepage}");
             Assert.True(PluginRegistryClient.IsAllowedHttpsUrl(store.StoreUrl), $"Invalid storeUrl: {store.StoreUrl}");
+            Assert.Contains(store.PinnedCommit, store.StoreUrl, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotMatch("(?i)(@(main|master|head|latest)\\b|/(main|master|head|latest)/)", store.StoreUrl);
             if (!string.IsNullOrWhiteSpace(store.FallbackUrl))
             {
                 Assert.True(PluginRegistryClient.IsAllowedHttpsUrl(store.FallbackUrl), $"Invalid fallbackUrl: {store.FallbackUrl}");
+                Assert.Contains(store.PinnedCommit, store.FallbackUrl, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotMatch("(?i)(@(main|master|head|latest)\\b|/(main|master|head|latest)/)", store.FallbackUrl);
             }
         }
     }
