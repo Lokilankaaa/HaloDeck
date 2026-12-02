@@ -1045,6 +1045,7 @@ public sealed class WebUiBridge : IDisposable
                 "updateAllPlugins" => await UpdateAllPluginsAsync(),
                 "addPluginStoreUrl" => AddPluginStoreUrl(payload),
                 "removePluginStoreUrl" => RemovePluginStoreUrl(payload),
+                "setCommunityPluginIndex" => SetCommunityPluginIndex(payload),
                 "updatePluginPreferences" => UpdatePluginPreferences(payload),
                 "setDownloadMirror" => SetDownloadMirror(payload),
                 "getDiagnosticReport" => BuildDiagnosticReport(),
@@ -4026,7 +4027,8 @@ public sealed class WebUiBridge : IDisposable
 
     private async Task<object> FetchPluginStoreAsync()
     {
-        var catalogs = await _pluginRegistry.FetchAllCatalogsAsync(_settings.PluginStoreUrls).ConfigureAwait(false);
+        bool communityIndexEnabled = _settings.EnableCommunityPluginIndex;
+        var catalogs = await _pluginRegistry.FetchAllCatalogsAsync(_settings.PluginStoreUrls, communityIndexEnabled).ConfigureAwait(false);
 
         // Apply official store kill-switch revocations (if any) immediately to local installed plugins
         var officialRevokedIds = catalogs
@@ -4077,6 +4079,8 @@ public sealed class WebUiBridge : IDisposable
                     sourceCommit = p.SourceCommit,
                     sourceName = p.SourceName,
                     isOfficialSource = p.IsOfficialSource,
+                    isCommunityIndex = p.IsCommunityIndex,
+                    communityWarning = p.CommunityWarning,
                     isInstalled = inst is not null,
                     installedVersion = inst?.Version,
                     hasUpdate,
@@ -4087,6 +4091,7 @@ public sealed class WebUiBridge : IDisposable
 
         return new
         {
+            communityIndexEnabled,
             revokedIds = officialRevokedIds,
             sources = catalogs.Select(c => new
             {
@@ -4094,6 +4099,8 @@ public sealed class WebUiBridge : IDisposable
                 description = c.Description,
                 sourceUrl = c.SourceUrl,
                 isOfficial = c.IsOfficial,
+                isCommunityIndex = c.IsCommunityIndex,
+                communityWarning = c.CommunityWarning,
                 count = c.Plugins.Count,
                 error = c.Error
             }).ToList(),
@@ -4158,11 +4165,12 @@ public sealed class WebUiBridge : IDisposable
     private async Task<object> UpdateAllPluginsAsync()
     {
         var storeUrls = _settings.PluginStoreUrls.ToList();
+        bool includeCommunityIndex = _settings.EnableCommunityPluginIndex;
         string mirrorPrefix = _settings.PluginDownloadMirrorPrefix;
 
         return await Task.Run<object>(async () =>
         {
-            var catalogs = await _pluginRegistry.FetchAllCatalogsAsync(storeUrls).ConfigureAwait(false);
+            var catalogs = await _pluginRegistry.FetchAllCatalogsAsync(storeUrls, includeCommunityIndex).ConfigureAwait(false);
             var officialRevoked = new HashSet<string>(
                 catalogs.Where(c => c.IsOfficial && c.RevokedIds is { Count: > 0 }).SelectMany(c => c.RevokedIds),
                 StringComparer.OrdinalIgnoreCase);
@@ -4274,6 +4282,15 @@ public sealed class WebUiBridge : IDisposable
         _settingsStore.Save(_settings);
         BroadcastStateSnapshot();
         return new { ok = true, urls = _settings.PluginStoreUrls ?? new List<string>() };
+    }
+
+    private object SetCommunityPluginIndex(JsonElement payload)
+    {
+        bool enabled = payload.TryGetProperty("enabled", out var ep) && ep.ValueKind == JsonValueKind.True;
+        _settings.EnableCommunityPluginIndex = enabled;
+        _settingsStore.Save(_settings);
+        BroadcastStateSnapshot();
+        return new { ok = true, enabled = _settings.EnableCommunityPluginIndex };
     }
 
     private async Task<object?> DispatchPluginHostApiAsync(JsonElement payload)

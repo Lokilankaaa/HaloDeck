@@ -42,6 +42,9 @@
     <Content Include="..\..\plugins\store.json" Link="plugins\store.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\..\plugins\community-stores.json" Link="plugins\community-stores.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>
