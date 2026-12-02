@@ -12,6 +12,7 @@
 [![Platform](https://img.shields.io/badge/.NET%208-Windows%2010%2F11%20x64-1f6feb?style=flat-square)](HaloDeck.sln)
 [![Language](https://img.shields.io/badge/i18n-中文%20%2F%20English-7c3aed?style=flat-square)](README.en.md)
 [![AI Skill](https://img.shields.io/badge/Agent%20Skill-halodeck--plugin--dev-ff7b00?style=flat-square)](.agents/skills/halodeck-plugin-dev/SKILL.md)
+[![Awesome Plugins](https://img.shields.io/badge/Awesome-Plugins%20List-ec4899?style=flat-square)](https://github.com/Lokilankaaa/awesome-halodeck-plugins)
 
 </div>
 

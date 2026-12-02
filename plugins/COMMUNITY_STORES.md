@@ -1,5 +1,7 @@
 # HaloDeck 社区第三方插件商店源导航 / Community Third-Party Plugin Stores
 
+> **完整插件生态导航（官方纯净 + 社区第三方 + 许愿池）**：[**`Lokilankaaa/awesome-halodeck-plugins`**](https://github.com/Lokilankaaa/awesome-halodeck-plugins)
+
 > [!WARNING]
 > **免责声明 / Disclaimer**
 >
