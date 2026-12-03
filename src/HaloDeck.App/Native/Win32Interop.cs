@@ -58,6 +58,8 @@ internal static class Win32Interop
 
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int MA_NOACTIVATE = 3;
+    public const int WM_NCLBUTTONDOWN = 0x00A1;
+    public const nint HTCAPTION = 2;
     public const uint GW_HWNDPREV = 3;
     public const int SW_RESTORE = 9;
 
@@ -150,6 +152,33 @@ internal static class Win32Interop
 
     [DllImport("user32.dll")]
     public static extern bool BringWindowToTop(nint hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowCompositionAttribute(nint hwnd, ref WindowCompositionAttributeData data);
+
+    private const int WCA_ACCENT_POLICY = 19;
+    private const int ACCENT_DISABLED = 0;
+    private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public int AccentState;
+        public int AccentFlags;
+        public uint GradientColor; // 0xAABBGGRR
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttributeData
+    {
+        public int Attribute;
+        public nint Data;
+        public int SizeOfData;
+    }
 
     [DllImport("user32.dll")]
     public static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
@@ -322,6 +351,40 @@ internal static class Win32Interop
                 : new MARGINS { Left = 0, Right = 0, Top = 0, Bottom = 0 };
             _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
 
+            bool useCustomAcrylic = mode is HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark
+                or HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight;
+
+            if (useCustomAcrylic)
+            {
+                // Disable Win11's overly milky DWMSBT tint first so our custom low-alpha Acrylic controls clarity cleanly
+                if (IsWin11BackdropSupported())
+                {
+                    int noneType = DWMSBT_NONE;
+                    _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref noneType, sizeof(int));
+                }
+
+                // 0xAABBGGRR: low alpha so live desktop & game colors frost vibrantly through the glass
+                uint tintAbgr = mode == HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight
+                    ? 0x2EFFF8F2u  // ~18% crystal cool-white tint + full hardware Gaussian blur
+                    : 0x461C120Au; // ~27% deep sapphire-obsidian tint + full hardware Gaussian blur
+
+                if (TrySetAccentPolicy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, tintAbgr))
+                {
+                    return true;
+                }
+
+                // Fallback to Win11 DWMSBT_TRANSIENTWINDOW if SWCA is unavailable
+                if (IsWin11BackdropSupported())
+                {
+                    int acrylicType = DWMSBT_TRANSIENTWINDOW;
+                    return DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref acrylicType, sizeof(int)) == 0;
+                }
+                return false;
+            }
+
+            // Always clear custom SWCA acrylic when switching back to solid or Mica
+            TrySetAccentPolicy(hwnd, ACCENT_DISABLED, 0);
+
             if (!IsWin11BackdropSupported())
             {
                 return false;
@@ -329,7 +392,6 @@ internal static class Win32Interop
 
             int backdropType = mode switch
             {
-                HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark or HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight => DWMSBT_TRANSIENTWINDOW,
                 HaloDeck.Core.Models.WindowBackdropMode.MicaDark or HaloDeck.Core.Models.WindowBackdropMode.MicaLight => DWMSBT_MAINWINDOW,
                 _ => DWMSBT_NONE
             };
@@ -341,6 +403,45 @@ internal static class Win32Interop
         {
             return false;
         }
+    }
+
+    private static bool TrySetAccentPolicy(nint hwnd, int accentState, uint gradientColor)
+    {
+        var policy = new AccentPolicy
+        {
+            AccentState = accentState,
+            AccentFlags = accentState == ACCENT_ENABLE_ACRYLICBLURBEHIND ? 2 : 0,
+            GradientColor = gradientColor,
+            AnimationId = 0
+        };
+        int size = Marshal.SizeOf<AccentPolicy>();
+        nint ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(policy, ptr, false);
+            var data = new WindowCompositionAttributeData
+            {
+                Attribute = WCA_ACCENT_POLICY,
+                Data = ptr,
+                SizeOfData = size
+            };
+            return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    public static void BeginWindowDrag(nint hwnd)
+    {
+        if (hwnd == 0) return;
+        ReleaseCapture();
+        _ = SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
     }
 
     public static bool ForceForegroundOverlay(nint hwnd) => ForceForegroundWindow(hwnd, makeTopmost: true);

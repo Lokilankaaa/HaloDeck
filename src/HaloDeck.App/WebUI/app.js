@@ -9457,6 +9457,20 @@
   document.getElementById("btnMinimize")?.addEventListener("click", () => rpc("minimizeToTray"));
   document.getElementById("btnFullscreen")?.addEventListener("click", () => rpc("toggleFullscreen"));
   document.getElementById("btnCloseApp")?.addEventListener("click", () => rpc("minimizeToTray"));
+
+  // Borderless WindowChrome drag support on empty top-bar area (double-click toggles fullscreen)
+  if (!IS_QAM) {
+    const topBarEl = document.querySelector(".top-bar");
+    topBarEl?.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target?.closest?.("button, input, a, select, .tab-btn, .top-pill-btn, .gp-status-chip, .win-btn, .brand-ver-chip")) return;
+      rpc("startWindowDrag");
+    });
+    topBarEl?.addEventListener("dblclick", (e) => {
+      if (e.target?.closest?.("button, input, a, select, .tab-btn, .top-pill-btn, .gp-status-chip, .win-btn, .brand-ver-chip")) return;
+      rpc("toggleFullscreen");
+    });
+  }
   document.getElementById("btnCloseModal")?.addEventListener("click", () => {
     if (state.backModal.open) {
       cleanupBackModal();

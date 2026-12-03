@@ -14,7 +14,7 @@ public partial class MainWindow : Window
     private Task? _webViewInitTask;
     private bool _allowClose;
     private bool _isFullscreen;
-    private WindowStyle _savedStyle = WindowStyle.SingleBorderWindow;
+    private WindowStyle _savedStyle = WindowStyle.None;
     private WindowState _savedState = WindowState.Normal;
     private ResizeMode _savedResize = ResizeMode.CanResize;
     private WindowBackdropMode _backdropMode = WindowBackdropMode.None;
@@ -29,6 +29,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _backdropMode = _bridge.CurrentWindowBackdrop;
         _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
+        StateChanged += (_, _) => UpdateRootPaddingForWindowState();
 
         var workArea = SystemParameters.WorkArea;
         if (Width > workArea.Width - 24)
@@ -47,6 +48,21 @@ public partial class MainWindow : Window
             ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
             await EnsureInitializedOffscreenForVerifyAsync();
         };
+    }
+
+    private void UpdateRootPaddingForWindowState()
+    {
+        // Compensate for WindowChrome 7px resize overhang when maximized (unless true borderless fullscreen)
+        RootGrid.Margin = (WindowState == WindowState.Maximized && !_isFullscreen)
+            ? new Thickness(7)
+            : new Thickness(0);
+    }
+
+    public void BeginDragMove()
+    {
+        if (_isFullscreen) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        Win32Interop.BeginWindowDrag(hwnd);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -129,6 +145,7 @@ public partial class MainWindow : Window
             ResizeMode = _savedResize;
             WindowState = _savedState;
         }
+        UpdateRootPaddingForWindowState();
     }
 
     public void ToggleFullscreen() => SetFullscreenMode(!_isFullscreen);

@@ -509,6 +509,7 @@ public partial class App : System.Windows.Application
 
         _bridge.RequestShowConsole += ShowOrActivateMainConsole;
         _bridge.RequestToggleFullscreen += () => _mainWindow.ToggleFullscreen();
+        _bridge.RequestStartWindowDrag += () => Dispatcher.Invoke(() => _mainWindow?.BeginDragMove());
         _bridge.RequestRepositionQam += () => Dispatcher.Invoke(() => _qamWindow?.RepositionOnRightEdge());
         _bridge.RequestMinimizeToTray += HideMainConsoleAndRestoreGame;
         _bridge.RequestExitForRelaunch += () =>

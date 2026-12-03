@@ -103,6 +103,7 @@ public sealed class WebUiBridge : IDisposable
     public event Action? RequestShowConsole;
     public event Action? RequestToggleFullscreen;
     public event Action? RequestMinimizeToTray;
+    public event Action? RequestStartWindowDrag;
     public event Action? RequestRepositionQam;
     public event Action? RequestExitForRelaunch;
     public event Action? OverlayHudUpdated;
@@ -1036,6 +1037,7 @@ public sealed class WebUiBridge : IDisposable
                 "setUiTheme" => SetUiTheme(payload),
                 "setUiLayout" => SetUiLayout(payload),
                 "setUiLanguage" => SetUiLanguage(payload),
+                "startWindowDrag" => InvokeUiAction(() => RequestStartWindowDrag?.Invoke()),
                 "openPawnIoDownload" => OpenPawnIoDownloadPage(),
                 "relaunchAsAdmin" => RelaunchAsAdmin(payload),
                 "listPlugins" => ListPluginsWithStatus(),

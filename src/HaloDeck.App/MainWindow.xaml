@@ -8,9 +8,18 @@
         MinWidth="880"
         MinHeight="520"
         WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        ResizeMode="CanResize"
         AllowsTransparency="False"
         Icon="Assets/app.ico"
         Background="#0E1014">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      CornerRadius="12"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="6"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
     <Grid x:Name="RootGrid" Background="#090D16">
         <wv2:WebView2 x:Name="ConsoleWebView" DefaultBackgroundColor="#090D16" />
     </Grid>
