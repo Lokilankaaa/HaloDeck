@@ -213,6 +213,18 @@ internal static class Win32Interop
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindowAsync(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsHungAppWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool EnumChildWindows(nint hWndParent, EnumWindowsProc lpEnumFunc, nint lParam);
 
     [DllImport("user32.dll")]
@@ -437,9 +449,51 @@ internal static class Win32Interop
 
     public static bool ForceForegroundOverlay(nint hwnd) => ForceForegroundWindow(hwnd, makeTopmost: true);
 
-    public static bool ForceForegroundWindow(nint hwnd, bool makeTopmost)
+    public static Func<int, bool>? IsProcessFrozenPredicate { get; set; }
+
+    public static bool IsWindowFrozenOrHung(nint hwnd)
     {
         if (hwnd == 0 || !IsWindow(hwnd)) return false;
+        try
+        {
+            if (IsHungAppWindow(hwnd)) return true;
+            _ = GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != 0 && IsProcessFrozenPredicate?.Invoke((int)pid) == true)
+            {
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static nint FindMainWindowForProcess(int pid)
+    {
+        if (pid <= 0) return 0;
+        nint bestVisible = 0;
+        nint bestAny = 0;
+        try
+        {
+            EnumWindows((h, lParam) =>
+            {
+                _ = GetWindowThreadProcessId(h, out uint wPid);
+                if ((int)wPid != pid) return true;
+                if (GetWindow(h, 4 /* GW_OWNER */) != 0) return true;
+                if (IsWindowVisible(h) || IsIconic(h))
+                {
+                    if (bestVisible == 0) bestVisible = h;
+                }
+                if (bestAny == 0) bestAny = h;
+                return bestVisible == 0;
+            }, 0);
+        }
+        catch { }
+        return bestVisible != 0 ? bestVisible : bestAny;
+    }
+
+    public static bool ForceForegroundWindow(nint hwnd, bool makeTopmost)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd) || IsWindowFrozenOrHung(hwnd)) return false;
 
         int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
         if ((ex & WS_EX_NOACTIVATE) != 0)
@@ -454,7 +508,7 @@ internal static class Win32Interop
 
         var fg = GetForegroundWindow();
         uint currentTid = GetCurrentThreadId();
-        uint fgTid = fg != 0 ? GetWindowThreadProcessId(fg, out _) : 0;
+        uint fgTid = (fg != 0 && !IsWindowFrozenOrHung(fg)) ? GetWindowThreadProcessId(fg, out _) : 0;
         bool attached = false;
 
         try
@@ -662,10 +716,11 @@ internal static class Win32Interop
 
     public static void RestoreWindowFocusIfValid(nint hwnd)
     {
-        if (hwnd == 0 || !IsWindow(hwnd)) return;
+        if (hwnd == 0 || !IsWindow(hwnd) || IsWindowFrozenOrHung(hwnd)) return;
         if (IsIconic(hwnd))
         {
-            ShowWindow(hwnd, SW_RESTORE);
+            // Non-blocking restore: synchronous ShowWindow hangs our UI thread if target is suspended/unresponsive
+            ShowWindowAsync(hwnd, SW_RESTORE);
         }
         ForceForegroundWindow(hwnd, makeTopmost: false);
     }

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 
@@ -52,9 +53,34 @@ public sealed class RtssSharedMemoryClient : IDisposable
     private readonly SemaphoreSlim _prepareGate = new(1, 1);
     private DateTime _lastProbeUtc = DateTime.MinValue;
     private DateTime _lastInstallProbeUtc = DateTime.MinValue;
+    private DateTime _lastLimitProbeUtc = DateTime.MinValue;
     private bool _cachedRunning;
     private string? _cachedExePath;
+    private int _cachedFpsLimit;
     private bool _slotActive;
+    private nint _hooksLibHandle;
+    private LoadProfileDelegate? _fnLoadProfile;
+    private SaveProfileDelegate? _fnSaveProfile;
+    private GetProfilePropertyDelegate? _fnGetProfileProperty;
+    private SetProfilePropertyDelegate? _fnSetProfileProperty;
+    private UpdateProfilesDelegate? _fnUpdateProfiles;
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void LoadProfileDelegate([MarshalAs(UnmanagedType.LPStr)] string profile);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void SaveProfileDelegate([MarshalAs(UnmanagedType.LPStr)] string profile);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private delegate bool GetProfilePropertyDelegate([MarshalAs(UnmanagedType.LPStr)] string propertyName, nint valuePtr, uint size);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private delegate bool SetProfilePropertyDelegate([MarshalAs(UnmanagedType.LPStr)] string propertyName, nint valuePtr, uint size);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void UpdateProfilesDelegate();
 
     public bool IsRtssInstalled(bool forceProbe = false)
     {
@@ -496,9 +522,172 @@ public sealed class RtssSharedMemoryClient : IDisposable
         }
     }
 
+    public int GetGlobalFramerateLimit(bool forceProbe = false)
+    {
+        lock (_sync)
+        {
+            if (!forceProbe && (DateTime.UtcNow - _lastLimitProbeUtc) < TimeSpan.FromSeconds(2))
+            {
+                return _cachedFpsLimit;
+            }
+
+            _lastLimitProbeUtc = DateTime.UtcNow;
+            if (TryGetGlobalFramerateLimitLocked(out int liveLimit))
+            {
+                _cachedFpsLimit = liveLimit;
+            }
+            return _cachedFpsLimit;
+        }
+    }
+
+    public bool SetGlobalFramerateLimit(int limitFps, out string error)
+    {
+        error = string.Empty;
+        int clamped = limitFps <= 0 ? 0 : Math.Clamp(limitFps, 15, 300);
+
+        lock (_sync)
+        {
+            if (!EnsureHooksLoadedLocked(out string loadErr))
+            {
+                error = loadErr;
+                return false;
+            }
+
+            nint buf = Marshal.AllocHGlobal(sizeof(int));
+            try
+            {
+                Marshal.WriteInt32(buf, clamped);
+                _fnLoadProfile!(string.Empty);
+                if (!_fnSetProfileProperty!("FramerateLimit", buf, sizeof(int)))
+                {
+                    error = "RTSS 拒绝写入 FramerateLimit 属性，请确认 RTSS 已运行。";
+                    return false;
+                }
+                _fnSaveProfile!(string.Empty);
+                _fnUpdateProfiles!();
+                _cachedFpsLimit = clamped;
+                _lastLimitProbeUtc = DateTime.UtcNow;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"设置 RTSS 锁帧失败：{ex.Message}";
+                return false;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buf);
+            }
+        }
+    }
+
+    private bool TryGetGlobalFramerateLimitLocked(out int limitFps)
+    {
+        limitFps = 0;
+        if (!EnsureHooksLoadedLocked(out _))
+        {
+            return false;
+        }
+
+        nint buf = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            Marshal.WriteInt32(buf, 0);
+            _fnLoadProfile!(string.Empty);
+            if (_fnGetProfileProperty!("FramerateLimit", buf, sizeof(int)))
+            {
+                int val = Marshal.ReadInt32(buf);
+                limitFps = val <= 0 ? 0 : Math.Clamp(val, 15, 300);
+                return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private bool EnsureHooksLoadedLocked(out string error)
+    {
+        error = string.Empty;
+        if (_hooksLibHandle != 0 &&
+            _fnLoadProfile is not null &&
+            _fnSaveProfile is not null &&
+            _fnGetProfileProperty is not null &&
+            _fnSetProfileProperty is not null &&
+            _fnUpdateProfiles is not null)
+        {
+            return true;
+        }
+
+        string? rtssExe = LocateRtssExecutableUncached();
+        if (string.IsNullOrWhiteSpace(rtssExe))
+        {
+            error = "未检测到已安装的 RTSS (RivaTuner Statistics Server)。";
+            return false;
+        }
+
+        string? dir = Path.GetDirectoryName(rtssExe);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            error = "无法定位 RTSS 安装目录。";
+            return false;
+        }
+
+        string hooksDll = Path.Combine(dir, Environment.Is64BitProcess ? "RTSSHooks64.dll" : "RTSSHooks.dll");
+        if (!File.Exists(hooksDll))
+        {
+            error = $"未找到 RTSS 接口库：{Path.GetFileName(hooksDll)}。";
+            return false;
+        }
+
+        if (!NativeLibrary.TryLoad(hooksDll, out nint handle))
+        {
+            error = $"加载 {Path.GetFileName(hooksDll)} 失败。";
+            return false;
+        }
+
+        if (!NativeLibrary.TryGetExport(handle, "LoadProfile", out nint pLoad) ||
+            !NativeLibrary.TryGetExport(handle, "SaveProfile", out nint pSave) ||
+            !NativeLibrary.TryGetExport(handle, "GetProfileProperty", out nint pGet) ||
+            !NativeLibrary.TryGetExport(handle, "SetProfileProperty", out nint pSet) ||
+            !NativeLibrary.TryGetExport(handle, "UpdateProfiles", out nint pUpdate))
+        {
+            NativeLibrary.Free(handle);
+            error = "RTSS 接口库缺少 FramerateLimit 导出函数。";
+            return false;
+        }
+
+        _hooksLibHandle = handle;
+        _fnLoadProfile = Marshal.GetDelegateForFunctionPointer<LoadProfileDelegate>(pLoad);
+        _fnSaveProfile = Marshal.GetDelegateForFunctionPointer<SaveProfileDelegate>(pSave);
+        _fnGetProfileProperty = Marshal.GetDelegateForFunctionPointer<GetProfilePropertyDelegate>(pGet);
+        _fnSetProfileProperty = Marshal.GetDelegateForFunctionPointer<SetProfilePropertyDelegate>(pSet);
+        _fnUpdateProfiles = Marshal.GetDelegateForFunctionPointer<UpdateProfilesDelegate>(pUpdate);
+        return true;
+    }
+
     public void Dispose()
     {
         ClearOsd();
+        lock (_sync)
+        {
+            if (_hooksLibHandle != 0)
+            {
+                try { NativeLibrary.Free(_hooksLibHandle); } catch { }
+                _hooksLibHandle = 0;
+                _fnLoadProfile = null;
+                _fnSaveProfile = null;
+                _fnGetProfileProperty = null;
+                _fnSetProfileProperty = null;
+                _fnUpdateProfiles = null;
+            }
+        }
     }
 
     private static bool ProbeLiveHeader()

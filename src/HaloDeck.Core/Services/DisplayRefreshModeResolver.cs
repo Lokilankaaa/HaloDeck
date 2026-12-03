@@ -40,9 +40,13 @@ public static class DisplayRefreshModeResolver
             return new DisplayRefreshModeInfo(ceilingHz, baseHz, true);
         }
 
-        int fixedHz = physicalModeHz > 0
-            ? physicalModeHz
-            : (targetHz > 0 ? targetHz : fallbackDevModeHz);
+        // On VRR / FreeSync panels with QDC_VIRTUAL_REFRESH_RATE_AWARE, physicalModeHz (targetMode.vSyncFreq)
+        // stays at the panel's native VRR ceiling (e.g. 120Hz) while targetHz (targetInfo.refreshRate) holds
+        // the actual active virtual refresh rate (e.g. 48/60/75/100Hz). Prefer targetHz so HaloDeck accurately
+        // tracks the real rate instead of staying stuck on 120Hz.
+        int fixedHz = targetHz > 0
+            ? targetHz
+            : (fallbackDevModeHz > 0 ? fallbackDevModeHz : physicalModeHz);
         return new DisplayRefreshModeInfo(fixedHz, fixedHz, false);
     }
 
