@@ -79,6 +79,7 @@ public partial class MainWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != 0)
         {
+            Win32Interop.HideNativeCaptionButtons(hwnd);
             Win32Interop.EnableRoundedCorners(hwnd);
             isGlass = Win32Interop.ApplyWindowBackdrop(hwnd, mode);
             if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)
@@ -144,6 +145,8 @@ public partial class MainWindow : Window
             WindowStyle = _savedStyle;
             ResizeMode = _savedResize;
             WindowState = _savedState;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            Win32Interop.HideNativeCaptionButtons(hwnd);
         }
         UpdateRootPaddingForWindowState();
     }

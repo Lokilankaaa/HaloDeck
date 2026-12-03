@@ -64,6 +64,7 @@ public partial class QamWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != 0)
         {
+            Win32Interop.HideNativeCaptionButtons(hwnd);
             Win32Interop.EnableRoundedCorners(hwnd);
             isGlass = Win32Interop.ApplyWindowBackdrop(hwnd, mode);
             if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)

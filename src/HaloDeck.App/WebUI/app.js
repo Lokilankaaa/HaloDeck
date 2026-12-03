@@ -2108,7 +2108,7 @@
                 <div class="ck-group-row">
                   <div>
                     <span class="ck-seg-label">插拔电自动切功耗</span>
-                    <span class="ck-muted" style="margin-left:5px;">电池 ${settings.batteryTdpWatts || 25}W / 插电 ${settings.acTdpWatts || 55}W</span>
+                    <button id="btnEditPowerLinkage" class="ck-muted link-inline-btn" style="margin-left:5px;" data-focusable="true" title="点击前往设置调整离电与插电两档瓦数">电池 ${settings.batteryTdpWatts || 25}W / 插电 ${settings.acTdpWatts || 55}W ▸</button>
                   </div>
                   ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
                 </div>
@@ -2363,7 +2363,7 @@
 
               <div class="bento-power-subbar">
                 <div class="bento-subbar-item">
-                  <span class="bento-subbar-label">插拔电自动切 (${settings.batteryTdpWatts || 25}W/${settings.acTdpWatts || 55}W)</span>
+                  <button id="btnEditPowerLinkage" class="bento-subbar-label link-inline-btn" data-focusable="true" title="点击前往设置修改离电与插电两档固定瓦数">插拔电自动切 (${settings.batteryTdpWatts || 25}W/${settings.acTdpWatts || 55}W) ▸</button>
                   ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
                 </div>
                 <div class="bento-subbar-divider"></div>
@@ -6987,14 +6987,21 @@
       });
     });
 
+    document.getElementById("btnEditPowerLinkage")?.addEventListener("click", () => {
+      navigateToSettings("system");
+    });
+
     document.getElementById("swPowerLinkage")?.addEventListener("click", async () => {
       const s = state.snapshot?.settings || {};
+      const nextEnabled = !s.powerLinkageEnabled;
+      const batW = s.batteryTdpWatts || 25;
+      const acW = s.acTdpWatts || 55;
       await rpc("setPowerLinkage", {
-        enabled: !s.powerLinkageEnabled,
-        batteryWatts: s.batteryTdpWatts || 25,
-        acWatts: s.acTdpWatts || 55
+        enabled: nextEnabled,
+        batteryWatts: batW,
+        acWatts: acW
       });
-      showToast(!s.powerLinkageEnabled ? "已开启插拔电自动切换 TDP" : "已关闭插拔电自动切换", "info");
+      showToast(nextEnabled ? `已开启插拔电自动切（离电 ${batW}W / 插电 ${acW}W，点左侧文字可改档）` : "已关闭插拔电自动切换", "info");
     });
 
     const stepLinkage = async (isAc, delta) => {

@@ -49,7 +49,9 @@ internal static class Win32Interop
     private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
 
+    public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
+    public const int WS_SYSMENU = 0x00080000;
     public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -70,6 +72,7 @@ internal static class Win32Interop
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_NOOWNERZORDER = 0x0200;
     public const uint SWP_NOSENDCHANGING = 0x0400;
+    public const uint SWP_FRAMECHANGED = 0x0020;
 
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
@@ -314,6 +317,25 @@ internal static class Win32Interop
         public uint uMsg;
         public ushort wParamL;
         public ushort wParamH;
+    }
+
+    public static void HideNativeCaptionButtons(nint hwnd)
+    {
+        if (hwnd == 0) return;
+        try
+        {
+            int style = GetWindowLong(hwnd, GWL_STYLE);
+            if ((style & WS_SYSMENU) != 0)
+            {
+                _ = SetWindowLong(hwnd, GWL_STYLE, style & ~WS_SYSMENU);
+                _ = SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+        catch
+        {
+            // Best-effort non-client caption glyph removal
+        }
     }
 
     public static void EnableRoundedCorners(nint hwnd)

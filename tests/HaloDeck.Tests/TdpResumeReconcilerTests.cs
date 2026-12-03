@@ -234,4 +234,43 @@ public sealed class TdpResumeReconcilerTests
         Assert.True(postWake.ShouldApply);
         Assert.Equal(TdpReapplyReason.PowerResumeBurst, postWake.Reason);
     }
+
+    [Fact]
+    public void StartupPowerLinkage_AppliesBatteryPresetAfterShutdownOnAc()
+    {
+        var settings = new AppSettings
+        {
+            PowerLinkageEnabled = true,
+            BatteryTdpWatts = 20,
+            AcTdpWatts = 55,
+            CurrentTdpWatts = 55,
+            LastAcOnlineState = true
+        };
+
+        // Shut down plugged in (AC), booted on battery -> must immediately switch to 20W
+        int? batteryBoot = TdpLockPolicy.ResolveStartupPowerLinkageWatts(settings, currentAcOnline: false, hasActiveGameTdp: false);
+        Assert.Equal(20, batteryBoot);
+
+        // Shut down on battery, booted plugged in (AC) -> must immediately switch to 55W
+        settings.LastAcOnlineState = false;
+        settings.CurrentTdpWatts = 20;
+        int? acBoot = TdpLockPolicy.ResolveStartupPowerLinkageWatts(settings, currentAcOnline: true, hasActiveGameTdp: false);
+        Assert.Equal(55, acBoot);
+
+        // Rebooted on the SAME power source -> preserves user's manual temporary TDP
+        settings.LastAcOnlineState = true;
+        settings.CurrentTdpWatts = 40;
+        Assert.Null(TdpLockPolicy.ResolveStartupPowerLinkageWatts(settings, currentAcOnline: true, hasActiveGameTdp: false));
+
+        // Legacy settings without LastAcOnlineState -> reconciles immediately
+        settings.LastAcOnlineState = null;
+        Assert.Equal(20, TdpLockPolicy.ResolveStartupPowerLinkageWatts(settings, currentAcOnline: false, hasActiveGameTdp: false));
+
+        // Active per-game TDP profile takes precedence
+        Assert.Null(TdpLockPolicy.ResolveStartupPowerLinkageWatts(settings, currentAcOnline: false, hasActiveGameTdp: true));
+
+        // Disabled power linkage -> no override
+        settings.PowerLinkageEnabled = false;
+        Assert.Null(TdpLockPolicy.ResolveStartupPowerLinkageWatts(settings, currentAcOnline: false, hasActiveGameTdp: false));
+    }
 }

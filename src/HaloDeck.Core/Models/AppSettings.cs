@@ -153,6 +153,7 @@ public sealed class AppSettings
     public bool PowerLinkageEnabled { get; set; } = false;
     public int BatteryTdpWatts { get; set; } = 25;
     public int AcTdpWatts { get; set; } = 55;
+    public bool? LastAcOnlineState { get; set; } = null;
 
     // CPU Frequency Cap & Dual-Fan Control
     public int CpuMaxFreqMhz { get; set; } = 0; // 0 = unlimited

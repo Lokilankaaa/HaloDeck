@@ -717,6 +717,49 @@ public sealed class WebUiBridge : IDisposable
             _lastObservedAcOnline = sys.IsAcOnline;
             _pendingAcOnline = null;
             _pendingAcConfirmCount = 0;
+
+            bool hasActiveGameTdp = _appliedProfileGameId is not null &&
+                                    _settings.PerGameProfiles.TryGetValue(_appliedProfileGameId, out var gpInit) &&
+                                    gpInit.Enabled;
+            int? startupTargetWatts = TdpLockPolicy.ResolveStartupPowerLinkageWatts(_settings, sys.IsAcOnline, hasActiveGameTdp);
+            bool stateChanged = _settings.LastAcOnlineState != sys.IsAcOnline;
+            _settings.LastAcOnlineState = sys.IsAcOnline;
+
+            if (startupTargetWatts.HasValue && startupTargetWatts.Value != _settings.CurrentTdpWatts)
+            {
+                int targetWatts = startupTargetWatts.Value;
+                _settings.CurrentTdpWatts = targetWatts;
+                _settingsStore.Save(_settings);
+                if (sys.HardwareService.ServiceRunning)
+                {
+                    var linkTarget = TdpLockPolicy.ComputeStageLimits(
+                        targetWatts,
+                        _settings.FlatPowerLock,
+                        _settings.UnlockThreeStagePower,
+                        _settings.SlowPptWatts,
+                        _settings.FastPptWatts);
+                    var (okLink, _, _) = _systemControl.HardwareClient.SetTdp(
+                        linkTarget.StapmWatts,
+                        linkTarget.SlowWatts,
+                        linkTarget.FastWatts);
+                    if (okLink)
+                    {
+                        _tdpReconciler.RecordApplied(DateTime.UtcNow, linkTarget);
+                    }
+                }
+                BroadcastEvent("toast", new
+                {
+                    kind = "info",
+                    message = sys.IsAcOnline
+                        ? $"开机检测到外接电源 · TDP 已自动切至 {targetWatts}W"
+                        : $"开机检测到电池模式 · TDP 已自动切至 {targetWatts}W"
+                });
+                BroadcastStateSnapshot();
+            }
+            else if (stateChanged)
+            {
+                _settingsStore.Save(_settings);
+            }
         }
         else if (_lastObservedAcOnline == sys.IsAcOnline)
         {
@@ -744,6 +787,8 @@ public sealed class WebUiBridge : IDisposable
                 bool hasActiveGameTdp = _appliedProfileGameId is not null &&
                                         _settings.PerGameProfiles.TryGetValue(_appliedProfileGameId, out var gp) &&
                                         gp.Enabled;
+                bool acStateChanged = _settings.LastAcOnlineState != sys.IsAcOnline;
+                _settings.LastAcOnlineState = sys.IsAcOnline;
 
                 if (_settings.PowerLinkageEnabled && !hasActiveGameTdp)
                 {
@@ -775,6 +820,10 @@ public sealed class WebUiBridge : IDisposable
                             : $"已切换至电池续航模式 · TDP 自动调至 {targetWatts}W"
                     });
                     BroadcastStateSnapshot();
+                }
+                else if (acStateChanged)
+                {
+                    _settingsStore.Save(_settings);
                 }
             }
         }
@@ -2500,6 +2549,7 @@ public sealed class WebUiBridge : IDisposable
         _settings.AcTdpWatts = acW;
 
         var curSys = _systemControl.GetState();
+        _settings.LastAcOnlineState = curSys.IsAcOnline;
         if (enabled)
         {
             int target = curSys.IsAcOnline ? acW : batteryW;
