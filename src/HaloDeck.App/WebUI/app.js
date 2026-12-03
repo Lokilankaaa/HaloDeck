@@ -243,9 +243,29 @@
   }
 
   const UI_THEMES = [
-    { id: "aurora", shortLabel: "极光", label: "极光深色", desc: "冰蓝青绿半透毛玻璃 · 掌机沉浸暗色" },
-    { id: "frost", shortLabel: "凝霜", label: "凝霜浅色", desc: "陶瓷云母白昼质感 · 室内强光清晰高对比" }
+    { id: "aurora", shortLabel: "极光", label: "极光深色", desc: "冰蓝青绿沉浸暗色 · OLED 掌机护眼稳重" },
+    { id: "frost", shortLabel: "凝霜", label: "凝霜浅色", desc: "陶瓷云母白昼质感 · 室内强光清晰高对比" },
+    { id: "liquid-dark", shortLabel: "暗玻璃", label: "液态暗玻璃", desc: "iOS 液态光学暗玻璃 · Win11 实时穿透毛玻璃" },
+    { id: "liquid-light", shortLabel: "冰玻璃", label: "液态冰晶", desc: "iOS 液态高透冰晶 · 镜面折光与实时穿透毛玻璃" }
   ];
+
+  function normalizeUiTheme(raw) {
+    const v = String(raw || "aurora").trim().toLowerCase();
+    if (v === "frost") return "frost";
+    if (v === "liquid-dark" || v === "liquid" || v === "glass" || v === "glass-dark") return "liquid-dark";
+    if (v === "liquid-light" || v === "glass-light") return "liquid-light";
+    return "aurora";
+  }
+
+  function isLightTheme(raw) {
+    const n = normalizeUiTheme(raw);
+    return n === "frost" || n === "liquid-light";
+  }
+
+  function isGlassTheme(raw) {
+    const n = normalizeUiTheme(raw);
+    return n === "liquid-dark" || n === "liquid-light";
+  }
 
   const UI_LAYOUTS = [
     { id: "bento", shortLabel: "磁贴", label: "掌机大磁贴风", desc: "一屏零滚动 · 大触控胶囊滑条与情景磁贴" },
@@ -965,7 +985,7 @@
     const liveX = mapX(curTempC || 48).toFixed(1);
     const liveY = mapY(evalPct).toFixed(1);
 
-    const isFrost = (document.body.dataset.theme || "aurora") === "frost";
+    const isFrost = isLightTheme(document.body.dataset.theme || "aurora");
     const gridStroke = isFrost ? "rgba(15,23,42,0.09)" : "rgba(255,255,255,0.08)";
     const axisFill = isFrost ? "#475569" : "#7f8da3";
     const nodeLabelFill = isFrost ? "#0f172a" : "#cbd5e1";
@@ -1027,7 +1047,7 @@
     const lastA = Array.isArray(seriesA) && seriesA.length ? seriesA[seriesA.length - 1] : 0;
     const lastB = Array.isArray(seriesB) && seriesB.length ? seriesB[seriesB.length - 1] : 0;
 
-    const isFrost = (document.body.dataset.theme || "aurora") === "frost";
+    const isFrost = isLightTheme(document.body.dataset.theme || "aurora");
     const gridDash = isFrost ? "rgba(15,23,42,0.09)" : "rgba(255,255,255,0.07)";
     const gridBase = isFrost ? "rgba(15,23,42,0.14)" : "rgba(255,255,255,0.09)";
     const safeColorA = isFrost && colorA === "#2dd4bf" ? "#0d9488" : (isFrost && colorA === "#38bdf8" ? "#2563eb" : colorA);
@@ -1387,8 +1407,14 @@
   }
 
   function syncThemeDom(rawTheme) {
-    const norm = rawTheme === "frost" ? "frost" : "aurora";
+    const norm = normalizeUiTheme(rawTheme);
+    const light = isLightTheme(norm);
+    const glass = isGlassTheme(norm);
+    const nativeWin11 = !!(state.snapshot?.win11BackdropSupported && glass);
     document.body.dataset.theme = norm;
+    document.body.dataset.tone = light ? "light" : "dark";
+    document.body.dataset.glass = glass ? "true" : "false";
+    document.body.dataset.nativeBackdrop = nativeWin11 ? "true" : "false";
     const found = UI_THEMES.find((t) => t.id === norm) || UI_THEMES[0];
     const lbl = document.getElementById("topThemeLabel");
     if (lbl) {
@@ -1414,6 +1440,7 @@
     "--border", "--border-strong",
     "--accent", "--accent-hover", "--accent-soft", "--accent-glow", "--accent-grad",
     "--radius-sm", "--radius-md", "--radius-lg", "--radius-card", "--radius-inner",
+    "--hd-window-backdrop",
     "--bg-app", "--bg-panel", "--surface-subtle"
   ];
 
@@ -1444,12 +1471,23 @@
       return;
     }
     document.body.classList.add("has-plugin-theme");
-    // Automatically align Aurora/Frost surface contrast rules with the plugin skin's base luminance
-    // so applying a dark skin while in Frost mode (or light skin in Aurora mode) never produces inverted patches.
+    // Automatically align surface contrast & glass backdrop with the plugin skin's base luminance / backdrop request
+    const backdropReq = String(vars["--hd-window-backdrop"] || "").trim().toLowerCase();
+    const wantsGlass = backdropReq && backdropReq !== "none" && backdropReq !== "solid" && backdropReq !== "off";
     const bgSample = vars["--bg-base"] || vars["--bg-app"];
     const luma = detectColorBrightness(bgSample);
-    if (luma !== null) {
-      document.body.dataset.theme = luma > 145 ? "frost" : "aurora";
+    if (wantsGlass) {
+      const lightGlass = backdropReq.includes("light") || (luma !== null && luma > 145);
+      document.body.dataset.theme = lightGlass ? "liquid-light" : "liquid-dark";
+      document.body.dataset.tone = lightGlass ? "light" : "dark";
+      document.body.dataset.glass = "true";
+      document.body.dataset.nativeBackdrop = state.snapshot?.win11BackdropSupported ? "true" : "false";
+    } else if (luma !== null) {
+      const lightSolid = luma > 145;
+      document.body.dataset.theme = lightSolid ? "frost" : "aurora";
+      document.body.dataset.tone = lightSolid ? "light" : "dark";
+      document.body.dataset.glass = "false";
+      document.body.dataset.nativeBackdrop = "false";
     }
     for (const k of PLUGIN_THEME_VAR_ALLOWLIST) {
       if (typeof vars[k] === "string" && vars[k].trim()) {
@@ -3635,7 +3673,7 @@
         </div>
       `;
     } else if (sub === "system") {
-      const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
+      const curTheme = normalizeUiTheme(settings.uiTheme);
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
       const curLangPref = window.HD_I18N
         ? window.HD_I18N.normalizePref(settings.uiLanguage || "auto")
@@ -5090,7 +5128,7 @@
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
       const physicalMenuQam = settings.interceptPhysicalMenuButton !== false;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
-      const curTheme = settings.uiTheme === "frost" ? "frost" : "aurora";
+      const curTheme = normalizeUiTheme(settings.uiTheme);
       const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
       const displayModel = getDisplayModel();
       const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
@@ -5585,18 +5623,23 @@
   function collectPluginThemePayload() {
     const cs = getComputedStyle(document.body);
     const pick = (name, fallback) => (cs.getPropertyValue(name) || "").trim() || fallback;
-    const theme = document.body.dataset.theme === "frost" ? "frost" : "aurora";
-    const isLight = theme === "frost";
+    const theme = normalizeUiTheme(document.body.dataset.theme || "aurora");
+    const isLight = isLightTheme(theme);
+    const isGlass = isGlassTheme(theme);
     return {
       __halodeckPluginTheme: true,
       theme,
+      tone: isLight ? "light" : "dark",
+      glass: isGlass,
       surface: IS_QAM ? "qam" : "console",
       language: window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN",
       cssVars: {
-        "--bg-base": pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
-        "--bg-app": pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
+        "--bg-base": isGlass ? "transparent" : pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
+        "--bg-app": isGlass ? "transparent" : pick("--bg-base", isLight ? "#ebf1f9" : "#0e1014"),
         "--bg-elevated": pick("--bg-elevated", isLight ? "rgba(255,255,255,0.92)" : "rgba(20,23,29,0.88)"),
-        "--bg-card": pick("--bg-card-solid", isLight ? "#ffffff" : "rgba(24,28,35,0.86)"),
+        "--bg-card": isGlass
+          ? (isLight ? "rgba(255,255,255,0.56)" : "rgba(18,26,42,0.48)")
+          : pick("--bg-card-solid", isLight ? "#ffffff" : "rgba(24,28,35,0.86)"),
         "--bg-row": pick("--bg-row", isLight ? "rgba(232,239,249,0.92)" : "rgba(31,36,45,0.72)"),
         "--bg-subtile": pick("--bg-subtile", isLight ? "rgba(232,239,249,0.88)" : "rgba(31,36,45,0.72)"),
         "--bg-well": pick("--bg-well", isLight ? "rgba(224,233,245,0.88)" : "rgba(11,13,17,0.88)"),
@@ -5608,8 +5651,8 @@
         "--accent": pick("--accent", isLight ? "#2563eb" : "#1a8cff"),
         "--accent-hover": pick("--accent-hover", isLight ? "#1d4ed8" : "#3399ff"),
         "--accent-soft": pick("--accent-soft", isLight ? "rgba(37,99,235,0.14)" : "rgba(26,140,255,0.16)"),
-        "--radius-md": pick("--radius-md", "10px"),
-        "--radius-lg": pick("--radius-lg", "14px"),
+        "--radius-md": pick("--radius-md", isGlass ? "14px" : "10px"),
+        "--radius-lg": pick("--radius-lg", isGlass ? "18px" : "14px"),
         "--success": "#22c55e",
         "--warn": "#f59e0b",
         "--danger": "#ef4444"

@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using HaloDeck.App.Bridge;
 using HaloDeck.App.Native;
+using HaloDeck.Core.Models;
 using HaloDeck.Core.Services;
 
 namespace HaloDeck.App;
@@ -14,6 +16,8 @@ public partial class QamWindow : Window
     private DateTime _shownAtUtc = DateTime.MinValue;
     private bool _isClosingShieldActive;
     private int _transitionVersion;
+    private WindowBackdropMode _backdropMode = WindowBackdropMode.None;
+    private bool _solidLightTone;
 
     public bool WebViewInitialized { get; private set; }
     public nint PreviousForegroundHwnd => _previousForegroundHwnd;
@@ -26,6 +30,8 @@ public partial class QamWindow : Window
     {
         _bridge = bridge;
         InitializeComponent();
+        _backdropMode = _bridge.CurrentWindowBackdrop;
+        _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
         PositionOnRightEdge();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
@@ -47,6 +53,51 @@ public partial class QamWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         Win32Interop.ApplyFocusableTopmostOverlayStyle(hwnd);
         Win32Interop.EnableRoundedCorners(hwnd);
+        ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
+    }
+
+    public void ApplyBackdrop(WindowBackdropMode mode, bool solidLightTone = false)
+    {
+        _backdropMode = mode;
+        _solidLightTone = solidLightTone;
+        bool isGlass = mode != WindowBackdropMode.None && Win32Interop.IsWin11BackdropSupported();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0)
+        {
+            Win32Interop.EnableRoundedCorners(hwnd);
+            isGlass = Win32Interop.ApplyWindowBackdrop(hwnd, mode);
+            if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)
+            {
+                target.BackgroundColor = isGlass
+                    ? Colors.Transparent
+                    : (solidLightTone ? System.Windows.Media.Color.FromRgb(0xEB, 0xF1, 0xF9) : System.Windows.Media.Color.FromRgb(0x0E, 0x10, 0x14));
+            }
+        }
+
+        if (isGlass)
+        {
+            bool lightGlass = mode is WindowBackdropMode.AcrylicLight or WindowBackdropMode.MicaLight;
+            Background = System.Windows.Media.Brushes.Transparent;
+            RootBorder.Background = System.Windows.Media.Brushes.Transparent;
+            RootBorder.BorderBrush = new SolidColorBrush(lightGlass
+                ? System.Windows.Media.Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)
+                : System.Windows.Media.Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
+            QamWebView.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+        }
+        else
+        {
+            var bgBrush = solidLightTone
+                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xEB, 0xF1, 0xF9))
+                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0E, 0x10, 0x14));
+            Background = bgBrush;
+            RootBorder.Background = bgBrush;
+            RootBorder.BorderBrush = new SolidColorBrush(solidLightTone
+                ? System.Windows.Media.Color.FromRgb(0xCB, 0xD5, 0xE1)
+                : System.Windows.Media.Color.FromRgb(0x23, 0x27, 0x30));
+            QamWebView.DefaultBackgroundColor = solidLightTone
+                ? System.Drawing.Color.FromArgb(0xFF, 0xEB, 0xF1, 0xF9)
+                : System.Drawing.Color.FromArgb(0xFF, 0x0E, 0x10, 0x14);
+        }
     }
 
     public void EnsureTopmostAboveGame(nint hudHwnd, bool forceReband = false)
@@ -134,6 +185,7 @@ public partial class QamWindow : Window
         Win32Interop.EnableRoundedCorners(hwnd);
         await _bridge.AttachWebViewAsync(QamWebView, "qam");
         WebViewInitialized = true;
+        ApplyBackdrop(_backdropMode, _solidLightTone);
     }
 
     public void HideWithoutRestoringGame(bool restoreController = true)

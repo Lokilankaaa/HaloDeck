@@ -35,6 +35,18 @@
     if (payload.theme) {
       document.documentElement.dataset.theme = payload.theme;
     }
+    if (payload.tone) {
+      document.documentElement.dataset.tone = payload.tone;
+    } else if (payload.theme) {
+      document.documentElement.dataset.tone =
+        (payload.theme === "frost" || payload.theme === "liquid-light") ? "light" : "dark";
+    }
+    if (typeof payload.glass === "boolean") {
+      document.documentElement.dataset.glass = payload.glass ? "true" : "false";
+    } else if (payload.theme) {
+      document.documentElement.dataset.glass =
+        (payload.theme === "liquid-dark" || payload.theme === "liquid-light") ? "true" : "false";
+    }
     if (payload.surface) {
       document.documentElement.dataset.surface = payload.surface;
     }
@@ -268,6 +280,9 @@
       },
       setVariables(variables) {
         return callHost("themeApply", { variables: variables || {} });
+      },
+      setBackdrop(mode) {
+        return callHost("themeApply", { variables: { "--hd-window-backdrop": String(mode || "none") } });
       },
       reset() {
         return callHost("themeReset", {});

@@ -107,6 +107,13 @@ public sealed class WebUiBridge : IDisposable
     public event Action? RequestExitForRelaunch;
     public event Action? OverlayHudUpdated;
     public event Action<string>? LanguageChanged;
+    public event Action<WindowBackdropMode, bool>? WindowBackdropChanged;
+
+    public WindowBackdropMode CurrentWindowBackdrop =>
+        UiThemeCatalog.ResolveBackdropMode(_settings.UiTheme, _pluginStore.GetActiveThemeOverride()?.Variables);
+
+    private void NotifyWindowBackdropChanged()
+        => WindowBackdropChanged?.Invoke(CurrentWindowBackdrop, UiThemeCatalog.IsLight(_settings.UiTheme));
 
     public string EffectiveLanguage =>
         UiLanguageResolver.ResolveEffectiveLanguage(_settings.UiLanguage, CultureInfo.CurrentUICulture.Name);
@@ -133,7 +140,7 @@ public sealed class WebUiBridge : IDisposable
         _inputHub = inputHub;
         _dispatcher = dispatcher;
         _settings = _settingsStore.Load();
-        _settings.UiTheme = string.Equals(_settings.UiTheme, "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
+        _settings.UiTheme = UiThemeCatalog.Normalize(_settings.UiTheme);
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
         _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
         if (IsVerifyOrCaptureCliRun)
@@ -1119,6 +1126,8 @@ public sealed class WebUiBridge : IDisposable
             gyroStatus = _gyroService.GetStatus(),
             plugins = ListPluginsWithStatus(),
             activePluginTheme = _pluginStore.GetActiveThemeOverride(),
+            windowBackdrop = CurrentWindowBackdrop.ToString(),
+            win11BackdropSupported = Win32Interop.IsWin11BackdropSupported(),
             hardwareProfile = new
             {
                 deviceName = $"HaloDeck · {profile.DisplayModel}",
@@ -1969,15 +1978,22 @@ public sealed class WebUiBridge : IDisposable
     private object SetUiTheme(JsonElement payload)
     {
         string raw = payload.TryGetProperty("theme", out var tp) ? (tp.GetString() ?? "aurora") : "aurora";
-        string normalized = string.Equals(raw.Trim(), "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
+        string normalized = UiThemeCatalog.Normalize(raw);
         _settings.UiTheme = normalized;
         if (payload.TryGetProperty("layout", out var lp) && lp.ValueKind == JsonValueKind.String)
         {
             _settings.UiLayout = string.Equals(lp.GetString()?.Trim(), "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
         }
         _settingsStore.Save(_settings);
+        NotifyWindowBackdropChanged();
         BroadcastStateSnapshot();
-        return new { ok = true, theme = normalized, layout = _settings.UiLayout };
+        return new
+        {
+            ok = true,
+            theme = normalized,
+            layout = _settings.UiLayout,
+            windowBackdrop = CurrentWindowBackdrop.ToString()
+        };
     }
 
     private object SetUiLayout(JsonElement payload)
@@ -2640,9 +2656,10 @@ public sealed class WebUiBridge : IDisposable
     {
         string prevEffectiveLanguage = EffectiveLanguage;
         _settings = _settingsStore.Load();
-        _settings.UiTheme = string.Equals(_settings.UiTheme, "frost", StringComparison.OrdinalIgnoreCase) ? "frost" : "aurora";
+        _settings.UiTheme = UiThemeCatalog.Normalize(_settings.UiTheme);
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
         _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
+        NotifyWindowBackdropChanged();
         string nextEffectiveLanguage = EffectiveLanguage;
         if (!string.Equals(prevEffectiveLanguage, nextEffectiveLanguage, StringComparison.OrdinalIgnoreCase))
         {
@@ -3989,6 +4006,7 @@ public sealed class WebUiBridge : IDisposable
         }
 
         updated.BackendRunning = updated.HasBackend && _pluginHost.IsRunning(updated.Id);
+        NotifyWindowBackdropChanged();
         BroadcastStateSnapshot();
         return new { ok = true, plugin = updated };
     }
@@ -3999,6 +4017,7 @@ public sealed class WebUiBridge : IDisposable
         bool deleteData = payload.TryGetProperty("deleteData", out var dp) && dp.GetBoolean();
         _pluginHost.StopPlugin(pluginId);
         _pluginStore.Uninstall(pluginId, deleteData);
+        NotifyWindowBackdropChanged();
         BroadcastStateSnapshot();
         return new { ok = true };
     }
@@ -4415,15 +4434,17 @@ public sealed class WebUiBridge : IDisposable
                     }
                 }
                 var applied = _pluginStore.SetThemeOverride(plugin.Id, vars);
+                NotifyWindowBackdropChanged();
                 BroadcastEvent("pluginThemeUpdated", applied);
-                return new { ok = true, activePluginTheme = applied };
+                return new { ok = true, activePluginTheme = applied, windowBackdrop = CurrentWindowBackdrop.ToString() };
             }
 
             case "themeReset":
                 RequirePerm(plugin, "ui:theme");
                 _pluginStore.ClearThemeOverride(plugin.Id);
+                NotifyWindowBackdropChanged();
                 BroadcastEvent("pluginThemeUpdated", new { pluginId = "", variables = new Dictionary<string, string>() });
-                return new { ok = true };
+                return new { ok = true, windowBackdrop = CurrentWindowBackdrop.ToString() };
 
             case "sendKey":
                 RequirePerm(plugin, "input:sendKey");

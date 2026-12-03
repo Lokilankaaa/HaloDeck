@@ -11,7 +11,7 @@
         AllowsTransparency="False"
         Icon="Assets/app.ico"
         Background="#0E1014">
-    <Border BorderBrush="#232730" BorderThickness="1,0,0,0" Background="#0E1014">
+    <Border x:Name="RootBorder" BorderBrush="#232730" BorderThickness="1,0,0,0" Background="#0E1014">
         <wv2:WebView2 x:Name="QamWebView" DefaultBackgroundColor="#0E1014" />
     </Border>
 </Window>
