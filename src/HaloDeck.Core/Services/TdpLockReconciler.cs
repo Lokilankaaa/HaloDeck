@@ -69,14 +69,37 @@ public static class TdpLockPolicy
         }
 
         // Respect the user's active CurrentTdpWatts across startup, sleep/resume, and SMU drift.
-        // PowerLinkageEnabled (AcTdpWatts / BatteryTdpWatts) only updates CurrentTdpWatts on an actual
-        // AC <-> Battery plug/unplug transition so manual TDP adjustments are never overwritten on wake.
+        // PowerLinkageEnabled (AcTdpWatts / BatteryTdpWatts) updates CurrentTdpWatts on live
+        // AC <-> Battery transitions and on cold-boot when the power source changed while powered off.
         return ComputeStageLimits(
             settings.CurrentTdpWatts,
             settings.FlatPowerLock,
             settings.UnlockThreeStagePower,
             settings.SlowPptWatts,
             settings.FastPptWatts);
+    }
+
+    public static int? ResolveStartupPowerLinkageWatts(
+        AppSettings settings,
+        bool currentAcOnline,
+        bool hasActiveGameTdp)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (!settings.PowerLinkageEnabled || hasActiveGameTdp)
+        {
+            return null;
+        }
+
+        // Apply on cold boot when power state changed while powered off (e.g. shut down on AC,
+        // booted on Battery) or on first run after upgrading from settings without LastAcOnlineState.
+        if (settings.LastAcOnlineState.HasValue && settings.LastAcOnlineState.Value == currentAcOnline)
+        {
+            return null;
+        }
+
+        int raw = currentAcOnline ? settings.AcTdpWatts : settings.BatteryTdpWatts;
+        return Math.Clamp(raw, MinStapmWatts, MaxStapmWatts);
     }
 
     public static bool IsSleepTimeGap(

@@ -468,6 +468,15 @@ public partial class App : System.Windows.Application
             Dispatcher.Invoke(() => UpdateTrayLocalization(lang));
         };
 
+        _bridge.WindowBackdropChanged += (backdrop, isLight) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _mainWindow?.ApplyBackdrop(backdrop, isLight);
+                _qamWindow?.ApplyBackdrop(backdrop, isLight);
+            });
+        };
+
         _bridge.RequestHideQam += () =>
         {
             Dispatcher.InvokeAsync(async () =>
@@ -500,6 +509,7 @@ public partial class App : System.Windows.Application
 
         _bridge.RequestShowConsole += ShowOrActivateMainConsole;
         _bridge.RequestToggleFullscreen += () => _mainWindow.ToggleFullscreen();
+        _bridge.RequestStartWindowDrag += () => Dispatcher.Invoke(() => _mainWindow?.BeginDragMove());
         _bridge.RequestRepositionQam += () => Dispatcher.Invoke(() => _qamWindow?.RepositionOnRightEdge());
         _bridge.RequestMinimizeToTray += HideMainConsoleAndRestoreGame;
         _bridge.RequestExitForRelaunch += () =>
@@ -1502,8 +1512,11 @@ public partial class App : System.Windows.Application
                 await Task.Delay(160);
                 await mainCore.ExecuteScriptAsync($$"""
                     (() => {
-                      const curT = document.body.dataset.theme || 'aurora';
-                      if (curT !== '{{themeId}}') document.getElementById('btnThemeSwitch')?.click();
+                      for (let i = 0; i < 6; i++) {
+                        const curT = document.body.dataset.theme || 'aurora';
+                        if (curT === '{{themeId}}') break;
+                        document.getElementById('btnThemeSwitch')?.click();
+                      }
                     })()
                     """);
                 await Task.Delay(180);

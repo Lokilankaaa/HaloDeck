@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using HaloDeck.App.Bridge;
 using HaloDeck.App.Native;
+using HaloDeck.Core.Models;
 
 namespace HaloDeck.App;
 
@@ -15,6 +17,8 @@ public partial class MainWindow : Window
     private WindowStyle _savedStyle = WindowStyle.SingleBorderWindow;
     private WindowState _savedState = WindowState.Normal;
     private ResizeMode _savedResize = ResizeMode.CanResize;
+    private WindowBackdropMode _backdropMode = WindowBackdropMode.None;
+    private bool _solidLightTone;
 
     public bool WebViewInitialized { get; private set; }
     public event Action? CloseToTrayRequested;
@@ -23,6 +27,9 @@ public partial class MainWindow : Window
     {
         _bridge = bridge;
         InitializeComponent();
+        _backdropMode = _bridge.CurrentWindowBackdrop;
+        _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
+        StateChanged += (_, _) => UpdateRootPaddingForWindowState();
 
         var workArea = SystemParameters.WorkArea;
         if (Width > workArea.Width - 24)
@@ -38,8 +45,68 @@ public partial class MainWindow : Window
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             Win32Interop.EnableRoundedCorners(hwnd);
+            ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
             await EnsureInitializedOffscreenForVerifyAsync();
         };
+    }
+
+    private void UpdateRootPaddingForWindowState()
+    {
+        // Compensate for WindowChrome 7px resize overhang when maximized (unless true borderless fullscreen)
+        RootGrid.Margin = (WindowState == WindowState.Maximized && !_isFullscreen)
+            ? new Thickness(7)
+            : new Thickness(0);
+    }
+
+    public void BeginDragMove()
+    {
+        if (_isFullscreen) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        Win32Interop.BeginWindowDrag(hwnd);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
+    }
+
+    public void ApplyBackdrop(WindowBackdropMode mode, bool solidLightTone = false)
+    {
+        _backdropMode = mode;
+        _solidLightTone = solidLightTone;
+        bool isGlass = mode != WindowBackdropMode.None && Win32Interop.IsWin11BackdropSupported();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0)
+        {
+            Win32Interop.HideNativeCaptionButtons(hwnd);
+            Win32Interop.EnableRoundedCorners(hwnd);
+            isGlass = Win32Interop.ApplyWindowBackdrop(hwnd, mode);
+            if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)
+            {
+                target.BackgroundColor = isGlass
+                    ? Colors.Transparent
+                    : (solidLightTone ? System.Windows.Media.Color.FromRgb(0xEB, 0xF1, 0xF9) : System.Windows.Media.Color.FromRgb(0x09, 0x0D, 0x16));
+            }
+        }
+
+        if (isGlass)
+        {
+            Background = System.Windows.Media.Brushes.Transparent;
+            RootGrid.Background = System.Windows.Media.Brushes.Transparent;
+            ConsoleWebView.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+        }
+        else
+        {
+            var wpfBrush = solidLightTone
+                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xEB, 0xF1, 0xF9))
+                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x09, 0x0D, 0x16));
+            Background = wpfBrush;
+            RootGrid.Background = wpfBrush;
+            ConsoleWebView.DefaultBackgroundColor = solidLightTone
+                ? System.Drawing.Color.FromArgb(0xFF, 0xEB, 0xF1, 0xF9)
+                : System.Drawing.Color.FromArgb(0xFF, 0x09, 0x0D, 0x16);
+        }
     }
 
     public Task EnsureInitializedOffscreenForVerifyAsync()
@@ -51,6 +118,7 @@ public partial class MainWindow : Window
     {
         await _bridge.AttachWebViewAsync(ConsoleWebView, "console");
         WebViewInitialized = true;
+        ApplyBackdrop(_backdropMode, _solidLightTone);
     }
 
     public void SetFullscreenMode(bool fullscreen)
@@ -77,7 +145,10 @@ public partial class MainWindow : Window
             WindowStyle = _savedStyle;
             ResizeMode = _savedResize;
             WindowState = _savedState;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            Win32Interop.HideNativeCaptionButtons(hwnd);
         }
+        UpdateRootPaddingForWindowState();
     }
 
     public void ToggleFullscreen() => SetFullscreenMode(!_isFullscreen);

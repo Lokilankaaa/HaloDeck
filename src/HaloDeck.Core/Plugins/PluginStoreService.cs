@@ -45,6 +45,8 @@ public sealed class PluginStoreService
         "--radius-lg",
         "--radius-card",
         "--radius-inner",
+        // Native Windows 11 DWM backdrop opt-in ("none" | "acrylic-dark" | "acrylic-light" | "mica-dark" | "mica-light")
+        "--hd-window-backdrop",
         // Legacy aliases kept for backwards compatibility
         "--bg-app",
         "--bg-panel",

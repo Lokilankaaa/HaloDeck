@@ -208,7 +208,7 @@ html, body {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex-shrink: 1;
+  flex-shrink: 0;
 }
 
 .gp-status-chip {
@@ -222,7 +222,8 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 215px;
+  max-width: 196px;
+  flex-shrink: 0;
   color: var(--text-secondary);
   background: var(--surface-subtle, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--border);
@@ -4317,6 +4318,16 @@ body.mode-qam .qam-zero-scroll .seg-group.compact .seg-btn {
 
 .skin-dot.aurora { background: linear-gradient(135deg, #38bdf8, #2dd4bf); }
 .skin-dot.frost { background: linear-gradient(135deg, #ffffff, #3b82f6); border: 1px solid rgba(15, 23, 42, 0.25); }
+.skin-dot.liquid-dark {
+  background: radial-gradient(circle at 28% 25%, rgba(255, 255, 255, 0.92) 0%, rgba(125, 211, 252, 0.72) 28%, rgba(15, 23, 42, 0.92) 82%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
+}
+.skin-dot.liquid-light {
+  background: radial-gradient(circle at 28% 25%, #ffffff 0%, #dbeafe 42%, #93c5fd 78%, #c4b5fd 100%);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.95), 0 0 8px rgba(14, 165, 233, 0.35);
+}
 
 .tdp-chip-btn {
   background: var(--surface-subtle) !important;
@@ -7502,4 +7513,494 @@ body[data-theme="frost"] .bios-fan-note {
   letter-spacing: 0.02em;
   color: var(--text-primary);
 }
+
+/* ============================================================================
+   iOS 26 / 27 Liquid Glass Themes (liquid-dark & liquid-light)
+   Pairs with native Windows 11 DWM Acrylic live backdrop (DWMSBT_TRANSIENTWINDOW)
+   and degrades cleanly to prismatic frosted ambient glass on Windows 10.
+   ============================================================================ */
+
+html:has(body[data-glass="true"]),
+body[data-glass="true"] {
+  background: transparent !important;
+}
+
+body[data-theme="liquid-dark"] {
+  --bg-base: transparent;
+  --bg-elevated: rgba(12, 18, 32, 0.36);
+  --bg-card: linear-gradient(152deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 24, 42, 0.38) 100%);
+  --bg-card-solid: rgba(16, 24, 40, 0.72);
+  --bg-subtile: rgba(255, 255, 255, 0.085);
+  --bg-row: rgba(255, 255, 255, 0.10);
+  --bg-well: rgba(6, 11, 22, 0.34);
+  --surface-subtle: rgba(255, 255, 255, 0.10);
+  --accent: #38bdf8;
+  --accent-grad: linear-gradient(135deg, rgba(56, 189, 248, 0.94) 0%, rgba(37, 99, 235, 0.92) 58%, rgba(99, 102, 241, 0.90) 100%);
+  --accent-hover: #7dd3fc;
+  --accent-soft: rgba(56, 189, 248, 0.24);
+  --accent-glow: rgba(56, 189, 248, 0.34);
+  --accent-secondary: #2dd4bf;
+  --border: rgba(255, 255, 255, 0.28);
+  --border-strong: rgba(255, 255, 255, 0.46);
+  --card-shadow:
+    inset 0 1.25px 0 rgba(255, 255, 255, 0.48),
+    inset 1px 0 0 rgba(255, 255, 255, 0.20),
+    0 0 0 1px rgba(0, 0, 0, 0.28),
+    0 10px 24px rgba(0, 0, 0, 0.22);
+  --text-primary: #f8fafc;
+  --text-secondary: #dbe6f4;
+  --text-muted: #adc0d8;
+  --radius-card: 20px;
+  --radius-inner: 12px;
+  --radius-pill: 999px;
+  --toast-bg: rgba(12, 20, 36, 0.84);
+  --dot-color: #7dd3fc;
+}
+
+body[data-theme="liquid-light"] {
+  --bg-base: transparent;
+  --bg-elevated: rgba(255, 255, 255, 0.42);
+  --bg-card: linear-gradient(152deg, rgba(255, 255, 255, 0.60) 0%, rgba(242, 248, 255, 0.38) 100%);
+  --bg-card-solid: rgba(255, 255, 255, 0.78);
+  --bg-subtile: rgba(255, 255, 255, 0.44);
+  --bg-row: rgba(255, 255, 255, 0.50);
+  --bg-well: rgba(226, 236, 248, 0.48);
+  --surface-subtle: rgba(255, 255, 255, 0.52);
+  --accent: #007aff;
+  --accent-grad: linear-gradient(135deg, rgba(0, 122, 255, 0.94) 0%, rgba(14, 165, 233, 0.92) 100%);
+  --accent-hover: #0062d6;
+  --accent-soft: rgba(0, 122, 255, 0.18);
+  --accent-glow: rgba(0, 122, 255, 0.28);
+  --accent-secondary: #0f766e;
+  --border: rgba(255, 255, 255, 0.92);
+  --border-strong: rgba(15, 23, 42, 0.26);
+  --card-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 1),
+    inset 1px 0 0 rgba(255, 255, 255, 0.72),
+    0 0 0 1px rgba(15, 23, 42, 0.14),
+    0 8px 22px rgba(15, 23, 42, 0.09);
+  --text-primary: #09111f;
+  --text-secondary: #1e293b;
+  --text-muted: #475569;
+  --radius-card: 20px;
+  --radius-inner: 12px;
+  --radius-pill: 999px;
+  --toast-bg: rgba(255, 255, 255, 0.88);
+  --dot-color: #007aff;
+}
+
+/* Backdrop layer: 100% transparent when native Win11 Acrylic is active (avoid opaque veil stacking!),
+   and rich liquid-glass ambient refraction when running on Windows 10 / browser preview. */
+body[data-theme="liquid-dark"] .ambient-backdrop {
+  background:
+    radial-gradient(circle at 12% 14%, rgba(56, 189, 248, 0.28), transparent 46%),
+    radial-gradient(circle at 86% 18%, rgba(129, 140, 248, 0.26), transparent 48%),
+    radial-gradient(circle at 52% 90%, rgba(45, 212, 191, 0.20), transparent 52%),
+    linear-gradient(145deg, rgba(10, 18, 34, 0.78) 0%, rgba(14, 22, 40, 0.72) 100%);
+}
+
+body[data-theme="liquid-dark"][data-native-backdrop="true"] .ambient-backdrop,
+body[data-theme="liquid-light"][data-native-backdrop="true"] .ambient-backdrop {
+  background: transparent !important;
+}
+
+body[data-theme="liquid-dark"][data-native-backdrop="true"] .ambient-hero-img,
+body[data-theme="liquid-light"][data-native-backdrop="true"] .ambient-hero-img,
+body[data-theme="liquid-dark"][data-native-backdrop="true"] .ambient-vignette,
+body[data-theme="liquid-light"][data-native-backdrop="true"] .ambient-vignette {
+  display: none !important;
+}
+
+body[data-theme="liquid-light"] .ambient-backdrop {
+  background:
+    radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.32), transparent 46%),
+    radial-gradient(circle at 84% 16%, rgba(167, 139, 250, 0.26), transparent 46%),
+    radial-gradient(circle at 52% 92%, rgba(45, 212, 191, 0.22), transparent 52%),
+    linear-gradient(160deg, rgba(236, 245, 255, 0.86) 0%, rgba(224, 236, 252, 0.82) 100%);
+}
+
+body[data-theme="liquid-light"] .ambient-hero-img {
+  filter: blur(48px) brightness(1.12) saturate(0.95);
+  opacity: 0.20;
+}
+
+body[data-theme="liquid-light"] .ambient-vignette {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(232, 242, 255, 0.36) 100%);
+}
+
+/* Signature Liquid Glass specular rim, frosted depth & luminous capsule controls */
+body[data-glass="true"] .top-bar,
+body[data-glass="true"] .bottom-legend,
+body[data-glass="true"] .qam-rail {
+  backdrop-filter: blur(30px) saturate(1.85) !important;
+  -webkit-backdrop-filter: blur(30px) saturate(1.85) !important;
+}
+
+body[data-theme="liquid-dark"] .top-bar {
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.16), 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+body[data-theme="liquid-dark"] .qam-rail {
+  background: linear-gradient(180deg, rgba(16, 24, 42, 0.40) 0%, rgba(10, 16, 30, 0.48) 100%) !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.18) !important;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.22);
+}
+
+body[data-theme="liquid-light"] .top-bar {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(15, 23, 42, 0.08), 0 6px 20px rgba(15, 23, 42, 0.06);
+}
+
+body[data-theme="liquid-light"] .qam-rail {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(238, 246, 255, 0.16) 100%) !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.72) !important;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.92);
+}
+
+body[data-theme="liquid-light"] .hh-card-title,
+body[data-theme="liquid-light"] .qam-section-title,
+body[data-theme="liquid-light"] .bento-big-watts,
+body[data-theme="liquid-light"] .bento-metric-val,
+body[data-theme="liquid-light"] .bento-tele-val {
+  text-shadow: 0 0 10px rgba(255, 255, 255, 0.62);
+}
+
+body[data-glass="true"] .hh-card,
+body[data-glass="true"] .chart-card,
+body[data-glass="true"] .hero-card,
+body[data-glass="true"] .action-dock,
+body[data-glass="true"].mode-qam .qam-section,
+body[data-glass="true"] .plugin-card,
+body[data-glass="true"] .qam-plugin-item,
+body[data-glass="true"] .plugins-empty,
+body[data-glass="true"] .modal-panel {
+  backdrop-filter: blur(26px) saturate(1.75) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(1.75) !important;
+  background-clip: padding-box !important;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+body[data-glass="true"] .bento-power-card {
+  padding: 12px 16px !important;
+  gap: 8px !important;
+}
+
+body[data-glass="true"] .sys-top-chip {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  backdrop-filter: blur(14px) saturate(1.5);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+}
+
+body[data-theme="liquid-light"] .pill-badge,
+body[data-theme="liquid-light"] .hh-card-badge {
+  background: rgba(255, 255, 255, 0.62);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+
+body[data-theme="liquid-light"] .bento-game-chip,
+body[data-theme="liquid-light"] .status-pill.injected {
+  background: rgba(0, 122, 255, 0.14);
+  border-color: rgba(0, 122, 255, 0.30);
+  color: #0062d6;
+}
+
+body[data-glass="true"] .cw-group,
+body[data-glass="true"] .pf-box,
+body[data-glass="true"] .mon-kpi-card,
+body[data-glass="true"] .qam-mini-kpi,
+body[data-glass="true"] .qam-kpi-card,
+body[data-glass="true"] .backkey-slot-row,
+body[data-glass="true"] .hotkey-row,
+body[data-glass="true"] .layout-choice-card,
+body[data-glass="true"] .lang-choice-card,
+body[data-glass="true"] .theme-choice-card {
+  backdrop-filter: blur(18px) saturate(1.6);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+}
+
+body[data-theme="liquid-dark"] .cw-group,
+body[data-theme="liquid-dark"] .pf-box,
+body[data-theme="liquid-dark"] .mon-kpi-card,
+body[data-theme="liquid-dark"] .qam-mini-kpi,
+body[data-theme="liquid-dark"] .qam-kpi-card,
+body[data-theme="liquid-dark"] .backkey-slot-row {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+body[data-theme="liquid-light"] .cw-group,
+body[data-theme="liquid-light"] .pf-box,
+body[data-theme="liquid-light"] .mon-kpi-card,
+body[data-theme="liquid-light"] .qam-mini-kpi,
+body[data-theme="liquid-light"] .qam-kpi-card,
+body[data-theme="liquid-light"] .backkey-slot-row,
+body[data-theme="liquid-light"] .bento-tele-cell,
+body[data-theme="liquid-light"] .bento-live-metrics {
+  border-color: rgba(15, 23, 42, 0.13) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+/* Luminous Apple Liquid Glass active capsule highlight */
+body[data-glass="true"] .tab-btn.active,
+body[data-glass="true"] .seg-btn.active,
+body[data-glass="true"] .sub-tab-btn.active,
+body[data-glass="true"] .tdp-chip-btn.active,
+body[data-glass="true"] .btn-primary {
+  box-shadow:
+    inset 0 1.25px 0 rgba(255, 255, 255, 0.56),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.14),
+    0 6px 18px var(--accent-glow) !important;
+}
+
+body[data-glass="true"] .top-nav,
+body[data-glass="true"] .seg-group,
+body[data-glass="true"] .sub-nav-bar {
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+}
+
+body[data-theme="liquid-light"] .top-nav,
+body[data-theme="liquid-light"] .seg-group,
+body[data-theme="liquid-light"] .sub-nav-bar {
+  border-color: rgba(255, 255, 255, 0.82) !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08), 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+body[data-glass="true"] .pill-btn,
+body[data-glass="true"] .toolbox-tile,
+body[data-glass="true"] .step-btn,
+body[data-glass="true"] .top-pill-btn,
+body[data-glass="true"] .skin-swatch-btn {
+  backdrop-filter: blur(14px) saturate(1.5);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+}
+
+body[data-theme="liquid-dark"] .pill-btn,
+body[data-theme="liquid-dark"] .toolbox-tile,
+body[data-theme="liquid-dark"] .step-btn,
+body[data-theme="liquid-dark"] .top-pill-btn {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
+body[data-theme="liquid-light"] .pill-btn,
+body[data-theme="liquid-light"] .toolbox-tile,
+body[data-theme="liquid-light"] .step-btn,
+body[data-theme="liquid-light"] .top-pill-btn,
+body[data-theme="liquid-light"] .tdp-chip-btn {
+  border-color: rgba(15, 23, 42, 0.15) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+/* Optical legibility protection for dark liquid glass over bright 3D game scenes */
+body[data-theme="liquid-dark"] .hh-card-title,
+body[data-theme="liquid-dark"] .qam-section-title,
+body[data-theme="liquid-dark"] .pf-val,
+body[data-theme="liquid-dark"] .mon-kpi-val,
+body[data-theme="liquid-dark"] .qam-mini-kpi strong,
+body[data-theme="liquid-dark"] .qam-kpi-card strong {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+}
+
+body[data-theme="liquid-dark"] .modal-panel {
+  background: linear-gradient(160deg, rgba(24, 36, 58, 0.82) 0%, rgba(12, 18, 32, 0.90) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+body[data-theme="liquid-dark"] .plugin-frame-shell,
+body[data-theme="liquid-light"] .plugin-frame-shell {
+  background: transparent !important;
+}
+
+body[data-theme="liquid-dark"] .plugin-frame-bar {
+  background: rgba(14, 22, 38, 0.56) !important;
+  backdrop-filter: blur(22px) saturate(1.7);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+/* Full light-mode contrast parity for liquid-light (Crystal Glass) */
+body[data-theme="liquid-light"] .btn-danger-soft {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(220, 38, 38, 0.34);
+  color: #b91c1c;
+}
+body[data-theme="liquid-light"] .btn-danger-soft:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(220, 38, 38, 0.52);
+}
+
+body[data-theme="liquid-light"] .hh-card-badge.live,
+body[data-theme="liquid-light"] .pill-badge.live {
+  background: rgba(16, 185, 129, 0.16) !important;
+  border-color: rgba(5, 150, 105, 0.36) !important;
+  color: #047857 !important;
+}
+
+body[data-theme="liquid-light"] .qam-mini-kpi strong,
+body[data-theme="liquid-light"] .qam-kpi-card strong,
+body[data-theme="liquid-light"] .backkey-slot-meta strong,
+body[data-theme="liquid-light"] .backkey-slot-row.btn-like,
+body[data-theme="liquid-light"] .qam-game-row,
+body[data-theme="liquid-light"] .strong-title,
+body[data-theme="liquid-light"] .step-val {
+  color: #0b1220;
+}
+
+body[data-theme="liquid-light"] .modal-panel {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.88) 0%, rgba(238, 246, 255, 0.84) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.90) !important;
+  color: #0b1220;
+}
+
+body[data-theme="liquid-light"] .code-block {
+  background: rgba(241, 245, 249, 0.72);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body[data-theme="liquid-light"] .pf-val.accent-teal,
+body[data-theme="liquid-light"] .accent-teal {
+  color: #0f766e;
+}
+
+body[data-theme="liquid-light"] .mon-kpi-val.accent-blue,
+body[data-theme="liquid-light"] .accent-blue,
+body[data-theme="liquid-light"] .qam-kpi-card strong.accent-blue {
+  color: #0062d6;
+}
+
+body[data-theme="liquid-light"] .qam-rail-btn {
+  color: #334155;
+}
+
+body[data-theme="liquid-light"] .qam-rail-btn.active {
+  background: rgba(0, 122, 255, 0.16);
+  color: #0062d6;
+  border-color: rgba(0, 122, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+body[data-theme="liquid-light"] .gp-btn-glyph.a {
+  background: rgba(22, 163, 74, 0.16);
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.42);
+}
+body[data-theme="liquid-light"] .gp-btn-glyph.b {
+  background: rgba(220, 38, 38, 0.14);
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.38);
+}
+body[data-theme="liquid-light"] .gp-btn-glyph.x {
+  background: rgba(0, 122, 255, 0.15);
+  color: #0062d6;
+  border-color: rgba(0, 122, 255, 0.38);
+}
+body[data-theme="liquid-light"] .gp-btn-glyph.y {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.42);
+}
+
+body[data-theme="liquid-light"] .keycap-pill,
+body[data-theme="liquid-light"] .bumper-cap,
+body[data-theme="liquid-light"] .qam-bumper {
+  background: rgba(255, 255, 255, 0.64);
+  color: #1e293b;
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+body[data-theme="liquid-light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+body[data-theme="liquid-light"] .plugin-card,
+body[data-theme="liquid-light"] .qam-plugin-item,
+body[data-theme="liquid-light"] .plugins-empty {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(242, 248, 255, 0.56) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.78) !important;
+}
+
+body[data-theme="liquid-light"] .plugin-frame-bar {
+  background: rgba(255, 255, 255, 0.62) !important;
+  backdrop-filter: blur(22px) saturate(1.7);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.10);
+}
+
+body[data-theme="liquid-light"] .plugin-community-toggle.is-on {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(217, 119, 6, 0.46);
+  color: #92400e;
+}
+
+body[data-theme="liquid-light"] .plugin-community-disclaimer {
+  background: rgba(255, 247, 224, 0.76);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #78350f;
+}
+
+body[data-theme="liquid-light"] .plugin-source-badge.is-official {
+  background: rgba(0, 122, 255, 0.14);
+  border-color: rgba(0, 122, 255, 0.32);
+  color: #0062d6;
+}
+
+body[data-theme="liquid-light"] .plugin-source-badge.is-community {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(217, 119, 6, 0.42);
+  color: #92400e;
+}
+
+body[data-theme="liquid-light"] .plugin-community-card-warn {
+  background: rgba(255, 247, 224, 0.78);
+  border-color: rgba(217, 119, 6, 0.32);
+  color: #78350f;
+}
+
+body[data-theme="liquid-light"] .plugin-card.is-community,
+body[data-theme="liquid-light"] .qam-plugin-manage-row.is-community {
+  border-color: rgba(217, 119, 6, 0.38) !important;
+}
+
+body[data-theme="liquid-light"] .plugin-source-chip.is-community {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(217, 119, 6, 0.38);
+  color: #92400e;
+}
+
+body[data-theme="liquid-light"] .qam-plugin-manage-row {
+  background: rgba(255, 255, 255, 0.56);
+  border-color: rgba(255, 255, 255, 0.78);
+}
+
+body[data-theme="liquid-light"] .plugin-trust-pill.is-sandbox {
+  color: #047857;
+}
+
+body[data-theme="liquid-light"] .bios-fan-note {
+  color: #0f172a;
+  background: rgba(0, 122, 255, 0.08);
+  border-color: rgba(0, 122, 255, 0.22);
+}
+
+body[data-theme="liquid-light"] .theme-dot,
+body[data-theme="liquid-dark"] .theme-dot {
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.9), 0 0 8px var(--accent-glow);
+}
+
+.link-inline-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+
+.link-inline-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 

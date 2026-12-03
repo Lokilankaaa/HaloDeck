@@ -50,11 +50,86 @@ public sealed class GyroSettings
     public bool DsuEnabled => Mode is "dsu" or "both";
 }
 
+public enum WindowBackdropMode
+{
+    None = 0,
+    AcrylicDark = 1,
+    AcrylicLight = 2,
+    MicaDark = 3,
+    MicaLight = 4
+}
+
+public static class UiThemeCatalog
+{
+    public const string Aurora = "aurora";
+    public const string Frost = "frost";
+    public const string LiquidDark = "liquid-dark";
+    public const string LiquidLight = "liquid-light";
+
+    public static string Normalize(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return Aurora;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            Frost => Frost,
+            LiquidDark or "liquid" or "glass" or "glass-dark" => LiquidDark,
+            LiquidLight or "glass-light" => LiquidLight,
+            _ => Aurora
+        };
+    }
+
+    public static bool IsLight(string? raw)
+    {
+        string norm = Normalize(raw);
+        return norm is Frost or LiquidLight;
+    }
+
+    public static bool IsGlass(string? raw)
+    {
+        string norm = Normalize(raw);
+        return norm is LiquidDark or LiquidLight;
+    }
+
+    public static WindowBackdropMode? ParseBackdropOverride(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "none" or "solid" or "off" => WindowBackdropMode.None,
+            "acrylic" or "acrylic-dark" or "liquid-dark" or "glass-dark" => WindowBackdropMode.AcrylicDark,
+            "acrylic-light" or "liquid-light" or "glass-light" => WindowBackdropMode.AcrylicLight,
+            "mica" or "mica-dark" => WindowBackdropMode.MicaDark,
+            "mica-light" => WindowBackdropMode.MicaLight,
+            _ => null
+        };
+    }
+
+    public static WindowBackdropMode ResolveBackdropMode(string? uiTheme, IDictionary<string, string>? pluginThemeVars = null)
+    {
+        if (pluginThemeVars is not null &&
+            pluginThemeVars.TryGetValue("--hd-window-backdrop", out var rawOverride))
+        {
+            var parsed = ParseBackdropOverride(rawOverride);
+            if (parsed.HasValue)
+            {
+                return parsed.Value;
+            }
+        }
+
+        return Normalize(uiTheme) switch
+        {
+            LiquidDark => WindowBackdropMode.AcrylicDark,
+            LiquidLight => WindowBackdropMode.AcrylicLight,
+            _ => WindowBackdropMode.None
+        };
+    }
+}
+
 public sealed class AppSettings
 {
     public string ActiveOptiScalerSlot { get; set; } = nameof(ComponentSlot.OptiScalerNightly);
     public string DefaultPresetId { get; set; } = "strix-halo-quality";
-    public string UiTheme { get; set; } = "aurora"; // "aurora" (极光深色) | "frost" (凝霜浅色)
+    public string UiTheme { get; set; } = "aurora"; // "aurora" | "frost" | "liquid-dark" | "liquid-light"
     public string UiLayout { get; set; } = "bento"; // "bento" (掌机大磁贴风) | "cockpit" (桌面仪表盘风)
     public string UiLanguage { get; set; } = "auto"; // "auto" | "zh-CN" | "en-US"
     public bool BackgroundAutoInjectEnabled { get; set; } = false;
@@ -78,6 +153,7 @@ public sealed class AppSettings
     public bool PowerLinkageEnabled { get; set; } = false;
     public int BatteryTdpWatts { get; set; } = 25;
     public int AcTdpWatts { get; set; } = 55;
+    public bool? LastAcOnlineState { get; set; } = null;
 
     // CPU Frequency Cap & Dual-Fan Control
     public int CpuMaxFreqMhz { get; set; } = 0; // 0 = unlimited

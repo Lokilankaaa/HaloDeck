@@ -49,7 +49,9 @@ internal static class Win32Interop
     private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
 
+    public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
+    public const int WS_SYSMENU = 0x00080000;
     public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -58,6 +60,8 @@ internal static class Win32Interop
 
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int MA_NOACTIVATE = 3;
+    public const int WM_NCLBUTTONDOWN = 0x00A1;
+    public const nint HTCAPTION = 2;
     public const uint GW_HWNDPREV = 3;
     public const int SW_RESTORE = 9;
 
@@ -68,6 +72,7 @@ internal static class Win32Interop
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_NOOWNERZORDER = 0x0200;
     public const uint SWP_NOSENDCHANGING = 0x0400;
+    public const uint SWP_FRAMECHANGED = 0x0020;
 
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
@@ -92,8 +97,22 @@ internal static class Win32Interop
     }
 
     private const int DWMWA_CLOAKED = 14;
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
     private const int DWMWCP_ROUND = 2;
+    private const int DWMSBT_NONE = 1;
+    private const int DWMSBT_MAINWINDOW = 2;      // Mica
+    private const int DWMSBT_TRANSIENTWINDOW = 3; // Acrylic (real-time hardware blur behind window)
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MARGINS
+    {
+        public int Left;
+        public int Right;
+        public int Top;
+        public int Bottom;
+    }
 
     public static readonly nint HWND_TOPMOST = new(-1);
     public static readonly nint HWND_NOTOPMOST = new(-2);
@@ -136,6 +155,33 @@ internal static class Win32Interop
 
     [DllImport("user32.dll")]
     public static extern bool BringWindowToTop(nint hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowCompositionAttribute(nint hwnd, ref WindowCompositionAttributeData data);
+
+    private const int WCA_ACCENT_POLICY = 19;
+    private const int ACCENT_DISABLED = 0;
+    private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public int AccentState;
+        public int AccentFlags;
+        public uint GradientColor; // 0xAABBGGRR
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttributeData
+    {
+        public int Attribute;
+        public nint Data;
+        public int SizeOfData;
+    }
 
     [DllImport("user32.dll")]
     public static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
@@ -224,6 +270,9 @@ internal static class Win32Interop
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref MARGINS pMarInset);
+
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -270,6 +319,25 @@ internal static class Win32Interop
         public ushort wParamH;
     }
 
+    public static void HideNativeCaptionButtons(nint hwnd)
+    {
+        if (hwnd == 0) return;
+        try
+        {
+            int style = GetWindowLong(hwnd, GWL_STYLE);
+            if ((style & WS_SYSMENU) != 0)
+            {
+                _ = SetWindowLong(hwnd, GWL_STYLE, style & ~WS_SYSMENU);
+                _ = SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+        catch
+        {
+            // Best-effort non-client caption glyph removal
+        }
+    }
+
     public static void EnableRoundedCorners(nint hwnd)
     {
         if (hwnd == 0) return;
@@ -282,6 +350,89 @@ internal static class Win32Interop
         {
             // Ignore on older Windows builds
         }
+    }
+
+    public static bool IsWin11BackdropSupported() =>
+        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+
+    public static bool ApplyWindowBackdrop(nint hwnd, HaloDeck.Core.Models.WindowBackdropMode mode)
+    {
+        if (hwnd == 0) return false;
+        try
+        {
+            bool isGlass = mode != HaloDeck.Core.Models.WindowBackdropMode.None;
+            bool isDark = mode is HaloDeck.Core.Models.WindowBackdropMode.None
+                or HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark
+                or HaloDeck.Core.Models.WindowBackdropMode.MicaDark;
+
+            // Always ensure legacy SWCA accent is cleared so it never conflicts with Win11 24H2/25H2 DWM backdrop
+            TrySetAccentPolicy(hwnd, ACCENT_DISABLED, 0);
+
+            int darkAttr = isDark ? 1 : 0;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkAttr, sizeof(int));
+
+            // Keep glass frame extended into client area so WindowChrome + DWM Acrylic + native border stay intact
+            var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+            if (!IsWin11BackdropSupported())
+            {
+                return false;
+            }
+
+            int backdropType = mode switch
+            {
+                HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark or HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight => DWMSBT_TRANSIENTWINDOW,
+                HaloDeck.Core.Models.WindowBackdropMode.MicaDark or HaloDeck.Core.Models.WindowBackdropMode.MicaLight => DWMSBT_MAINWINDOW,
+                _ => DWMSBT_NONE
+            };
+
+            int hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, sizeof(int));
+            return hr == 0 && isGlass;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TrySetAccentPolicy(nint hwnd, int accentState, uint gradientColor)
+    {
+        var policy = new AccentPolicy
+        {
+            AccentState = accentState,
+            AccentFlags = accentState == ACCENT_ENABLE_ACRYLICBLURBEHIND ? 2 : 0,
+            GradientColor = gradientColor,
+            AnimationId = 0
+        };
+        int size = Marshal.SizeOf<AccentPolicy>();
+        nint ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(policy, ptr, false);
+            var data = new WindowCompositionAttributeData
+            {
+                Attribute = WCA_ACCENT_POLICY,
+                Data = ptr,
+                SizeOfData = size
+            };
+            return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    public static void BeginWindowDrag(nint hwnd)
+    {
+        if (hwnd == 0) return;
+        ReleaseCapture();
+        _ = SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
     }
 
     public static bool ForceForegroundOverlay(nint hwnd) => ForceForegroundWindow(hwnd, makeTopmost: true);
