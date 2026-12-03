@@ -245,8 +245,8 @@
   const UI_THEMES = [
     { id: "aurora", shortLabel: "极光", label: "极光深色", desc: "冰蓝青绿沉浸暗色 · OLED 掌机护眼稳重" },
     { id: "frost", shortLabel: "凝霜", label: "凝霜浅色", desc: "陶瓷云母白昼质感 · 室内强光清晰高对比" },
-    { id: "liquid-dark", shortLabel: "暗玻璃", label: "液态暗玻璃", desc: "iOS 液态光学暗玻璃 · Win11 实时穿透毛玻璃" },
-    { id: "liquid-light", shortLabel: "冰玻璃", label: "液态冰晶", desc: "iOS 液态高透冰晶 · 镜面折光与实时穿透毛玻璃" }
+    { id: "liquid-dark", shortLabel: "暗透", label: "液态暗玻璃", desc: "iOS 液态光学暗玻璃 · Win11 实时穿透毛玻璃" },
+    { id: "liquid-light", shortLabel: "冰透", label: "液态冰晶", desc: "iOS 液态高透冰晶 · 镜面折光与实时穿透毛玻璃" }
   ];
 
   function normalizeUiTheme(raw) {

@@ -208,7 +208,7 @@ html, body {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex-shrink: 1;
+  flex-shrink: 0;
 }
 
 .gp-status-chip {
@@ -222,7 +222,8 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 215px;
+  max-width: 196px;
+  flex-shrink: 0;
   color: var(--text-secondary);
   background: var(--surface-subtle, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--border);
@@ -7526,32 +7527,30 @@ body[data-glass="true"] {
 
 body[data-theme="liquid-dark"] {
   --bg-base: transparent;
-  --bg-elevated: linear-gradient(180deg, rgba(22, 32, 52, 0.54) 0%, rgba(12, 18, 32, 0.62) 100%);
-  --bg-card: linear-gradient(155deg, rgba(255, 255, 255, 0.14) 0%, rgba(20, 30, 48, 0.44) 44%, rgba(10, 16, 30, 0.56) 100%);
-  --bg-card-solid: rgba(16, 24, 40, 0.72);
+  --bg-elevated: rgba(14, 21, 36, 0.44);
+  --bg-card: linear-gradient(155deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(255, 255, 255, 0.08) 100%), rgba(14, 21, 36, 0.36);
+  --bg-card-solid: rgba(16, 24, 40, 0.68);
   --bg-subtile: rgba(255, 255, 255, 0.075);
   --bg-row: rgba(255, 255, 255, 0.085);
-  --bg-well: rgba(6, 11, 22, 0.42);
+  --bg-well: rgba(8, 14, 26, 0.34);
   --surface-subtle: rgba(255, 255, 255, 0.09);
   --accent: #38bdf8;
-  --accent-grad: linear-gradient(135deg, rgba(56, 189, 248, 0.92) 0%, rgba(37, 99, 235, 0.90) 55%, rgba(99, 102, 241, 0.88) 100%);
+  --accent-grad: linear-gradient(135deg, rgba(56, 189, 248, 0.92) 0%, rgba(37, 99, 235, 0.90) 58%, rgba(99, 102, 241, 0.88) 100%);
   --accent-hover: #7dd3fc;
   --accent-soft: rgba(56, 189, 248, 0.22);
-  --accent-glow: rgba(56, 189, 248, 0.36);
+  --accent-glow: rgba(56, 189, 248, 0.30);
   --accent-secondary: #2dd4bf;
-  --border: rgba(255, 255, 255, 0.18);
-  --border-strong: rgba(255, 255, 255, 0.34);
+  --border: rgba(255, 255, 255, 0.20);
+  --border-strong: rgba(255, 255, 255, 0.36);
   --card-shadow:
-    inset 0 1.25px 0 rgba(255, 255, 255, 0.38),
-    inset 1px 0 0 rgba(255, 255, 255, 0.15),
-    inset 0 -1px 0 rgba(125, 211, 252, 0.18),
-    0 14px 36px rgba(0, 0, 0, 0.34),
-    0 2px 8px rgba(0, 0, 0, 0.22);
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px rgba(0, 0, 0, 0.14);
   --text-primary: #f8fafc;
   --text-secondary: #d5e0ee;
-  --text-muted: #9eb0c7;
-  --radius-card: 22px;
-  --radius-inner: 15px;
+  --text-muted: #a3b4cb;
+  --radius-card: 20px;
+  --radius-inner: 12px;
   --radius-pill: 999px;
   --toast-bg: rgba(12, 20, 36, 0.78);
   --dot-color: #7dd3fc;
@@ -7559,34 +7558,32 @@ body[data-theme="liquid-dark"] {
 
 body[data-theme="liquid-light"] {
   --bg-base: transparent;
-  --bg-elevated: linear-gradient(180deg, rgba(255, 255, 255, 0.66) 0%, rgba(242, 248, 255, 0.56) 100%);
-  --bg-card: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(244, 249, 255, 0.52) 52%, rgba(232, 243, 255, 0.62) 100%);
-  --bg-card-solid: rgba(255, 255, 255, 0.78);
-  --bg-subtile: rgba(255, 255, 255, 0.44);
-  --bg-row: rgba(255, 255, 255, 0.52);
-  --bg-well: rgba(219, 232, 248, 0.48);
-  --surface-subtle: rgba(255, 255, 255, 0.54);
+  --bg-elevated: rgba(255, 255, 255, 0.56);
+  --bg-card: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.50) 54%, rgba(255, 255, 255, 0.62) 100%);
+  --bg-card-solid: rgba(255, 255, 255, 0.76);
+  --bg-subtile: rgba(255, 255, 255, 0.46);
+  --bg-row: rgba(255, 255, 255, 0.54);
+  --bg-well: rgba(226, 238, 252, 0.52);
+  --surface-subtle: rgba(255, 255, 255, 0.56);
   --accent: #007aff;
   --accent-grad: linear-gradient(135deg, rgba(0, 122, 255, 0.92) 0%, rgba(14, 165, 233, 0.90) 100%);
   --accent-hover: #0062d6;
-  --accent-soft: rgba(0, 122, 255, 0.16);
-  --accent-glow: rgba(0, 122, 255, 0.28);
+  --accent-soft: rgba(0, 122, 255, 0.15);
+  --accent-glow: rgba(0, 122, 255, 0.24);
   --accent-secondary: #0d9488;
-  --border: rgba(255, 255, 255, 0.74);
-  --border-strong: rgba(15, 23, 42, 0.24);
+  --border: rgba(255, 255, 255, 0.82);
+  --border-strong: rgba(15, 23, 42, 0.22);
   --card-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
-    inset 1px 0 0 rgba(255, 255, 255, 0.64),
-    inset 0 -1px 0 rgba(56, 189, 248, 0.24),
-    0 12px 34px rgba(15, 23, 42, 0.11),
-    0 2px 8px rgba(15, 23, 42, 0.05);
+    inset 0 -1px 0 rgba(255, 255, 255, 0.42),
+    0 6px 18px rgba(15, 23, 42, 0.055);
   --text-primary: #0b1220;
   --text-secondary: #334155;
   --text-muted: #52627a;
-  --radius-card: 22px;
-  --radius-inner: 15px;
+  --radius-card: 20px;
+  --radius-inner: 12px;
   --radius-pill: 999px;
-  --toast-bg: rgba(255, 255, 255, 0.82);
+  --toast-bg: rgba(255, 255, 255, 0.84);
   --dot-color: #007aff;
 }
 
@@ -7677,8 +7674,37 @@ body[data-glass="true"] .plugin-card,
 body[data-glass="true"] .qam-plugin-item,
 body[data-glass="true"] .plugins-empty,
 body[data-glass="true"] .modal-panel {
-  backdrop-filter: blur(28px) saturate(1.85) !important;
-  -webkit-backdrop-filter: blur(28px) saturate(1.85) !important;
+  backdrop-filter: blur(26px) saturate(1.75) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(1.75) !important;
+  background-clip: padding-box !important;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+body[data-glass="true"] .bento-power-card {
+  padding: 12px 16px !important;
+  gap: 8px !important;
+}
+
+body[data-glass="true"] .sys-top-chip {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  backdrop-filter: blur(14px) saturate(1.5);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+}
+
+body[data-theme="liquid-light"] .pill-badge,
+body[data-theme="liquid-light"] .hh-card-badge {
+  background: rgba(255, 255, 255, 0.62);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+
+body[data-theme="liquid-light"] .bento-game-chip,
+body[data-theme="liquid-light"] .status-pill.injected {
+  background: rgba(0, 122, 255, 0.14);
+  border-color: rgba(0, 122, 255, 0.30);
+  color: #0062d6;
 }
 
 body[data-glass="true"] .cw-group,
