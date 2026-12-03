@@ -8,14 +8,14 @@
         MinWidth="880"
         MinHeight="520"
         WindowStartupLocation="CenterScreen"
-        WindowStyle="None"
+        WindowStyle="SingleBorderWindow"
         ResizeMode="CanResize"
         AllowsTransparency="False"
         Icon="Assets/app.ico"
-        Background="#0E1014">
+        Background="Transparent">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0"
-                      CornerRadius="12"
+                      CornerRadius="0"
                       GlassFrameThickness="-1"
                       ResizeBorderThickness="6"
                       UseAeroCaptionButtons="False" />

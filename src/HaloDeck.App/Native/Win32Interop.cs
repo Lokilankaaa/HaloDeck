@@ -343,47 +343,15 @@ internal static class Win32Interop
                 or HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark
                 or HaloDeck.Core.Models.WindowBackdropMode.MicaDark;
 
+            // Always ensure legacy SWCA accent is cleared so it never conflicts with Win11 24H2/25H2 DWM backdrop
+            TrySetAccentPolicy(hwnd, ACCENT_DISABLED, 0);
+
             int darkAttr = isDark ? 1 : 0;
             _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkAttr, sizeof(int));
 
-            var margins = isGlass
-                ? new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 }
-                : new MARGINS { Left = 0, Right = 0, Top = 0, Bottom = 0 };
+            // Keep glass frame extended into client area so WindowChrome + DWM Acrylic + native border stay intact
+            var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
             _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
-
-            bool useCustomAcrylic = mode is HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark
-                or HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight;
-
-            if (useCustomAcrylic)
-            {
-                // Disable Win11's overly milky DWMSBT tint first so our custom low-alpha Acrylic controls clarity cleanly
-                if (IsWin11BackdropSupported())
-                {
-                    int noneType = DWMSBT_NONE;
-                    _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref noneType, sizeof(int));
-                }
-
-                // 0xAABBGGRR: low alpha so live desktop & game colors frost vibrantly through the glass
-                uint tintAbgr = mode == HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight
-                    ? 0x2EFFF8F2u  // ~18% crystal cool-white tint + full hardware Gaussian blur
-                    : 0x461C120Au; // ~27% deep sapphire-obsidian tint + full hardware Gaussian blur
-
-                if (TrySetAccentPolicy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, tintAbgr))
-                {
-                    return true;
-                }
-
-                // Fallback to Win11 DWMSBT_TRANSIENTWINDOW if SWCA is unavailable
-                if (IsWin11BackdropSupported())
-                {
-                    int acrylicType = DWMSBT_TRANSIENTWINDOW;
-                    return DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref acrylicType, sizeof(int)) == 0;
-                }
-                return false;
-            }
-
-            // Always clear custom SWCA acrylic when switching back to solid or Mica
-            TrySetAccentPolicy(hwnd, ACCENT_DISABLED, 0);
 
             if (!IsWin11BackdropSupported())
             {
@@ -392,6 +360,7 @@ internal static class Win32Interop
 
             int backdropType = mode switch
             {
+                HaloDeck.Core.Models.WindowBackdropMode.AcrylicDark or HaloDeck.Core.Models.WindowBackdropMode.AcrylicLight => DWMSBT_TRANSIENTWINDOW,
                 HaloDeck.Core.Models.WindowBackdropMode.MicaDark or HaloDeck.Core.Models.WindowBackdropMode.MicaLight => DWMSBT_MAINWINDOW,
                 _ => DWMSBT_NONE
             };

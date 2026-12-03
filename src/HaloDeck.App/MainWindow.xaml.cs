@@ -14,7 +14,7 @@ public partial class MainWindow : Window
     private Task? _webViewInitTask;
     private bool _allowClose;
     private bool _isFullscreen;
-    private WindowStyle _savedStyle = WindowStyle.None;
+    private WindowStyle _savedStyle = WindowStyle.SingleBorderWindow;
     private WindowState _savedState = WindowState.Normal;
     private ResizeMode _savedResize = ResizeMode.CanResize;
     private WindowBackdropMode _backdropMode = WindowBackdropMode.None;

@@ -7527,65 +7527,65 @@ body[data-glass="true"] {
 
 body[data-theme="liquid-dark"] {
   --bg-base: transparent;
-  --bg-elevated: rgba(10, 16, 28, 0.24);
-  --bg-card: linear-gradient(148deg, rgba(255, 255, 255, 0.13) 0%, rgba(16, 24, 42, 0.19) 52%, rgba(255, 255, 255, 0.06) 100%);
-  --bg-card-solid: rgba(14, 22, 38, 0.62);
-  --bg-subtile: rgba(255, 255, 255, 0.065);
-  --bg-row: rgba(255, 255, 255, 0.08);
-  --bg-well: rgba(6, 11, 22, 0.24);
-  --surface-subtle: rgba(255, 255, 255, 0.085);
+  --bg-elevated: rgba(12, 18, 32, 0.36);
+  --bg-card: linear-gradient(152deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 24, 42, 0.38) 100%);
+  --bg-card-solid: rgba(16, 24, 40, 0.72);
+  --bg-subtile: rgba(255, 255, 255, 0.085);
+  --bg-row: rgba(255, 255, 255, 0.10);
+  --bg-well: rgba(6, 11, 22, 0.34);
+  --surface-subtle: rgba(255, 255, 255, 0.10);
   --accent: #38bdf8;
-  --accent-grad: linear-gradient(135deg, rgba(56, 189, 248, 0.92) 0%, rgba(37, 99, 235, 0.90) 58%, rgba(99, 102, 241, 0.88) 100%);
+  --accent-grad: linear-gradient(135deg, rgba(56, 189, 248, 0.94) 0%, rgba(37, 99, 235, 0.92) 58%, rgba(99, 102, 241, 0.90) 100%);
   --accent-hover: #7dd3fc;
-  --accent-soft: rgba(56, 189, 248, 0.22);
-  --accent-glow: rgba(56, 189, 248, 0.30);
+  --accent-soft: rgba(56, 189, 248, 0.24);
+  --accent-glow: rgba(56, 189, 248, 0.34);
   --accent-secondary: #2dd4bf;
-  --border: rgba(255, 255, 255, 0.24);
-  --border-strong: rgba(255, 255, 255, 0.42);
+  --border: rgba(255, 255, 255, 0.28);
+  --border-strong: rgba(255, 255, 255, 0.46);
   --card-shadow:
-    inset 0 1.25px 0 rgba(255, 255, 255, 0.46),
-    inset 1px 0 0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px 0 rgba(125, 211, 252, 0.20),
-    0 10px 26px rgba(0, 0, 0, 0.16);
+    inset 0 1.25px 0 rgba(255, 255, 255, 0.48),
+    inset 1px 0 0 rgba(255, 255, 255, 0.20),
+    0 0 0 1px rgba(0, 0, 0, 0.28),
+    0 10px 24px rgba(0, 0, 0, 0.22);
   --text-primary: #f8fafc;
   --text-secondary: #dbe6f4;
   --text-muted: #adc0d8;
   --radius-card: 20px;
   --radius-inner: 12px;
   --radius-pill: 999px;
-  --toast-bg: rgba(12, 20, 36, 0.78);
+  --toast-bg: rgba(12, 20, 36, 0.84);
   --dot-color: #7dd3fc;
 }
 
 body[data-theme="liquid-light"] {
   --bg-base: transparent;
-  --bg-elevated: rgba(255, 255, 255, 0.18);
-  --bg-card: linear-gradient(148deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.14) 52%, rgba(236, 246, 255, 0.25) 100%);
-  --bg-card-solid: rgba(255, 255, 255, 0.66);
-  --bg-subtile: rgba(255, 255, 255, 0.22);
-  --bg-row: rgba(255, 255, 255, 0.28);
-  --bg-well: rgba(255, 255, 255, 0.24);
-  --surface-subtle: rgba(255, 255, 255, 0.30);
+  --bg-elevated: rgba(255, 255, 255, 0.42);
+  --bg-card: linear-gradient(152deg, rgba(255, 255, 255, 0.60) 0%, rgba(242, 248, 255, 0.38) 100%);
+  --bg-card-solid: rgba(255, 255, 255, 0.78);
+  --bg-subtile: rgba(255, 255, 255, 0.44);
+  --bg-row: rgba(255, 255, 255, 0.50);
+  --bg-well: rgba(226, 236, 248, 0.48);
+  --surface-subtle: rgba(255, 255, 255, 0.52);
   --accent: #007aff;
-  --accent-grad: linear-gradient(135deg, rgba(0, 122, 255, 0.90) 0%, rgba(14, 165, 233, 0.88) 100%);
+  --accent-grad: linear-gradient(135deg, rgba(0, 122, 255, 0.94) 0%, rgba(14, 165, 233, 0.92) 100%);
   --accent-hover: #0062d6;
   --accent-soft: rgba(0, 122, 255, 0.18);
-  --accent-glow: rgba(0, 122, 255, 0.26);
+  --accent-glow: rgba(0, 122, 255, 0.28);
   --accent-secondary: #0f766e;
-  --border: rgba(255, 255, 255, 0.70);
-  --border-strong: rgba(15, 23, 42, 0.24);
+  --border: rgba(255, 255, 255, 0.92);
+  --border-strong: rgba(15, 23, 42, 0.26);
   --card-shadow:
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
-    inset 1px 0 0 rgba(255, 255, 255, 0.56),
-    inset 0 -1px 0 rgba(125, 211, 252, 0.34),
-    0 8px 22px rgba(15, 23, 42, 0.075);
+    inset 0 1.5px 0 rgba(255, 255, 255, 1),
+    inset 1px 0 0 rgba(255, 255, 255, 0.72),
+    0 0 0 1px rgba(15, 23, 42, 0.14),
+    0 8px 22px rgba(15, 23, 42, 0.09);
   --text-primary: #09111f;
   --text-secondary: #1e293b;
-  --text-muted: #3f5069;
+  --text-muted: #475569;
   --radius-card: 20px;
   --radius-inner: 12px;
   --radius-pill: 999px;
-  --toast-bg: rgba(255, 255, 255, 0.78);
+  --toast-bg: rgba(255, 255, 255, 0.88);
   --dot-color: #007aff;
 }
 
@@ -7734,9 +7734,11 @@ body[data-theme="liquid-light"] .pf-box,
 body[data-theme="liquid-light"] .mon-kpi-card,
 body[data-theme="liquid-light"] .qam-mini-kpi,
 body[data-theme="liquid-light"] .qam-kpi-card,
-body[data-theme="liquid-light"] .backkey-slot-row {
-  border-color: rgba(255, 255, 255, 0.78) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 14px rgba(15, 23, 42, 0.05);
+body[data-theme="liquid-light"] .backkey-slot-row,
+body[data-theme="liquid-light"] .bento-tele-cell,
+body[data-theme="liquid-light"] .bento-live-metrics {
+  border-color: rgba(15, 23, 42, 0.13) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
 /* Luminous Apple Liquid Glass active capsule highlight */
@@ -7783,9 +7785,10 @@ body[data-theme="liquid-dark"] .top-pill-btn {
 body[data-theme="liquid-light"] .pill-btn,
 body[data-theme="liquid-light"] .toolbox-tile,
 body[data-theme="liquid-light"] .step-btn,
-body[data-theme="liquid-light"] .top-pill-btn {
-  border-color: rgba(15, 23, 42, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 6px rgba(15, 23, 42, 0.04);
+body[data-theme="liquid-light"] .top-pill-btn,
+body[data-theme="liquid-light"] .tdp-chip-btn {
+  border-color: rgba(15, 23, 42, 0.15) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 6px rgba(15, 23, 42, 0.05);
 }
 
 /* Optical legibility protection for dark liquid glass over bright 3D game scenes */
