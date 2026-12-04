@@ -36,6 +36,102 @@ public sealed class GpdControllerService
 
     public GpdControllerConfig? CachedConfig => _cachedConfig;
 
+    /// <summary>
+    /// Strictly read-only HID enumeration of all GPD (VID 0x2F24) interfaces on the host so owners of
+    /// Win Max 2 / Win Mini / Win 4 / future GPD devices can report their exact PID (V1 0x0135 vs V2 0x0137)
+    /// and UsagePage without writing a single byte to controller Flash.
+    /// </summary>
+    public List<HaloDeck.Core.Services.GpdHidProbeEntry> ProbeAllGpdHidInterfaces()
+    {
+        var results = new List<HaloDeck.Core.Services.GpdHidProbeEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        HidD_GetHidGuid(out Guid hidGuid);
+        const uint digcfPresent = 0x02;
+        const uint digcfDeviceInterface = 0x10;
+        nint devInfo = SetupDiGetClassDevs(ref hidGuid, null, 0, digcfPresent | digcfDeviceInterface);
+        if (devInfo == 0 || devInfo == -1) return results;
+
+        try
+        {
+            var ifaceData = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+            for (uint idx = 0; SetupDiEnumDeviceInterfaces(devInfo, 0, ref hidGuid, idx, ref ifaceData); idx++)
+            {
+                SetupDiGetDeviceInterfaceDetail(devInfo, ref ifaceData, 0, 0, out uint reqSize, 0);
+                if (reqSize == 0) continue;
+
+                nint detailBuf = Marshal.AllocHGlobal((int)reqSize);
+                try
+                {
+                    Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                    if (!SetupDiGetDeviceInterfaceDetail(devInfo, ref ifaceData, detailBuf, reqSize, out _, 0))
+                    {
+                        continue;
+                    }
+
+                    string? devPath = Marshal.PtrToStringUni(detailBuf + 4);
+                    if (string.IsNullOrWhiteSpace(devPath) ||
+                        !devPath.Contains("vid_2f24", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    using var handle = OpenHidDevice(devPath);
+                    if (handle.IsInvalid) continue;
+
+                    var attrs = new HIDD_ATTRIBUTES { Size = (uint)Marshal.SizeOf<HIDD_ATTRIBUTES>() };
+                    if (!HidD_GetAttributes(handle, ref attrs) || attrs.VendorID != GpdVid) continue;
+
+                    ushort up = 0;
+                    ushort u = 0;
+                    int inLen = 0;
+                    int outLen = 0;
+                    if (HidD_GetPreparsedData(handle, out nint ppd) && ppd != 0)
+                    {
+                        try
+                        {
+                            if (HidP_GetCaps(ppd, out var caps) >= 0)
+                            {
+                                up = caps.UsagePage;
+                                u = caps.Usage;
+                                inLen = caps.InputReportByteLength;
+                                outLen = caps.OutputReportByteLength;
+                            }
+                        }
+                        finally
+                        {
+                            HidD_FreePreparsedData(ppd);
+                        }
+                    }
+
+                    string dedupKey = $"{attrs.VendorID:X4}:{attrs.ProductID:X4}:{up:X4}:{u:X4}:{inLen}:{outLen}";
+                    if (!seen.Add(dedupKey)) continue;
+
+                    results.Add(new HaloDeck.Core.Services.GpdHidProbeEntry
+                    {
+                        VidHex = $"0x{attrs.VendorID:X4}",
+                        PidHex = $"0x{attrs.ProductID:X4}",
+                        ControllerGeneration = HaloDeck.Core.Services.GpdBoardHardwareCatalog.ClassifyGpdControllerPid(attrs.ProductID),
+                        UsagePageHex = $"0x{up:X4}",
+                        UsageHex = $"0x{u:X4}",
+                        InputReportLength = inLen,
+                        OutputReportLength = outLen
+                    });
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(detailBuf);
+                }
+            }
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(devInfo);
+        }
+
+        return results;
+    }
+
     public GpdControllerConfig ReadConfig(bool forceRefresh = false)
     {
         lock (_hidLock)

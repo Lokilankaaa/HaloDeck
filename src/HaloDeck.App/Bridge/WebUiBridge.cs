@@ -1107,6 +1107,7 @@ public sealed class WebUiBridge : IDisposable
                 "updatePluginPreferences" => UpdatePluginPreferences(payload),
                 "setDownloadMirror" => SetDownloadMirror(payload),
                 "getDiagnosticReport" => BuildDiagnosticReport(),
+                "runHardwareCompatProbe" => await RunHardwareCompatProbeAsync(),
                 "openLogsDirectory" => OpenLogsDirectory(),
                 "openUserDataDirectory" => OpenUserDataDirectory(),
                 "openComponentsDirectory" => OpenComponentsDirectory(),
@@ -4013,6 +4014,7 @@ public sealed class WebUiBridge : IDisposable
                     IsValid = p.IsValid
                 })
                 .ToList(),
+            HardwareProbeSummary = GpdBoardHardwareCatalog.FormatProbeReport(CollectHardwareCompatProbe(sys)),
             UpdateLogTail = DiagnosticReportBuilder.ReadUpdateLogTail()
         };
 
@@ -4024,6 +4026,77 @@ public sealed class WebUiBridge : IDisposable
             dedicatedVramMb,
             logsDirectory = logsDir,
             userDataDirectory = userDataDir
+        };
+    }
+
+    private Task<object> RunHardwareCompatProbeAsync()
+    {
+        return Task.Run<object>(() =>
+        {
+            var sys = _latestSystemState ?? _systemControl.GetState(targetPid: ResolveTargetRenderPid());
+            var probe = CollectHardwareCompatProbe(sys);
+            string report = GpdBoardHardwareCatalog.FormatProbeReport(probe);
+            return new
+            {
+                ok = true,
+                probe,
+                report
+            };
+        });
+    }
+
+    private HardwareCompatProbeResult CollectHardwareCompatProbe(SystemControlState sys)
+    {
+        string dmiMfg = _systemControl.DmiManufacturer;
+        string dmiProd = _systemControl.DmiProductName;
+        string dmiBoard = _systemControl.DmiBaseboardProduct;
+        string dmiBoardVer = string.Empty;
+        string dmiBiosVer = string.Empty;
+        try
+        {
+            using var biosKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            if (biosKey is not null)
+            {
+                if (string.IsNullOrWhiteSpace(dmiMfg)) dmiMfg = (biosKey.GetValue("SystemManufacturer") as string ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(dmiProd)) dmiProd = (biosKey.GetValue("SystemProductName") as string ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(dmiBoard)) dmiBoard = (biosKey.GetValue("BaseBoardProduct") as string ?? "").Trim();
+                dmiBoardVer = (biosKey.GetValue("BaseBoardVersion") as string ?? "").Trim();
+                dmiBiosVer = (biosKey.GetValue("BIOSVersion") as string ?? "").Trim();
+            }
+        }
+        catch { }
+
+        var expectedSpec = GpdBoardHardwareCatalog.Match(dmiMfg, dmiProd, dmiBoard, dmiBoardVer);
+        var ecProbe = _systemControl.HardwareClient.ProbeReadOnlyEc(expectedSpec);
+        var hidList = _gpdController.ProbeAllGpdHidInterfaces();
+        var gpd = _gpdController.CachedConfig;
+        var hw = sys.HardwareService;
+        var gyroStatus = _gyroService.GetStatus();
+
+        return new HardwareCompatProbeResult
+        {
+            AppVersion = CurrentAppVersion,
+            OsVersion = Environment.OSVersion.VersionString,
+            DmiManufacturer = dmiMfg,
+            DmiProductName = dmiProd,
+            DmiBaseBoardProduct = dmiBoard,
+            DmiBaseBoardVersion = dmiBoardVer,
+            DmiBiosVersion = dmiBiosVer,
+            CpuName = sys.CpuName ?? string.Empty,
+            GpuName = _systemControl.GpuAdapterName ?? string.Empty,
+            PawnIoInstalled = hw.PawnIoInstalled || File.Exists(@"C:\Program Files\PawnIO\PawnIOLib.dll"),
+            HardwareServiceRunning = hw.ServiceRunning,
+            HardwareDaemonVersion = hw.DaemonVersion,
+            SmuReady = hw.SmuReady,
+            HwStapmLimitWatts = hw.HwStapmLimitWatts,
+            GyroSensorAvailable = gyroStatus.SensorAvailable,
+            GyroSensorDetail = string.IsNullOrWhiteSpace(gyroStatus.SensorName)
+                ? string.Empty
+                : (gyroStatus.SampleRateHz > 0 ? $"{gyroStatus.SensorName} @ {gyroStatus.SampleRateHz}Hz" : gyroStatus.SensorName),
+            GpdFirmwareX = gpd?.FirmwareX ?? string.Empty,
+            GpdFirmwareK = gpd?.FirmwareK ?? string.Empty,
+            EcProbe = ecProbe,
+            HidDevices = hidList
         };
     }
 

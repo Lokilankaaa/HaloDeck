@@ -56,6 +56,7 @@ public sealed class DiagnosticReportInput
     public string LogsDirectory { get; set; } = string.Empty;
     public IReadOnlyList<DiagnosticComponentEntry> Components { get; set; } = Array.Empty<DiagnosticComponentEntry>();
     public IReadOnlyList<DiagnosticPluginEntry> Plugins { get; set; } = Array.Empty<DiagnosticPluginEntry>();
+    public string? HardwareProbeSummary { get; set; }
     public string? UpdateLogTail { get; set; }
 }
 
@@ -174,6 +175,12 @@ public static class DiagnosticReportBuilder
         if (!string.IsNullOrWhiteSpace(input.LogsDirectory))
         {
             sb.AppendLine($"运行日志目录: {input.LogsDirectory}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(input.HardwareProbeSummary))
+        {
+            sb.AppendLine();
+            sb.AppendLine(input.HardwareProbeSummary.Trim());
         }
 
         if (!string.IsNullOrWhiteSpace(input.UpdateLogTail))
