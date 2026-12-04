@@ -91,4 +91,53 @@ public sealed class HaloDeckV067ToolboxRtssVrrTests
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void GpdV2PacketCodec_MapsAltAndF4AccuratelyAndIgnoresAltGrSyntheticCtrl()
+    {
+        Assert.Equal((ushort)0x00E2, GpdV2PacketCodec.MapWindowsVkToHidUsage(0xA4, 0x38, 0)); // VK_LMENU -> LAlt
+        Assert.Equal((ushort)0x00E6, GpdV2PacketCodec.MapWindowsVkToHidUsage(0xA5, 0x38, 1)); // VK_RMENU -> RAlt
+        Assert.Equal((ushort)0x003D, GpdV2PacketCodec.MapWindowsVkToHidUsage(0x73, 0x3E, 0)); // VK_F4 -> F4
+        Assert.Equal((ushort)0x00E0, GpdV2PacketCodec.MapWindowsVkToHidUsage(0xA2, 0x1D, 0)); // Real LCtrl
+        Assert.Equal((ushort)0x0000, GpdV2PacketCodec.MapWindowsVkToHidUsage(0xA2, 0x21D, 0)); // AltGr synthetic LCtrl
+        Assert.Equal((ushort)0x0000, GpdV2PacketCodec.MapWindowsVkToHidUsage(0xA2, 0x1D, 1)); // Extended LCtrl (AltGr)
+    }
+
+    [Fact]
+    public void GpdV2PacketCodec_DataPacketAcceptsLeading0xE2PayloadAndEncodesAltF4WithReliableOverlap()
+    {
+        var pkt = new byte[GpdV2PacketCodec.ReportSize];
+        pkt[0] = 0x01;
+        pkt[2] = 56;
+        pkt[8] = 0xE2; // Left Alt HID byte at payload index 0
+        pkt[9] = 0x00;
+        pkt[10] = 0x3D;
+        ushort sum = GpdV2PacketCodec.ComputeBytesSum(pkt.AsSpan(8, GpdV2PacketCodec.ReportSize - 8));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(6, 2), sum);
+
+        Assert.False(GpdV2PacketCodec.IsValidV2Response(pkt));
+        Assert.True(GpdV2PacketCodec.IsValidV2DataPacket(pkt));
+
+        var buf = new byte[GpdV2PacketCodec.ConfigBufferSize];
+        GpdV2PacketCodec.ApplyUpdateInPlace(buf, new GpdControllerUpdateRequest
+        {
+            L4ComboCodes = new List<ushort> { 0x003D, 0x00E2 } // F4 + LAlt (order normalized so LAlt is first)
+        });
+
+        Assert.True(GpdV2PacketCodec.VerifyChecksum(buf));
+        var decoded = GpdV2PacketCodec.Decode(buf);
+        Assert.Equal(2, decoded.L4Mode);
+        Assert.Equal(2, decoded.L4Slots);
+        Assert.Equal(new ushort[] { 0x00E2, 0x003D }, decoded.L4ComboCodes);
+
+        int slot0 = GpdV2PacketCodec.HeaderSize + 82 * 2;
+        Assert.Equal((ushort)0x00E2, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(slot0, 2)));
+        Assert.Equal((ushort)0, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(slot0 + 2, 2)));
+        Assert.Equal((ushort)240, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(slot0 + 4, 2)));
+
+        int slot1 = slot0 + 6;
+        Assert.Equal((ushort)0x003D, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(slot1, 2)));
+        Assert.Equal((ushort)40, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(slot1 + 2, 2)));
+        Assert.Equal((ushort)140, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(slot1 + 4, 2)));
+    }
 }

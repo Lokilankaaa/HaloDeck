@@ -57,6 +57,10 @@ public sealed class InputHubService : IDisposable
     private volatile bool _recordingBackButtonGamepad;
     private volatile bool _recordBackWaitRelease;
     private readonly HashSet<ushort> _recordedBackButtonCodes = new();
+    private readonly object _recordBackKbLock = new();
+    private readonly HashSet<ushort> _recordedBackKbHeld = new();
+    private readonly List<ushort> _recordedBackKbBurst = new();
+    private long _recordedBackKbLastDownMs;
     private volatile bool _recordingGyroTrigger;
     private volatile bool _learningQamKey;
     private long _lastLearnCaptureTickMs;
@@ -317,6 +321,12 @@ public sealed class InputHubService : IDisposable
     public void BeginRecordBackButtonGamepad()
     {
         _recordedBackButtonCodes.Clear();
+        lock (_recordBackKbLock)
+        {
+            _recordedBackKbHeld.Clear();
+            _recordedBackKbBurst.Clear();
+            _recordedBackKbLastDownMs = 0;
+        }
         _recordBackWaitRelease = true;
         _recordingBackButtonGamepad = true;
     }
@@ -326,6 +336,71 @@ public sealed class InputHubService : IDisposable
         _recordingBackButtonGamepad = false;
         _recordBackWaitRelease = false;
         _recordedBackButtonCodes.Clear();
+        lock (_recordBackKbLock)
+        {
+            _recordedBackKbHeld.Clear();
+            _recordedBackKbBurst.Clear();
+            _recordedBackKbLastDownMs = 0;
+        }
+    }
+
+    private bool TryHandleBackButtonKeyboardRecord(uint vkCode, uint scanCode, uint flags, bool isDown, bool isUp, long nowMs)
+    {
+        if (GpdV2PacketCodec.IsAltGrSyntheticLeftCtrl(vkCode, scanCode, flags))
+        {
+            return true;
+        }
+
+        ushort hid = GpdV2PacketCodec.MapWindowsVkToHidUsage(vkCode, scanCode, flags);
+        if (hid == 0)
+        {
+            return false;
+        }
+
+        List<ushort>? completed = null;
+        lock (_recordBackKbLock)
+        {
+            if (!_recordingBackButtonGamepad)
+            {
+                return false;
+            }
+
+            if (isDown)
+            {
+                // Some keyboard/IME drivers emit a plain LCtrl (0x00E0) right before RAlt (0x00E6) for AltGr;
+                // strip that synthetic LCtrl so Right Alt + F4 never degrades into Ctrl + F4.
+                if (hid == 0x00E6 && _recordedBackKbBurst.Contains((ushort)0x00E0) && nowMs - _recordedBackKbLastDownMs <= 35)
+                {
+                    _recordedBackKbBurst.Remove((ushort)0x00E0);
+                    _recordedBackKbHeld.Remove((ushort)0x00E0);
+                }
+
+                _recordedBackKbHeld.Add(hid);
+                if (!_recordedBackKbBurst.Contains(hid) && _recordedBackKbBurst.Count < 4)
+                {
+                    _recordedBackKbBurst.Add(hid);
+                }
+                _recordedBackKbLastDownMs = nowMs;
+            }
+            else if (isUp)
+            {
+                _recordedBackKbHeld.Remove(hid);
+                if (_recordedBackKbHeld.Count == 0 && _recordedBackKbBurst.Count > 0)
+                {
+                    completed = _recordedBackKbBurst.ToList();
+                    _recordingBackButtonGamepad = false;
+                    _recordedBackKbBurst.Clear();
+                    _recordedBackKbHeld.Clear();
+                }
+            }
+        }
+
+        if (completed is { Count: > 0 })
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(_ => BackButtonGamepadRecorded?.Invoke(completed), null);
+        }
+
+        return true;
     }
 
     public void BeginLearnQamKey()
@@ -660,6 +735,17 @@ public sealed class InputHubService : IDisposable
             if (_learningQamKey)
             {
                 if (isKeyDownHook && TryEmitLearnedQamKey(kb.vkCode, nowMs))
+                {
+                    return 1;
+                }
+                return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
+            }
+
+            // Capture and swallow keyboard chords (e.g. Alt+F4, Alt+Tab, Win+D, Ctrl+Shift+Esc) at the
+            // low-level hook while recording GPD back buttons so Windows never closes HaloDeck or drops Alt.
+            if (_recordingBackButtonGamepad && (isKeyDownHook || isKeyUpHook))
+            {
+                if (TryHandleBackButtonKeyboardRecord(kb.vkCode, kb.scanCode, kb.flags, isKeyDownHook, isKeyUpHook, nowMs))
                 {
                     return 1;
                 }

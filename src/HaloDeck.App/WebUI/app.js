@@ -8959,6 +8959,7 @@
     cleanupBackModal();
     render();
     applySpatialFocus();
+    showToast(`已暂存${slot === "l4" ? " L4 " : " R4 "}映射，请点击「应用修改到手柄」写入芯片`, "info");
   }
 
   function applyBackSlotCombo(slot, codes) {
@@ -8978,6 +8979,7 @@
       cleanupBackModal();
       render();
       applySpatialFocus();
+      showToast(`已暂存${slot === "l4" ? " L4 " : " R4 "}组合键（${norm.map(resolveShortHidLabel).join(" + ")}），请点击「应用修改到手柄」写入芯片`, "info");
     }
   }
 
@@ -9017,6 +9019,23 @@
       rpc("cancelRecordBackButton").catch(() => {});
       renderModalContent();
     };
+
+    const quickComboPresets = [
+      { label: "Alt + F4 (关闭窗口)", codes: [0x00E2, 0x003D] },
+      { label: "Alt + Tab (切换窗口)", codes: [0x00E2, 0x002B] },
+      { label: "Win + D (返回桌面)", codes: [0x00E3, 0x0007] },
+      { label: "Ctrl + Shift + Esc (任务管理)", codes: [0x00E0, 0x00E1, 0x0029] },
+      { label: "Win + Alt + B (HDR 开关)", codes: [0x00E3, 0x00E2, 0x0005] }
+    ];
+
+    const renderQuickPresetsRow = () => `
+      <div class="gpd-key-group-label" style="margin-top:8px;">掌机常用组合快捷键（一键选用）</div>
+      <div class="backkey-picker-grid" style="margin-bottom:6px;">
+        ${quickComboPresets.map((p, idx) => `
+          <button class="pill-btn small" data-quick-back-combo="${idx}" data-focusable="true">${esc(p.label)}</button>
+        `).join("")}
+      </div>
+    `;
 
     const renderModalContent = () => {
       const bm = state.backModal;
@@ -9071,6 +9090,7 @@
               <button id="btnToggleBackRecord" class="btn btn-sm ${bm.recordingActive ? "btn-armed-danger" : ""}" data-focusable="true">${bm.recordingActive ? "停止录制" : (bm.recordedCodes.length ? "重新录制" : "开始录制")}</button>
               <button id="btnApplyRecordedBack" class="btn btn-sm btn-primary" data-focusable="true" ${bm.recordedCodes.length ? "" : "disabled"}>确认录制结果 (${bm.recordedCodes.length} 键)</button>
             </div>
+            ${renderQuickPresetsRow()}
           </div>
         `;
       } else {
@@ -9086,6 +9106,7 @@
               <button id="btnClearManualCombo" class="btn btn-sm" data-focusable="true" ${cList.length ? "" : "disabled"}>清空已选</button>
               <button id="btnApplyManualCombo" class="btn btn-sm btn-primary" data-focusable="true" ${cList.length ? "" : "disabled"}>确认组合 (${cList.length} 键)</button>
             </div>
+            ${renderQuickPresetsRow()}
             <div class="gpd-key-group-label">手柄按键</div>
             <div class="backkey-picker-grid">
               ${GPD_BACK_GAMEPAD_OPTIONS.map((opt) => `
@@ -9126,6 +9147,15 @@
       body.querySelectorAll("[data-pick-back-key]").forEach((btn) => {
         btn.addEventListener("click", () => {
           applyBackSlotSingle(slot, Number(btn.dataset.pickBackKey));
+        });
+      });
+
+      body.querySelectorAll("[data-quick-back-combo]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const preset = quickComboPresets[Number(btn.dataset.quickBackCombo)];
+          if (preset?.codes?.length) {
+            applyBackSlotCombo(slot, preset.codes);
+          }
         });
       });
 
@@ -9935,6 +9965,10 @@
 
   window.addEventListener("keydown", (e) => {
     if (state.backModal.open && state.backModal.tab === "record" && state.backModal.recordingActive) {
+      if (e.code === "ControlLeft" && e.getModifierState?.("AltGraph")) {
+        e.preventDefault();
+        return;
+      }
       const hid = CODE_TO_HID_MAP[e.code];
       if (hid) {
         e.preventDefault();

@@ -268,7 +268,7 @@ public sealed class GpdControllerService
             {
                 return (null, $"读取手柄 V2 配置数据流超时 (已读 {offset}/1024B)");
             }
-            if (!GpdV2PacketCodec.IsValidV2Response(inReport))
+            if (!GpdV2PacketCodec.IsValidV2DataPacket(inReport))
             {
                 return (null, $"手柄 V2 配置分片 #{packets} 校验和错误或被拒绝");
             }

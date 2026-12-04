@@ -103,6 +103,12 @@
       "自定义任意锁帧上限 (15-300)": "Set a custom FPS cap (15–300)",
       "不限帧 (0)": "Unlimited (0)",
       "应用锁帧": "Apply Cap",
+      "掌机常用组合快捷键（一键选用）": "Common Handheld Shortcuts (1-Tap)",
+      "Alt + F4 (关闭窗口)": "Alt + F4 (Close App)",
+      "Alt + Tab (切换窗口)": "Alt + Tab (Switch App)",
+      "Win + D (返回桌面)": "Win + D (Desktop)",
+      "Ctrl + Shift + Esc (任务管理)": "Ctrl + Shift + Esc (Task Mgr)",
+      "Win + Alt + B (HDR 开关)": "Win + Alt + B (Toggle HDR)",
 
       // Bottom Gamepad Legend
       "选定": "Select",
