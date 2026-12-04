@@ -8169,5 +8169,92 @@ body[data-theme="liquid-light"] .custom-app-args-inp {
   color: #0f172a;
 }
 
+/* ---------------- Custom RTSS FPS Cap Modal ---------------- */
+.rtss-badge-btn {
+  cursor: pointer;
+  transition: filter 0.14s ease, transform 0.14s ease;
+}
+
+.rtss-badge-btn:hover {
+  filter: brightness(1.12);
+}
+
+.rtss-custom-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rtss-custom-hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-subtile);
+  border: 1px solid var(--border);
+}
+
+.rtss-custom-num-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+}
+
+.rtss-custom-input {
+  width: 78px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 24px;
+  font-weight: 800;
+  text-align: center;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.rtss-custom-input::-webkit-inner-spin-button,
+.rtss-custom-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.rtss-custom-unit {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.rtss-custom-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rtss-custom-chips {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+body.mode-qam .rtss-custom-chips {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+body[data-theme="frost"] .rtss-custom-num-wrap,
+body[data-theme="liquid-light"] .rtss-custom-num-wrap {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+
 
 

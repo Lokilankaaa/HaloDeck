@@ -2175,12 +2175,18 @@
                 <div class="ck-group-row">
                   <div style="display:flex;align-items:center;gap:5px;">
                     <span class="ck-seg-label">RTSS 锁帧</span>
-                    ${!rtssInstalled ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">装 RTSS</button>` : (rtssLimit > 0 ? `<span class="hh-card-badge live">${rtssLimit} FPS</span>` : "")}
+                    ${!rtssInstalled
+                      ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">装 RTSS</button>`
+                      : (rtssLimit > 0 ? `<button class="hh-card-badge live rtss-badge-btn" data-rtss-custom="true" data-focusable="true" title="点击自定义帧率上限">${rtssLimit} FPS</button>` : "")}
                   </div>
                   <div class="seg-group compact">
-                    ${[0, 40, 45, 60, 90, 116].map((v) => `
+                    ${[0, 40, 60, 90, 116].map((v) => `
                       <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
                     `).join("")}
+                    ${(() => {
+                      const isCustom = rtssLimit > 0 && ![40, 60, 90, 116].includes(rtssLimit);
+                      return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                    })()}
                   </div>
                 </div>
               </div>
@@ -2560,12 +2566,16 @@
                   <span class="bento-ctrl-title">RTSS 锁帧</span>
                   ${!rtssInstalled
                     ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">安装 RTSS ▸</button>`
-                    : `<span class="hh-card-badge ${rtssLimit > 0 ? "live" : ""}">${rtssLimit > 0 ? `${rtssLimit} FPS` : "不限帧"}</span>`}
+                    : `<button class="hh-card-badge ${rtssLimit > 0 ? "live" : ""} rtss-badge-btn" data-rtss-custom="true" data-focusable="true" title="点击自定义帧率上限">${rtssLimit > 0 ? `${rtssLimit} FPS` : "不限帧"}</button>`}
                 </div>
                 <div class="seg-group compact">
                   ${[0, 40, 45, 60, 90, 116].map((v) => `
                     <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
                   `).join("")}
+                  ${(() => {
+                    const isCustom = rtssLimit > 0 && ![40, 45, 60, 90, 116].includes(rtssLimit);
+                    return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                  })()}
                 </div>
               </div>
 
@@ -5025,9 +5035,13 @@
                 ${!rtssInstalled ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">安装</button>` : ""}
               </div>
               <div class="seg-group compact">
-                ${[0, 40, 45, 60, 90, 116].map((v) => `
+                ${[0, 40, 60, 90, 116].map((v) => `
                   <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
                 `).join("")}
+                ${(() => {
+                  const isCustom = rtssLimit > 0 && ![40, 60, 90, 116].includes(rtssLimit);
+                  return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                })()}
               </div>
             </div>
 
@@ -7437,6 +7451,12 @@
       });
     });
 
+    document.querySelectorAll("[data-rtss-custom]").forEach((el) => {
+      el.addEventListener("click", () => {
+        openCustomRtssModal();
+      });
+    });
+
     document.querySelectorAll("[data-rtss-install]").forEach((el) => {
       el.addEventListener("click", async () => {
         const sysNow = state.snapshot?.systemControl || {};
@@ -9576,6 +9596,119 @@
       render();
       if (refreshModal) renderAppUpdateModalBody();
     }
+  }
+
+  function openCustomRtssModal() {
+    const modal = document.getElementById("modalBackdrop");
+    if (!modal) return;
+    const sysNow = state.snapshot?.systemControl || {};
+    const curRaw = Number(sysNow.rtssFpsLimit ?? state.snapshot?.settings?.rtssFpsLimit ?? 0);
+    let val = curRaw >= 15 && curRaw <= 300 ? curRaw : 60;
+
+    const applyLimit = async (targetLimit) => {
+      const lim = targetLimit <= 0 ? 0 : Math.min(300, Math.max(15, Math.round(targetLimit)));
+      if (lim > 0 && sysNow.rtssInstalled && !sysNow.rtssRunning) {
+        showToast("正在自动启动 RTSS 并应用全局锁帧...", "info");
+      }
+      try {
+        const res = await rpc("setRtssFpsLimit", { limit: lim, allowInstall: false });
+        showToast(
+          res?.message || (lim > 0 ? `已开启 RTSS 全局锁帧：${lim} FPS` : "已关闭 RTSS 全局锁帧"),
+          res?.ok ? "success" : "warn"
+        );
+        if (res?.ok) {
+          modal.classList.add("hidden");
+          applySpatialFocus();
+        }
+      } catch (err) {
+        showToast(err.message || "设置 RTSS 锁帧失败", "error");
+      }
+    };
+
+    const quickList = [30, 36, 40, 45, 48, 50, 60, 72, 75, 80, 90, 100, 116, 120, 144];
+
+    document.getElementById("modalTitle").textContent = "自定义 RTSS 锁帧";
+    document.getElementById("modalSubtitle").textContent = "输入或拖动 15–300 FPS 任意上限，通过 RTSS 实时写入全局配置，无需重启游戏";
+    const body = document.getElementById("modalBody");
+    body.innerHTML = `
+      <div class="rtss-custom-modal">
+        <div class="rtss-custom-hero">
+          <button id="btnRtssDec5" class="step-btn" data-focusable="true">−5</button>
+          <button id="btnRtssDec1" class="step-btn" data-focusable="true">−1</button>
+          <div class="rtss-custom-num-wrap">
+            <input id="inpRtssCustomVal" class="rtss-custom-input" type="number" min="15" max="300" step="1" value="${val}" />
+            <span class="rtss-custom-unit">FPS</span>
+          </div>
+          <button id="btnRtssInc1" class="step-btn" data-focusable="true">+1</button>
+          <button id="btnRtssInc5" class="step-btn" data-focusable="true">+5</button>
+        </div>
+
+        <div class="rtss-custom-slider-wrap">
+          <span>15</span>
+          <input id="rngRtssCustomVal" class="hh-range" type="range" min="15" max="300" step="1" value="${val}" style="flex:1;" />
+          <span>300</span>
+        </div>
+
+        <div class="rtss-custom-chips">
+          ${quickList.map((n) => `
+            <button class="pill-btn small ${val === n ? "active" : ""}" data-rtss-chip="${n}" data-focusable="true">${n}</button>
+          `).join("")}
+        </div>
+
+        <div class="custom-app-modal-foot">
+          <button id="btnRtssUnlimited" class="btn btn-sm" data-focusable="true">不限帧 (0)</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="btnRtssCancel" class="btn btn-sm" data-focusable="true">取消</button>
+            <button id="btnRtssApply" class="btn btn-sm btn-primary" data-focusable="true">应用锁帧</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const inp = body.querySelector("#inpRtssCustomVal");
+    const rng = body.querySelector("#rngRtssCustomVal");
+    const syncUi = (next, updateInput = true) => {
+      val = Math.min(300, Math.max(15, Math.round(next)));
+      if (updateInput && inp) inp.value = String(val);
+      if (rng) rng.value = String(val);
+      body.querySelectorAll("[data-rtss-chip]").forEach((c) => {
+        c.classList.toggle("active", Number(c.dataset.rtssChip) === val);
+      });
+    };
+
+    body.querySelector("#btnRtssDec5")?.addEventListener("click", () => syncUi(val - 5));
+    body.querySelector("#btnRtssDec1")?.addEventListener("click", () => syncUi(val - 1));
+    body.querySelector("#btnRtssInc1")?.addEventListener("click", () => syncUi(val + 1));
+    body.querySelector("#btnRtssInc5")?.addEventListener("click", () => syncUi(val + 5));
+    rng?.addEventListener("input", () => syncUi(Number(rng.value)));
+    inp?.addEventListener("input", () => {
+      const parsed = Number(inp.value);
+      if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 300) {
+        syncUi(parsed, false);
+      }
+    });
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const parsed = Number(inp.value);
+        applyLimit(Number.isFinite(parsed) && parsed > 0 ? parsed : val);
+      }
+    });
+    body.querySelectorAll("[data-rtss-chip]").forEach((c) => {
+      c.addEventListener("click", () => syncUi(Number(c.dataset.rtssChip)));
+    });
+    body.querySelector("#btnRtssUnlimited")?.addEventListener("click", () => applyLimit(0));
+    body.querySelector("#btnRtssCancel")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      applySpatialFocus();
+    });
+    body.querySelector("#btnRtssApply")?.addEventListener("click", () => {
+      const parsed = Number(inp?.value);
+      applyLimit(Number.isFinite(parsed) && parsed >= 15 ? parsed : val);
+    });
+
+    localizeSubtree(modal);
+    modal.classList.remove("hidden");
   }
 
   function openCustomActionsModal() {

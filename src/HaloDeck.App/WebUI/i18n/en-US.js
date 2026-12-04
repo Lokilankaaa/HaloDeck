@@ -97,6 +97,12 @@
       "请先选择或填写程序路径": "Please choose or enter a program path first",
       "已启动自定义程序": "Launched custom app",
       "已启动程序": "Launched program",
+      "自定义 RTSS 锁帧": "Custom RTSS FPS Cap",
+      "输入或拖动 15–300 FPS 任意上限，通过 RTSS 实时写入全局配置，无需重启游戏": "Enter or drag any cap from 15 to 300 FPS. Applied live to RTSS global profile without restarting games.",
+      "点击自定义帧率上限": "Click to set a custom FPS cap",
+      "自定义任意锁帧上限 (15-300)": "Set a custom FPS cap (15–300)",
+      "不限帧 (0)": "Unlimited (0)",
+      "应用锁帧": "Apply Cap",
 
       // Bottom Gamepad Legend
       "选定": "Select",
