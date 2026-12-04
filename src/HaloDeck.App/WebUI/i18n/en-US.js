@@ -67,6 +67,13 @@
       "诊断详情": "Diagnostics",
       "关闭 [B]": "Close [B]",
       "关闭侧栏": "Close Sidebar",
+      "运行只读探针": "Run Read-Only Probe",
+      "多机型硬件只读探针（零写入）": "Multi-Model Read-Only Hardware Probe (Zero-Write)",
+      "安全探测主板 DMI、EC 芯片 ID / 风扇转速（Win Max 2 / Win Mini / Win 4 等）与手柄 HID V1/V2 协议，绝不改写任何硬件寄存器": "Safely probes DMI board, EC Chip ID / RPM (Win Max 2 / Win Mini / Win 4, etc.), and GPD HID V1/V2 without writing any hardware registers",
+      "多机型硬件只读适配探针": "Read-Only Hardware Compatibility Probe",
+      "Zero-Write 只读安全采集：绝不向 EC 或手柄 Flash 写入任何字节": "Zero-Write safe probe: never writes a single byte to EC or controller Flash",
+      "重新探测": "Re-Probe",
+      "一键复制探针报告 (提交 GitHub Issue)": "Copy Probe Report (for GitHub Issue)",
 
       // RTSS Limiter, Task Manager & Custom Quick Apps
       "RTSS 锁帧": "RTSS FPS Cap",

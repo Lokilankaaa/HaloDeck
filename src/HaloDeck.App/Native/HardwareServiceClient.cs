@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using HaloDeck.Core.Models;
+using HaloDeck.Core.Services;
 
 namespace HaloDeck.App.Native;
 
@@ -131,6 +132,63 @@ public sealed class HardwareServiceClient
         var res = SendPipeRequest(new { op = "set_gpd_service", paused });
         ApplyControlStatus(res.Status);
         return (res.Ok, res.Error, _cachedStatus);
+    }
+
+    public HardwareEcProbeSnapshot ProbeReadOnlyEc(GpdBoardEcSpec? expectedSpec)
+    {
+        var fallback = new HardwareEcProbeSnapshot
+        {
+            ZeroWriteGuaranteed = true,
+            ControlLevel = expectedSpec?.ControlLevel.ToString() ?? nameof(GpdEcControlLevel.Unsupported),
+            MatchedModelId = expectedSpec?.ModelId ?? string.Empty,
+            MatchedModelName = expectedSpec?.DisplayName ?? string.Empty,
+            EcFamily = expectedSpec?.EcFamily.ToString() ?? nameof(GpdEcFamily.Unknown),
+            LpcIoSlot = expectedSpec?.LpcIoSlot ?? -1,
+            Ports = expectedSpec is null ? string.Empty : $"0x{expectedSpec.AddrPort:X2}/0x{expectedSpec.DataPort:X2}",
+            ManualEnableRegHex = expectedSpec is null ? string.Empty : $"0x{expectedSpec.ManualEnableReg:X4}",
+            PwmWriteRegHex = expectedSpec is null ? string.Empty : $"0x{expectedSpec.PwmWriteReg:X4}",
+            PwmMax = expectedSpec?.PwmMax ?? 0
+        };
+
+        try
+        {
+            using var client = new NamedPipeClientStream(".", PawnIoHardwareDaemon.PipeName, PipeDirection.InOut, PipeOptions.None);
+            client.Connect(450);
+
+            using var writer = new StreamWriter(client, Encoding.UTF8, leaveOpen: true) { AutoFlush = true };
+            using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
+
+            writer.WriteLine(JsonSerializer.Serialize(new { op = "probe_hardware" }, JsonOpts));
+            string? line = reader.ReadLine();
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                fallback.Note = "硬件服务未返回 EC 探针数据。";
+                return fallback;
+            }
+
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            bool ok = root.TryGetProperty("ok", out var okProp) && okProp.GetBoolean();
+            if (ok && root.TryGetProperty("probe", out var probeProp))
+            {
+                var parsed = JsonSerializer.Deserialize<HardwareEcProbeSnapshot>(probeProp.GetRawText(), JsonOpts);
+                if (parsed is not null)
+                {
+                    return parsed;
+                }
+            }
+
+            string err = root.TryGetProperty("error", out var errProp) ? (errProp.GetString() ?? "") : "";
+            fallback.Note = err.Contains("Unknown op", StringComparison.OrdinalIgnoreCase)
+                ? "当前运行的 HaloDeckHardwareSvc 为旧版协议（v5），点击「重新启用/升级硬件服务」至 v6 即可启用 EC 只读探针。"
+                : (string.IsNullOrWhiteSpace(err) ? "未能读取 EC 只读探针。" : err);
+            return fallback;
+        }
+        catch (Exception ex)
+        {
+            fallback.Note = $"硬件服务未运行或未响应，已跳过 EC 只读探测（{ex.Message}）。";
+            return fallback;
+        }
     }
 
     private void ApplyControlStatus(HardwareDaemonStatus? next)

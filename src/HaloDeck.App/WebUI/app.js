@@ -3595,7 +3595,8 @@
           </div>
           <p class="compat-fallback-copy">当前机型（${esc(displayModel)}）暂未接入厂商背键协议，超分 / 功耗 / 悬浮窗 / 陀螺仪 / 侧栏与插件均可正常使用。</p>
           <div class="compat-fallback-actions">
-            <button id="btnCopyCompatDiag" class="btn btn-sm btn-primary" data-focusable="true">复制诊断帮助适配</button>
+            <button class="btn btn-sm btn-primary" data-run-hw-probe="true" data-focusable="true">运行只读探针</button>
+            <button id="btnCopyCompatDiag" class="btn btn-sm" data-focusable="true">复制诊断帮助适配</button>
             <button id="btnReadGpd" class="btn btn-sm" data-focusable="true" ${state.gpdSaving ? "disabled" : ""}>仍尝试读取 GPD V2</button>
           </div>
         </div>
@@ -4152,6 +4153,13 @@
             <button id="btnCopyFullDiag" class="btn btn-sm btn-primary" data-focusable="true">一键复制完整诊断信息</button>
           </div>
           <div class="cw-group">
+            <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">多机型硬件只读探针（零写入）</span>
+                <span class="cw-row-sub">安全探测主板 DMI、EC 芯片 ID / 风扇转速（Win Max 2 / Win Mini / Win 4 等）与手柄 HID V1/V2 协议，绝不改写任何硬件寄存器</span>
+              </div>
+              <button class="btn btn-sm btn-primary" data-run-hw-probe="true" data-focusable="true">运行只读探针</button>
+            </div>
             <div class="cw-row" style="min-height:44px;padding:8px 12px;">
               <div class="cw-row-copy">
                 <span class="cw-row-title">5 秒实体按键信号抓包</span>
@@ -8086,6 +8094,10 @@
       }
     });
 
+    document.querySelectorAll("[data-run-hw-probe]").forEach((el) => {
+      el.addEventListener("click", () => openHardwareCompatProbeModal());
+    });
+
     document.getElementById("btnCopyCompatDiag")?.addEventListener("click", async () => {
       try {
         const report = await fetchSanitizedDiagnosticReport();
@@ -9878,6 +9890,71 @@
 
     renderBody();
     modal.classList.remove("hidden");
+  }
+
+  async function openHardwareCompatProbeModal() {
+    const modal = document.getElementById("modalBackdrop");
+    if (!modal) return;
+    document.getElementById("modalTitle").textContent = "多机型硬件只读适配探针";
+    document.getElementById("modalSubtitle").textContent = "Zero-Write 只读安全采集：绝不向 EC 或手柄 Flash 写入任何字节";
+    const body = document.getElementById("modalBody");
+    body.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-secondary);">正在执行只读硬件探针（DMI / EC / HID / SMU / IMU）...</div>`;
+    modal.classList.remove("hidden");
+
+    try {
+      const res = await rpc("runHardwareCompatProbe", {});
+      const p = res?.probe || {};
+      const ec = p.ecProbe || {};
+      const hids = Array.isArray(p.hidDevices) ? p.hidDevices : [];
+      const report = res?.report || "";
+
+      const ecBadge = ec.readSucceeded
+        ? `Chip ${ec.superIoChipIdHex || "--"} · ${ec.observedRpm ?? 0} RPM`
+        : (ec.matchedModelId ? `已匹配 ${ec.matchedModelId}` : "未收录主板");
+      const hidBadge = hids.length > 0
+        ? hids.map((h) => `${h.pidHex}`).filter((v, i, a) => a.indexOf(v) === i).join(", ")
+        : "未检测到 2F24";
+
+      body.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;">
+          <div class="mon-smu-pill" style="text-align:left;padding:8px 10px;">
+            <span>主板 DMI / 版本</span>
+            <strong>${esc(p.dmiBaseBoardProduct || p.dmiProductName || "--")} ${p.dmiBaseBoardVersion ? `(${esc(p.dmiBaseBoardVersion)})` : ""}</strong>
+          </div>
+          <div class="mon-smu-pill" style="text-align:left;padding:8px 10px;">
+            <span>EC 只读探测 (${esc(ec.controlLevel || "Unsupported")})</span>
+            <strong>${esc(ecBadge)}</strong>
+          </div>
+          <div class="mon-smu-pill" style="text-align:left;padding:8px 10px;">
+            <span>GPD 手柄 HID (VID_2F24)</span>
+            <strong>${esc(hidBadge)}</strong>
+          </div>
+          <div class="mon-smu-pill" style="text-align:left;padding:8px 10px;">
+            <span>SMU / 陀螺仪 IMU</span>
+            <strong>SMU ${p.smuReady ? "就绪" : "未就绪"} · IMU ${p.gyroSensorAvailable ? "可用" : "无"}</strong>
+          </div>
+        </div>
+        ${ec.note ? `<div class="bios-fan-note" style="margin-bottom:10px;">${esc(ec.note)}</div>` : ""}
+        <pre class="code-block" style="max-height:240px;overflow:auto;white-space:pre-wrap;font-size:11.5px;user-select:text;">${esc(report)}</pre>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+          <button id="btnProbeReRun" class="btn btn-sm" data-focusable="true">重新探测</button>
+          <button id="btnProbeCopyReport" class="btn btn-sm btn-primary" data-focusable="true">一键复制探针报告 (提交 GitHub Issue)</button>
+        </div>
+      `;
+
+      body.querySelector("#btnProbeReRun")?.addEventListener("click", () => openHardwareCompatProbeModal());
+      body.querySelector("#btnProbeCopyReport")?.addEventListener("click", async () => {
+        try {
+          await copyTextToClipboard(report);
+          showToast("已复制只读硬件探针报告，欢迎贴到 GitHub Issues 帮助适配本机型！", "success");
+        } catch (err) {
+          showToast(`复制失败：${err.message || err}`, "error");
+        }
+      });
+      localizeSubtree(modal);
+    } catch (err) {
+      body.innerHTML = `<div style="padding:14px;color:#f87171;">探针运行失败：${esc(err?.message || String(err))}</div>`;
+    }
   }
 
   function openAppUpdateModal() {

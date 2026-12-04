@@ -50,7 +50,7 @@ public sealed class HardwareDaemonStatus
 /// </summary>
 public sealed class PawnIoHardwareDaemon : ServiceBase
 {
-    public const int CurrentDaemonVersion = 5;
+    public const int CurrentDaemonVersion = 6;
     public const string WindowsServiceName = "HaloDeckHardwareSvc";
     public const string PipeName = "HaloDeck.Hardware.v1";
 
@@ -740,6 +740,21 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 }
             }
 
+            case "probe_hardware":
+            {
+                lock (_hwLock)
+                {
+                    TryEnsurePawnIoReadyLocked();
+                    var probe = RunReadOnlyEcProbeLocked();
+                    return new
+                    {
+                        ok = true,
+                        error = string.Empty,
+                        probe
+                    };
+                }
+            }
+
             default:
                 return new { ok = false, error = $"Unknown op: {op}" };
         }
@@ -1082,13 +1097,190 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         _pawnExecute(_ecHandle, "ioctl_superio_outb", inBuf, 2, Array.Empty<ulong>(), 0, out _);
     }
 
-    private byte SuperIoIn(byte reg)
+    private byte SuperIoIn(byte reg) => SuperIoInFromHandle(_ecHandle, reg);
+
+    private void SuperIoOutFromHandle(nint handle, byte reg, byte val)
     {
-        if (_pawnExecute is null || _ecHandle == 0) return 0;
+        if (_pawnExecute is null || handle == 0) return;
+        var inBuf = new ulong[] { reg, val };
+        _pawnExecute(handle, "ioctl_superio_outb", inBuf, 2, Array.Empty<ulong>(), 0, out _);
+    }
+
+    private byte SuperIoInFromHandle(nint handle, byte reg)
+    {
+        if (_pawnExecute is null || handle == 0) return 0;
         var inBuf = new ulong[] { reg };
         var outBuf = new ulong[1];
-        int hr = _pawnExecute(_ecHandle, "ioctl_superio_inb", inBuf, 1, outBuf, 1, out _);
+        int hr = _pawnExecute(handle, "ioctl_superio_inb", inBuf, 1, outBuf, 1, out _);
         return hr >= 0 ? (byte)(outBuf[0] & 0xFF) : (byte)0;
+    }
+
+    private byte EcReadByteFromHandle(nint handle, ushort offset)
+    {
+        if (_pawnExecute is null || handle == 0) return 0;
+        SuperIoOutFromHandle(handle, 0x2E, 0x11);
+        SuperIoOutFromHandle(handle, 0x2F, (byte)(offset >> 8));
+        SuperIoOutFromHandle(handle, 0x2E, 0x10);
+        SuperIoOutFromHandle(handle, 0x2F, (byte)(offset & 0xFF));
+        SuperIoOutFromHandle(handle, 0x2E, 0x12);
+        return SuperIoInFromHandle(handle, 0x2F);
+    }
+
+    private static (string Mfg, string Prod, string Board, string BoardVer, string BiosVer) ReadDmiBiosDetails()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            return (
+                (key?.GetValue("SystemManufacturer") as string ?? "").Trim(),
+                (key?.GetValue("SystemProductName") as string ?? "").Trim(),
+                (key?.GetValue("BaseBoardProduct") as string ?? "").Trim(),
+                (key?.GetValue("BaseBoardVersion") as string ?? "").Trim(),
+                (key?.GetValue("BIOSVersion") as string ?? "").Trim()
+            );
+        }
+        catch
+        {
+            return ("", "", "", "", "");
+        }
+    }
+
+    /// <summary>
+    /// Strictly zero-write SuperIO / ECRAM diagnostic probe for GPD handheld models catalogued from
+    /// upstream Linux drivers/hwmon/gpd-fan.c. Never writes any byte to ECRAM and never unlocks fan control
+    /// on unverified boards.
+    /// </summary>
+    private HardwareEcProbeSnapshot RunReadOnlyEcProbeLocked()
+    {
+        var (mfg, prod, board, boardVer, _) = ReadDmiBiosDetails();
+        var spec = GpdBoardHardwareCatalog.Match(mfg, prod, board, boardVer);
+        var snap = new HardwareEcProbeSnapshot
+        {
+            ZeroWriteGuaranteed = true
+        };
+
+        if (spec is null)
+        {
+            snap.ControlLevel = nameof(GpdEcControlLevel.Unsupported);
+            snap.Note = "当前主板尚未收录于 GPD EC 机型表，已跳过 EC 端口访问（纯 DMI/HID/SMU 诊断安全收集完成）。";
+            return snap;
+        }
+
+        snap.ControlLevel = spec.ControlLevel.ToString();
+        snap.MatchedModelId = spec.ModelId;
+        snap.MatchedModelName = spec.DisplayName;
+        snap.EcFamily = spec.EcFamily.ToString();
+        snap.LpcIoSlot = spec.LpcIoSlot;
+        snap.Ports = $"0x{spec.AddrPort:X2}/0x{spec.DataPort:X2}";
+        snap.ManualEnableRegHex = $"0x{spec.ManualEnableReg:X4}";
+        snap.PwmWriteRegHex = $"0x{spec.PwmWriteReg:X4}";
+        snap.PwmMax = spec.PwmMax;
+
+        if (!_pawnIoInstalled || _pawnOpen is null || _pawnLoad is null || _pawnExecute is null || _pawnClose is null)
+        {
+            snap.Note = "PawnIO 驱动未就绪，未能执行 EC 只读探测。";
+            return snap;
+        }
+
+        nint probeHandle = 0;
+        bool ownHandle = false;
+        try
+        {
+            if (spec.ControlLevel == GpdEcControlLevel.VerifiedReadWrite && _ecReady && _ecHandle != 0)
+            {
+                probeHandle = _ecHandle;
+            }
+            else
+            {
+                string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "PawnIO", "LpcIO.bin");
+                if (!File.Exists(lpcPath))
+                {
+                    snap.Note = "未找到 LpcIO.bin 模块，跳过 EC 只读探测。";
+                    return snap;
+                }
+
+                byte[] lpcBlob = File.ReadAllBytes(lpcPath);
+                int hr = _pawnOpen(out probeHandle);
+                if (hr < 0 || probeHandle == 0)
+                {
+                    snap.Note = FormatPawnIoOpenError("EC-Probe", hr);
+                    return snap;
+                }
+                ownHandle = true;
+
+                hr = _pawnLoad(probeHandle, lpcBlob, (nuint)lpcBlob.Length);
+                if (hr < 0)
+                {
+                    snap.Note = $"加载 LpcIO.bin 失败 (0x{hr:X8})";
+                    return snap;
+                }
+            }
+
+            snap.Attempted = true;
+            WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
+            {
+                if (ownHandle)
+                {
+                    var slotBuf = new ulong[] { (ulong)spec.LpcIoSlot };
+                    int rc = _pawnExecute(probeHandle, "ioctl_select_slot", slotBuf, 1, Array.Empty<ulong>(), 0, out _);
+                    if (rc < 0)
+                    {
+                        snap.Note = $"LpcIO 选择端口槽位 {spec.LpcIoSlot} ({snap.Ports}) 失败 (0x{rc:X8})";
+                        return;
+                    }
+                }
+
+                // Read SuperIO Chip ID (standard registers 0x20 / 0x21 — pure read-only)
+                byte chipHi = SuperIoInFromHandle(probeHandle, 0x20);
+                byte chipLo = SuperIoInFromHandle(probeHandle, 0x21);
+                snap.SuperIoChipIdHex = $"0x{chipHi:X2}{chipLo:X2}";
+
+                // Read RPM 16-bit big-endian pair (pure read-only)
+                byte rpmHi = EcReadByteFromHandle(probeHandle, spec.RpmReg);
+                byte rpmLo = EcReadByteFromHandle(probeHandle, (ushort)(spec.RpmReg + 1));
+                int rawRpm = (rpmHi << 8) | rpmLo;
+                snap.RpmRawHex = $"0x{rpmHi:X2}{rpmLo:X2}";
+                snap.ObservedRpm = rawRpm is >= 0 and <= 15000 ? rawRpm : 0;
+
+                // Read manual-control / PWM registers (pure read-only)
+                byte manualVal = EcReadByteFromHandle(probeHandle, spec.ManualEnableReg);
+                byte pwmVal = EcReadByteFromHandle(probeHandle, spec.PwmWriteReg);
+                snap.ManualEnableValHex = $"0x{manualVal:X2}";
+                snap.PwmWriteValHex = $"0x{pwmVal:X2}";
+                if (spec.DualFan)
+                {
+                    byte pwm2Val = EcReadByteFromHandle(probeHandle, (ushort)(spec.PwmWriteReg + 1));
+                    snap.PwmWrite2ValHex = $"0x{pwm2Val:X2}";
+                }
+
+                if (spec.HasWm2PwmCtrRegs)
+                {
+                    // On Win Max 2 / Win 4 (7840U+), report 0x1841..0x1843 read-only without writing 0xB8!
+                    byte c0 = EcReadByteFromHandle(probeHandle, 0x1841);
+                    byte c1 = EcReadByteFromHandle(probeHandle, 0x1842);
+                    byte c2 = EcReadByteFromHandle(probeHandle, 0x1843);
+                    snap.Wm2PwmCtrHex = $"0x{c0:X2},0x{c1:X2},0x{c2:X2}";
+                }
+
+                snap.ReadSucceeded = true;
+                snap.Note = spec.ControlLevel == GpdEcControlLevel.VerifiedReadWrite
+                    ? "已验证主板（支持完整读写温控）；本次探针仅执行只读采样。"
+                    : "只读探针采样成功（零写入保障，BIOS 自动温控未受任何影响）。欢迎提交本报告以验证并解锁正式温控。";
+            });
+        }
+        catch (Exception ex)
+        {
+            snap.Note = $"EC 只读探针异常: {ex.Message}";
+        }
+        finally
+        {
+            if (ownHandle && probeHandle != 0)
+            {
+                try { _pawnClose(probeHandle); } catch { }
+            }
+        }
+
+        return snap;
     }
 
     private static void WithNamedMutex(string name, Action action)
