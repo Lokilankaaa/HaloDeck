@@ -90,7 +90,7 @@ public sealed class HaloDeckV035Tests
 
         Assert.True(GpdV2PacketCodec.VerifyChecksum(buf));
 
-        // Verify R4 normalized modifiers-first order and wrapper hold timings (130ms / 15ms delay)
+        // Verify R4 normalized modifiers-first order and wrapper hold timings (240ms / 40ms delay / 140ms main hold)
         int r4SlotBase = GpdV2PacketCodec.HeaderSize + 180 * 2;
         ushort slot0Code = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(r4SlotBase, 2));
         ushort slot0Delay = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(r4SlotBase + 2, 2));
@@ -101,10 +101,10 @@ public sealed class HaloDeckV035Tests
 
         Assert.Equal((ushort)0x00E1, slot0Code);
         Assert.Equal((ushort)0, slot0Delay);
-        Assert.Equal((ushort)130, slot0Hold);
+        Assert.Equal((ushort)240, slot0Hold);
         Assert.Equal((ushort)0x0012, slot2Code);
-        Assert.Equal((ushort)15, slot2Delay);
-        Assert.Equal((ushort)95, slot2Hold);
+        Assert.Equal((ushort)40, slot2Delay);
+        Assert.Equal((ushort)140, slot2Hold);
 
         var decoded = GpdV2PacketCodec.Decode(buf, "1.6", "2.0");
         Assert.Equal(2, decoded.L4Mode);

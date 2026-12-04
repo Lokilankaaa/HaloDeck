@@ -81,6 +81,7 @@ public sealed class SystemControlState
     public bool WifiRadioOff { get; set; }
     public bool RtssInstalled { get; set; }
     public bool RtssRunning { get; set; }
+    public int RtssFpsLimit { get; set; }
     public string ActiveOverlayBackend { get; set; } = "native";
 
     // PawnIO Hardware Daemon Status (Strix Halo TDP + GPD Dual-Fan EC)
@@ -325,18 +326,21 @@ public sealed class SystemControlService : IDisposable
             throw new InvalidOperationException($"当前分辨率 {dm.dmPelsWidth}x{dm.dmPelsHeight} 不支持 {targetHz}Hz。");
         }
 
-        if (TryQueryPrimaryCcdRefreshState(out uint flagsNow, out var tRateNow, out var vSyncNow) &&
-            (flagsNow & DisplayConfigPathBoostRefreshRate) != 0)
+        // Prefer CCD SetDisplayConfig with SdcVirtualRefreshRateAware first so Windows 11 switches
+        // the virtual refresh rate (48/60/75/100/120Hz) WITHOUT resetting the panel's physical VRR/FreeSync timing.
+        if (ApplyCcdBoostRefreshRate(enableBoost: false, targetHz) == 0 &&
+            TryQueryPrimaryCcdRefreshState(out uint flagsAfter, out var tRateAfter, out var vSyncAfter))
         {
-            var resolvedNow = DisplayRefreshModeResolver.ResolveFromCcd(
-                flagsNow, tRateNow.Numerator, tRateNow.Denominator, vSyncNow.Numerator, vSyncNow.Denominator, (int)dm.dmDisplayFrequency);
-            if (resolvedNow.RefreshRateHz == targetHz && ApplyCcdBoostRefreshRate(enableBoost: false, targetHz) == 0)
+            var resolvedAfter = DisplayRefreshModeResolver.ResolveFromCcd(
+                flagsAfter, tRateAfter.Numerator, tRateAfter.Denominator, vSyncAfter.Numerator, vSyncAfter.Denominator, targetHz);
+            if (!resolvedAfter.IsDynamicRefreshRate && Math.Abs(resolvedAfter.RefreshRateHz - targetHz) <= 1)
             {
                 InvalidateDisplayCache();
                 return GetState();
             }
         }
 
+        // Fallback to legacy ChangeDisplaySettingsEx only on non-VRR monitors or timings that require physical mode switch
         dm.dmDisplayFrequency = (uint)targetHz;
         dm.dmFields = DmDisplayFrequency;
         ApplyDisplayMode(devName, ref dm);
@@ -795,6 +799,14 @@ public sealed class SystemControlService : IDisposable
                 state.RefreshRateHz = (int)dm.dmDisplayFrequency;
                 state.BaseRefreshRateHz = (int)dm.dmDisplayFrequency;
                 state.IsDynamicRefreshRate = false;
+            }
+
+            if (state.RefreshRateHz >= 30 && !rates.Contains(state.RefreshRateHz))
+            {
+                rates = rates.ToList();
+                rates.Add(state.RefreshRateHz);
+                rates.Sort();
+                state.SupportedRefreshRates = rates;
             }
 
             state.DynamicCeilingHz = DisplayRefreshModeResolver.ResolveDynamicCeilingHz(

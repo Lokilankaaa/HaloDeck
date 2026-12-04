@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using HaloDeck.Core.Config;
 using HaloDeck.Core.Services;
 using Microsoft.Win32;
 
@@ -13,6 +15,7 @@ public sealed class FrozenGameRecord
     public string GameName { get; set; } = string.Empty;
     public string ProcessName { get; set; } = string.Empty;
     public DateTime FrozenAtUtc { get; set; }
+    public long ProcessStartTicksUtc { get; set; }
 }
 
 /// <summary>
@@ -39,6 +42,23 @@ public sealed class HandheldToolboxService : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<int, FrozenGameRecord> _frozenProcesses = new();
+    private readonly string _frozenStatePath;
+
+    public HandheldToolboxService()
+    {
+        _frozenStatePath = Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "frozen-games.json");
+        LoadPersistedFrozenGames();
+    }
+
+    public bool IsPidFrozen(int pid)
+    {
+        if (pid <= 0) return false;
+        lock (_lock)
+        {
+            if (_frozenProcesses.ContainsKey(pid)) return true;
+        }
+        return false;
+    }
 
     public IReadOnlyList<FrozenGameRecord> GetFrozenGames()
     {
@@ -102,6 +122,8 @@ public sealed class HandheldToolboxService : IDisposable
 
     public string ToggleGameFridge(int pid, string gameName, bool hasAntiCheat)
     {
+        int restoredPid = 0;
+        string resultMsg;
         lock (_lock)
         {
             PruneExitedLocked();
@@ -110,80 +132,112 @@ public sealed class HandheldToolboxService : IDisposable
             {
                 ResumeSingleProcessLocked(pid, existing.ProcessName);
                 _frozenProcesses.Remove(pid);
-                return $"已解冻恢复「{existing.GameName}」继续运行";
+                SavePersistedFrozenGamesLocked();
+                restoredPid = pid;
+                resultMsg = $"已解冻恢复「{existing.GameName}」继续运行";
             }
-
-            // If user clicked fridge with pid=0 while a frozen game exists, resume the most recent frozen game
-            if (pid <= 0 && _frozenProcesses.Count > 0)
+            else if (pid > 0 && IsProcessEffectivelySuspended(pid))
             {
+                // Process is suspended (e.g. survived restart or sleep) even if not tracked in memory -> always thaw, never double-suspend
+                string procNameSuspended = TryGetProcessName(pid) ?? gameName;
+                ResumeSingleProcessLocked(pid, procNameSuspended);
+                _frozenProcesses.Remove(pid);
+                SavePersistedFrozenGamesLocked();
+                restoredPid = pid;
+                resultMsg = $"已解冻恢复「{gameName}」继续运行";
+            }
+            else if (_frozenProcesses.Count > 0 && (pid <= 0 || pid == Environment.ProcessId))
+            {
+                // If user clicked fridge with no foreground game (e.g. minimized after sleep) while a frozen game exists, resume it
                 var first = _frozenProcesses.Values.First();
                 ResumeSingleProcessLocked(first.Pid, first.ProcessName);
                 _frozenProcesses.Remove(first.Pid);
-                return $"已解冻恢复「{first.GameName}」继续运行";
+                SavePersistedFrozenGamesLocked();
+                restoredPid = first.Pid;
+                resultMsg = $"已解冻恢复「{first.GameName}」继续运行";
             }
-
-            if (pid <= 0 || pid == Environment.ProcessId)
+            else
             {
-                throw new InvalidOperationException("当前未检测到可冻结的运行中游戏进程。");
-            }
-
-            if (hasAntiCheat)
-            {
-                throw new InvalidOperationException("检测到反作弊保护，已禁用「游戏冰箱」挂起进程以防掉线或封禁。");
-            }
-
-            using var proc = Process.GetProcessById(pid);
-            string procName = proc.ProcessName;
-            if (IsProtectedSystemProcess(procName))
-            {
-                throw new InvalidOperationException($"安全保护：拒绝冻结系统进程 {procName}。");
-            }
-
-            nint hProc = OpenProcess(ProcessSuspendResume, false, pid);
-            if (hProc == 0)
-            {
-                throw new InvalidOperationException($"无法获取进程挂起句柄 (Win32={Marshal.GetLastWin32Error()})。");
-            }
-
-            try
-            {
-                int st = NtSuspendProcess(hProc);
-                if (st < 0)
+                if (pid <= 0 || pid == Environment.ProcessId)
                 {
-                    throw new InvalidOperationException($"挂起游戏进程失败 (NTSTATUS=0x{st:X8})。");
+                    throw new InvalidOperationException("当前未检测到可冻结的运行中游戏进程。");
                 }
-            }
-            finally
-            {
-                CloseHandle(hProc);
-            }
 
-            _frozenProcesses[pid] = new FrozenGameRecord
-            {
-                Pid = pid,
-                GameName = gameName,
-                ProcessName = procName,
-                FrozenAtUtc = DateTime.UtcNow
-            };
-            return $"❄️ 已冻结挂起「{gameName}」（功耗降为 0，再次点击即可秒恢复）";
+                if (hasAntiCheat)
+                {
+                    throw new InvalidOperationException("检测到反作弊保护，已禁用「游戏冰箱」挂起进程以防掉线或封禁。");
+                }
+
+                using var proc = Process.GetProcessById(pid);
+                string procName = proc.ProcessName;
+                if (IsProtectedSystemProcess(procName))
+                {
+                    throw new InvalidOperationException($"安全保护：拒绝冻结系统进程 {procName}。");
+                }
+
+                long startTicks = 0;
+                try { startTicks = proc.StartTime.ToUniversalTime().Ticks; } catch { }
+
+                nint hProc = OpenProcess(ProcessSuspendResume, false, pid);
+                if (hProc == 0)
+                {
+                    throw new InvalidOperationException($"无法获取进程挂起句柄 (Win32={Marshal.GetLastWin32Error()})。");
+                }
+
+                try
+                {
+                    int st = NtSuspendProcess(hProc);
+                    if (st < 0)
+                    {
+                        throw new InvalidOperationException($"挂起游戏进程失败 (NTSTATUS=0x{st:X8})。");
+                    }
+                }
+                finally
+                {
+                    CloseHandle(hProc);
+                }
+
+                _frozenProcesses[pid] = new FrozenGameRecord
+                {
+                    Pid = pid,
+                    GameName = gameName,
+                    ProcessName = procName,
+                    FrozenAtUtc = DateTime.UtcNow,
+                    ProcessStartTicksUtc = startTicks
+                };
+                SavePersistedFrozenGamesLocked();
+                return $"❄️ 已冻结挂起「{gameName}」（功耗降为 0，再次点击即可秒恢复）";
+            }
         }
+
+        // After process is fully resumed and lock is released, asynchronously restore its window if sleep minimized it
+        if (restoredPid > 0)
+        {
+            RestoreResumedGameWindowAsync(restoredPid);
+        }
+        return resultMsg;
     }
 
     public int ResumeAllFrozenProcesses()
     {
-        int count = 0;
+        var resumedPids = new List<int>();
         lock (_lock)
         {
             foreach (var item in _frozenProcesses.Values.ToList())
             {
                 if (ResumeSingleProcessLocked(item.Pid, item.ProcessName))
                 {
-                    count++;
+                    resumedPids.Add(item.Pid);
                 }
             }
             _frozenProcesses.Clear();
+            SavePersistedFrozenGamesLocked();
         }
-        return count;
+        foreach (int pid in resumedPids)
+        {
+            RestoreResumedGameWindowAsync(pid);
+        }
+        return resumedPids.Count;
     }
 
     private static bool ResumeSingleProcessLocked(int pid, string expectedProcessName)
@@ -191,7 +245,8 @@ public sealed class HandheldToolboxService : IDisposable
         try
         {
             using var proc = Process.GetProcessById(pid);
-            if (!string.Equals(proc.ProcessName, expectedProcessName, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(expectedProcessName) &&
+                !string.Equals(proc.ProcessName, expectedProcessName, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -200,7 +255,22 @@ public sealed class HandheldToolboxService : IDisposable
             if (hProc == 0) return false;
             try
             {
-                return NtResumeProcess(hProc) >= 0;
+                bool okAny = false;
+                // NtSuspendProcess is reference-counted; loop up to 8 times if OS Modern Standby/sleep added extra suspend count
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    if (NtResumeProcess(hProc) < 0)
+                    {
+                        break;
+                    }
+                    okAny = true;
+                    if (!IsProcessEffectivelySuspended(pid))
+                    {
+                        break;
+                    }
+                    Thread.Sleep(15);
+                }
+                return okAny;
             }
             finally
             {
@@ -213,8 +283,129 @@ public sealed class HandheldToolboxService : IDisposable
         }
     }
 
+    private static bool IsProcessEffectivelySuspended(int pid)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            if (proc.HasExited) return false;
+            int total = 0;
+            int suspended = 0;
+            foreach (ProcessThread t in proc.Threads)
+            {
+                total++;
+                try
+                {
+                    if (t.ThreadState == System.Diagnostics.ThreadState.Wait &&
+                        t.WaitReason == ThreadWaitReason.Suspended)
+                    {
+                        suspended++;
+                    }
+                }
+                catch { }
+            }
+            return total > 0 && suspended == total;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? TryGetProcessName(int pid)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void RestoreResumedGameWindowAsync(int pid)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Give the resumed process a moment to wake its message pump before restoring if minimized during sleep
+                await Task.Delay(120).ConfigureAwait(false);
+                nint hwnd = Win32Interop.FindMainWindowForProcess(pid);
+                if (hwnd == 0 || !Win32Interop.IsWindow(hwnd)) return;
+                if (Win32Interop.IsIconic(hwnd))
+                {
+                    Win32Interop.ShowWindowAsync(hwnd, Win32Interop.SW_RESTORE);
+                    await Task.Delay(80).ConfigureAwait(false);
+                }
+                Win32Interop.SetForegroundWindow(hwnd);
+            }
+            catch { }
+        });
+    }
+
+    private void LoadPersistedFrozenGames()
+    {
+        lock (_lock)
+        {
+            try
+            {
+                if (!File.Exists(_frozenStatePath)) return;
+                string json = File.ReadAllText(_frozenStatePath);
+                var list = JsonSerializer.Deserialize<List<FrozenGameRecord>>(json);
+                if (list is null) return;
+                foreach (var rec in list)
+                {
+                    if (rec.Pid <= 0 || string.IsNullOrWhiteSpace(rec.ProcessName)) continue;
+                    try
+                    {
+                        using var p = Process.GetProcessById(rec.Pid);
+                        if (p.HasExited) continue;
+                        if (!string.Equals(p.ProcessName, rec.ProcessName, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (rec.ProcessStartTicksUtc > 0)
+                        {
+                            long liveTicks = 0;
+                            try { liveTicks = p.StartTime.ToUniversalTime().Ticks; } catch { }
+                            if (liveTicks > 0 && Math.Abs(liveTicks - rec.ProcessStartTicksUtc) > TimeSpan.FromSeconds(5).Ticks)
+                            {
+                                continue;
+                            }
+                        }
+                        if (IsProcessEffectivelySuspended(rec.Pid))
+                        {
+                            _frozenProcesses[rec.Pid] = rec;
+                        }
+                    }
+                    catch { }
+                }
+                SavePersistedFrozenGamesLocked();
+            }
+            catch { }
+        }
+    }
+
+    private void SavePersistedFrozenGamesLocked()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(_frozenStatePath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            if (_frozenProcesses.Count == 0)
+            {
+                if (File.Exists(_frozenStatePath)) File.Delete(_frozenStatePath);
+                return;
+            }
+            string json = JsonSerializer.Serialize(_frozenProcesses.Values.ToList());
+            File.WriteAllText(_frozenStatePath, json);
+        }
+        catch { }
+    }
+
     private void PruneExitedLocked()
     {
+        bool changed = false;
         foreach (var kv in _frozenProcesses.ToList())
         {
             try
@@ -223,12 +414,18 @@ public sealed class HandheldToolboxService : IDisposable
                 if (p.HasExited || !string.Equals(p.ProcessName, kv.Value.ProcessName, StringComparison.OrdinalIgnoreCase))
                 {
                     _frozenProcesses.Remove(kv.Key);
+                    changed = true;
                 }
             }
             catch
             {
                 _frozenProcesses.Remove(kv.Key);
+                changed = true;
             }
+        }
+        if (changed)
+        {
+            SavePersistedFrozenGamesLocked();
         }
     }
 

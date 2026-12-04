@@ -1851,6 +1851,10 @@
         return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>`;
       case "closegame":
         return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>`;
+      case "taskmgr":
+        return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><polyline points="6 14 9 14 11 9 13.5 16 15.5 12 18 12"></polyline></svg>`;
+      case "customapp":
+        return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><path d="M17.5 14v7M14 17.5h7"></path></svg>`;
       default:
         return "";
     }
@@ -1948,6 +1952,9 @@
     const osdLevel = settings.overlayLevel ?? 0;
     const osdPos = settings.overlayPosition || "top-center";
     const osdPosLabel = osdPos === "top-left" ? "左上" : osdPos === "top-right" ? "右上" : "顶中";
+    const rtssLimit = sys.rtssInstalled ? (sys.rtssFpsLimit ?? settings.rtssFpsLimit ?? 0) : (settings.rtssFpsLimit ?? 0);
+    const rtssInstalled = !!sys.rtssInstalled;
+    const customApps = Array.isArray(settings.customQuickActions) ? settings.customQuickActions : [];
 
     const perGameProfiles = settings.perGameProfiles || {};
     const gamePerf = active ? (perGameProfiles[active.id] || {
@@ -2165,6 +2172,23 @@
                     `).join("")}
                   </div>
                 </div>
+                <div class="ck-group-row">
+                  <div style="display:flex;align-items:center;gap:5px;">
+                    <span class="ck-seg-label">RTSS 锁帧</span>
+                    ${!rtssInstalled
+                      ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">装 RTSS</button>`
+                      : (rtssLimit > 0 ? `<button class="hh-card-badge live rtss-badge-btn" data-rtss-custom="true" data-focusable="true" title="点击自定义帧率上限">${rtssLimit} FPS</button>` : "")}
+                  </div>
+                  <div class="seg-group compact">
+                    ${[0, 40, 60, 90, 116].map((v) => `
+                      <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
+                    `).join("")}
+                    ${(() => {
+                      const isCustom = rtssLimit > 0 && ![40, 60, 90, 116].includes(rtssLimit);
+                      return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                    })()}
+                  </div>
+                </div>
               </div>
 
               <div class="ck-sliders-pair">
@@ -2289,18 +2313,29 @@
               <div class="ck-tools-widget">
                 <div class="ck-widget-head">
                   <span>掌机快捷操作</span>
-                  <span class="ck-muted">挂起 · 键盘 · 截屏 · 窗口</span>
+                  <button class="bento-link-pill" data-open-custom-apps="true" data-focusable="true">自定义程序 (${customApps.length}/4) ⚙</button>
                 </div>
                 <div class="ck-tools-grid-4">
                   <button class="toolbox-tile compact ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
                   <button class="toolbox-tile compact" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>
                   <button class="toolbox-tile compact" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
                   <button id="btnToolboxMouse" class="toolbox-tile compact ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+                  <button class="toolbox-tile compact" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
                   <button class="toolbox-tile compact" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
                   <button class="toolbox-tile compact" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
-                  <button id="btnToggleOfflineWifi" class="toolbox-tile compact ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开启 Wi-Fi" : "关闭 Wi-Fi"}</span></button>
+                  <button id="btnToggleOfflineWifi" class="toolbox-tile compact ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>
                   <button id="btnKillGame" class="toolbox-tile compact ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
+                  ${customApps.length > 0
+                    ? `<button class="toolbox-tile compact custom-app-tile" data-custom-app="${esc(customApps[0].id)}" data-focusable="true" title="${esc(customApps[0].path)}">${svgIcon("customapp")}<span>${esc(customApps[0].name)}</span></button>`
+                    : `<button class="toolbox-tile compact" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`}
                 </div>
+                ${customApps.length > 1 ? `
+                  <div class="custom-apps-strip">
+                    ${customApps.slice(1).map((a) => `
+                      <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
+                    `).join("")}
+                  </div>
+                ` : ""}
               </div>
             </section>
           </div>
@@ -2528,6 +2563,24 @@
 
               <div class="bento-ctrl-row">
                 <div class="bento-ctrl-meta">
+                  <span class="bento-ctrl-title">RTSS 锁帧</span>
+                  ${!rtssInstalled
+                    ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">安装 RTSS ▸</button>`
+                    : `<button class="hh-card-badge ${rtssLimit > 0 ? "live" : ""} rtss-badge-btn" data-rtss-custom="true" data-focusable="true" title="点击自定义帧率上限">${rtssLimit > 0 ? `${rtssLimit} FPS` : "不限帧"}</button>`}
+                </div>
+                <div class="seg-group compact">
+                  ${[0, 40, 45, 60, 90, 116].map((v) => `
+                    <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
+                  `).join("")}
+                  ${(() => {
+                    const isCustom = rtssLimit > 0 && ![40, 45, 60, 90, 116].includes(rtssLimit);
+                    return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                  })()}
+                </div>
+              </div>
+
+              <div class="bento-ctrl-row">
+                <div class="bento-ctrl-meta">
                   <span class="bento-ctrl-title">CPU 睿频</span>
                   <span class="hh-card-badge ${boostMode !== "off" ? "live" : ""}">${boostBadgeText}</span>
                 </div>
@@ -2572,18 +2625,29 @@
             <section class="hh-card bento-toolbox-card">
               <div class="bento-toolbox-head">
                 <span class="hh-card-title">掌机快捷操作</span>
-                <span class="bento-inline-sub">游戏挂起 · 屏幕键盘 · 截屏 · 窗口管理</span>
+                <button class="bento-link-pill" data-open-custom-apps="true" data-focusable="true">自定义程序 (${customApps.length}/4) ⚙</button>
               </div>
               <div class="bento-toolbox-grid">
-                <button class="toolbox-tile bento-action-btn ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻游戏 (${frozen.length})` : "游戏冰箱"}</span></button>
+                <button class="toolbox-tile bento-action-btn ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
                 <button id="btnToolboxMouse" class="toolbox-tile bento-action-btn ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+                <button class="toolbox-tile bento-action-btn" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
                 <button id="btnToggleOfflineWifi" class="toolbox-tile bento-action-btn ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开启 Wi-Fi" : "关闭 Wi-Fi"}</span></button>
                 <button id="btnKillGame" class="toolbox-tile bento-action-btn ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
+                ${customApps.length > 0
+                  ? `<button class="toolbox-tile bento-action-btn custom-app-tile" data-custom-app="${esc(customApps[0].id)}" data-focusable="true" title="${esc(customApps[0].path)}">${svgIcon("customapp")}<span>${esc(customApps[0].name)}</span></button>`
+                  : `<button class="toolbox-tile bento-action-btn" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`}
               </div>
+              ${customApps.length > 1 ? `
+                <div class="custom-apps-strip">
+                  ${customApps.slice(1).map((a) => `
+                    <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
+                  `).join("")}
+                </div>
+              ` : ""}
             </section>
           </div>
         </div>
@@ -4860,6 +4924,9 @@
       const manualFanPct = settings.manualFanPercent || 55;
       const boostMode = sys.cpuBoostMode || "off";
       const osdLevel = settings.overlayLevel ?? 0;
+      const rtssLimit = sys.rtssInstalled ? (sys.rtssFpsLimit ?? settings.rtssFpsLimit ?? 0) : (settings.rtssFpsLimit ?? 0);
+      const rtssInstalled = !!sys.rtssInstalled;
+      const customApps = Array.isArray(settings.customQuickActions) ? settings.customQuickActions : [];
       const apuStr = sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)}W` : "--W";
       const rpm = hw.fanRpm || 0;
       const hzOptions = buildRefreshOptions(sys);
@@ -4963,6 +5030,22 @@
             </div>
 
             <div class="qam-labeled-row">
+              <div style="display:flex;align-items:center;gap:5px;">
+                <span class="qam-row-label">RTSS 锁帧</span>
+                ${!rtssInstalled ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">安装</button>` : ""}
+              </div>
+              <div class="seg-group compact">
+                ${[0, 40, 60, 90, 116].map((v) => `
+                  <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
+                `).join("")}
+                ${(() => {
+                  const isCustom = rtssLimit > 0 && ![40, 60, 90, 116].includes(rtssLimit);
+                  return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                })()}
+              </div>
+            </div>
+
+            <div class="qam-labeled-row">
               <span class="qam-row-label">CPU 睿频</span>
               ${renderSegmented("data-cpu-boost", [
                 { value: "off", label: "关睿频" },
@@ -5001,16 +5084,23 @@
             ` : ""}
           </div>
 
-          <!-- 5. Full 2x4 Handheld Quick Actions (Game Fridge Front & Center!) -->
-          <div class="qam-quick-grid-8">
+          <!-- 5. Handheld Quick Actions (Game Fridge + Task Manager + Custom Apps) -->
+          <div class="qam-quick-grid-8 qam-quick-grid-9">
             <button class="toolbox-tile qam-action-tile ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
             <button id="btnToolboxMouse" class="toolbox-tile qam-action-tile ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+            <button class="toolbox-tile qam-action-tile" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
             <button id="btnToggleOfflineWifi" class="toolbox-tile qam-action-tile ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>
             <button id="btnKillGame" class="toolbox-tile qam-action-tile ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
+          </div>
+          <div class="qam-custom-apps-bar">
+            ${customApps.map((a) => `
+              <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
+            `).join("")}
+            <button class="custom-app-chip is-manage" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>${customApps.length > 0 ? "管理" : "+ 自定义程序"}</span></button>
           </div>
         </div>
       `;
@@ -7323,6 +7413,65 @@
       });
     });
 
+    document.querySelectorAll("[data-custom-app]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const id = el.dataset.customApp;
+        if (!id) return;
+        try {
+          const res = await rpc("launchCustomAction", { id, fromQam: IS_QAM });
+          showToast(res?.message || "已启动自定义程序", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-open-custom-apps]").forEach((el) => {
+      el.addEventListener("click", () => {
+        openCustomActionsModal();
+      });
+    });
+
+    document.querySelectorAll("[data-rtss-limit]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const limit = Number(el.dataset.rtssLimit || 0);
+        const sysNow = state.snapshot?.systemControl || {};
+        if (limit > 0 && sysNow.rtssInstalled && !sysNow.rtssRunning) {
+          showToast("正在自动启动 RTSS 并应用全局锁帧...", "info");
+        }
+        try {
+          const res = await rpc("setRtssFpsLimit", { limit, allowInstall: false });
+          showToast(
+            res?.message || (limit > 0 ? `已开启 RTSS 全局锁帧：${limit} FPS` : "已关闭 RTSS 全局锁帧"),
+            res?.ok ? "success" : "warn"
+          );
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-rtss-custom]").forEach((el) => {
+      el.addEventListener("click", () => {
+        openCustomRtssModal();
+      });
+    });
+
+    document.querySelectorAll("[data-rtss-install]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const sysNow = state.snapshot?.systemControl || {};
+        showToast(sysNow.rtssInstalled
+          ? "正在启动本机 RTSS..."
+          : "正在通过 winget 自动安装并启动 RTSS（请留意系统授权弹窗）...", "info");
+        try {
+          const res = await rpc("ensureRtssReady", {});
+          showToast(res?.message || (res?.rtssRunning ? "RTSS 已启动就绪" : "RTSS 暂未就绪"), res?.rtssRunning ? "success" : "warn");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
     document.querySelectorAll("[data-resume-pid]").forEach((el) => {
       el.addEventListener("click", async () => {
         try {
@@ -8810,6 +8959,7 @@
     cleanupBackModal();
     render();
     applySpatialFocus();
+    showToast(`已暂存${slot === "l4" ? " L4 " : " R4 "}映射，请点击「应用修改到手柄」写入芯片`, "info");
   }
 
   function applyBackSlotCombo(slot, codes) {
@@ -8829,6 +8979,7 @@
       cleanupBackModal();
       render();
       applySpatialFocus();
+      showToast(`已暂存${slot === "l4" ? " L4 " : " R4 "}组合键（${norm.map(resolveShortHidLabel).join(" + ")}），请点击「应用修改到手柄」写入芯片`, "info");
     }
   }
 
@@ -8868,6 +9019,23 @@
       rpc("cancelRecordBackButton").catch(() => {});
       renderModalContent();
     };
+
+    const quickComboPresets = [
+      { label: "Alt + F4 (关闭窗口)", codes: [0x00E2, 0x003D] },
+      { label: "Alt + Tab (切换窗口)", codes: [0x00E2, 0x002B] },
+      { label: "Win + D (返回桌面)", codes: [0x00E3, 0x0007] },
+      { label: "Ctrl + Shift + Esc (任务管理)", codes: [0x00E0, 0x00E1, 0x0029] },
+      { label: "Win + Alt + B (HDR 开关)", codes: [0x00E3, 0x00E2, 0x0005] }
+    ];
+
+    const renderQuickPresetsRow = () => `
+      <div class="gpd-key-group-label" style="margin-top:8px;">掌机常用组合快捷键（一键选用）</div>
+      <div class="backkey-picker-grid" style="margin-bottom:6px;">
+        ${quickComboPresets.map((p, idx) => `
+          <button class="pill-btn small" data-quick-back-combo="${idx}" data-focusable="true">${esc(p.label)}</button>
+        `).join("")}
+      </div>
+    `;
 
     const renderModalContent = () => {
       const bm = state.backModal;
@@ -8922,6 +9090,7 @@
               <button id="btnToggleBackRecord" class="btn btn-sm ${bm.recordingActive ? "btn-armed-danger" : ""}" data-focusable="true">${bm.recordingActive ? "停止录制" : (bm.recordedCodes.length ? "重新录制" : "开始录制")}</button>
               <button id="btnApplyRecordedBack" class="btn btn-sm btn-primary" data-focusable="true" ${bm.recordedCodes.length ? "" : "disabled"}>确认录制结果 (${bm.recordedCodes.length} 键)</button>
             </div>
+            ${renderQuickPresetsRow()}
           </div>
         `;
       } else {
@@ -8937,6 +9106,7 @@
               <button id="btnClearManualCombo" class="btn btn-sm" data-focusable="true" ${cList.length ? "" : "disabled"}>清空已选</button>
               <button id="btnApplyManualCombo" class="btn btn-sm btn-primary" data-focusable="true" ${cList.length ? "" : "disabled"}>确认组合 (${cList.length} 键)</button>
             </div>
+            ${renderQuickPresetsRow()}
             <div class="gpd-key-group-label">手柄按键</div>
             <div class="backkey-picker-grid">
               ${GPD_BACK_GAMEPAD_OPTIONS.map((opt) => `
@@ -8977,6 +9147,15 @@
       body.querySelectorAll("[data-pick-back-key]").forEach((btn) => {
         btn.addEventListener("click", () => {
           applyBackSlotSingle(slot, Number(btn.dataset.pickBackKey));
+        });
+      });
+
+      body.querySelectorAll("[data-quick-back-combo]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const preset = quickComboPresets[Number(btn.dataset.quickBackCombo)];
+          if (preset?.codes?.length) {
+            applyBackSlotCombo(slot, preset.codes);
+          }
         });
       });
 
@@ -9449,6 +9628,258 @@
     }
   }
 
+  function openCustomRtssModal() {
+    const modal = document.getElementById("modalBackdrop");
+    if (!modal) return;
+    const sysNow = state.snapshot?.systemControl || {};
+    const curRaw = Number(sysNow.rtssFpsLimit ?? state.snapshot?.settings?.rtssFpsLimit ?? 0);
+    let val = curRaw >= 15 && curRaw <= 300 ? curRaw : 60;
+
+    const applyLimit = async (targetLimit) => {
+      const lim = targetLimit <= 0 ? 0 : Math.min(300, Math.max(15, Math.round(targetLimit)));
+      if (lim > 0 && sysNow.rtssInstalled && !sysNow.rtssRunning) {
+        showToast("正在自动启动 RTSS 并应用全局锁帧...", "info");
+      }
+      try {
+        const res = await rpc("setRtssFpsLimit", { limit: lim, allowInstall: false });
+        showToast(
+          res?.message || (lim > 0 ? `已开启 RTSS 全局锁帧：${lim} FPS` : "已关闭 RTSS 全局锁帧"),
+          res?.ok ? "success" : "warn"
+        );
+        if (res?.ok) {
+          modal.classList.add("hidden");
+          applySpatialFocus();
+        }
+      } catch (err) {
+        showToast(err.message || "设置 RTSS 锁帧失败", "error");
+      }
+    };
+
+    const quickList = [30, 36, 40, 45, 48, 50, 60, 72, 75, 80, 90, 100, 116, 120, 144];
+
+    document.getElementById("modalTitle").textContent = "自定义 RTSS 锁帧";
+    document.getElementById("modalSubtitle").textContent = "输入或拖动 15–300 FPS 任意上限，通过 RTSS 实时写入全局配置，无需重启游戏";
+    const body = document.getElementById("modalBody");
+    body.innerHTML = `
+      <div class="rtss-custom-modal">
+        <div class="rtss-custom-hero">
+          <button id="btnRtssDec5" class="step-btn" data-focusable="true">−5</button>
+          <button id="btnRtssDec1" class="step-btn" data-focusable="true">−1</button>
+          <div class="rtss-custom-num-wrap">
+            <input id="inpRtssCustomVal" class="rtss-custom-input" type="number" min="15" max="300" step="1" value="${val}" />
+            <span class="rtss-custom-unit">FPS</span>
+          </div>
+          <button id="btnRtssInc1" class="step-btn" data-focusable="true">+1</button>
+          <button id="btnRtssInc5" class="step-btn" data-focusable="true">+5</button>
+        </div>
+
+        <div class="rtss-custom-slider-wrap">
+          <span>15</span>
+          <input id="rngRtssCustomVal" class="hh-range" type="range" min="15" max="300" step="1" value="${val}" style="flex:1;" />
+          <span>300</span>
+        </div>
+
+        <div class="rtss-custom-chips">
+          ${quickList.map((n) => `
+            <button class="pill-btn small ${val === n ? "active" : ""}" data-rtss-chip="${n}" data-focusable="true">${n}</button>
+          `).join("")}
+        </div>
+
+        <div class="custom-app-modal-foot">
+          <button id="btnRtssUnlimited" class="btn btn-sm" data-focusable="true">不限帧 (0)</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="btnRtssCancel" class="btn btn-sm" data-focusable="true">取消</button>
+            <button id="btnRtssApply" class="btn btn-sm btn-primary" data-focusable="true">应用锁帧</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const inp = body.querySelector("#inpRtssCustomVal");
+    const rng = body.querySelector("#rngRtssCustomVal");
+    const syncUi = (next, updateInput = true) => {
+      val = Math.min(300, Math.max(15, Math.round(next)));
+      if (updateInput && inp) inp.value = String(val);
+      if (rng) rng.value = String(val);
+      body.querySelectorAll("[data-rtss-chip]").forEach((c) => {
+        c.classList.toggle("active", Number(c.dataset.rtssChip) === val);
+      });
+    };
+
+    body.querySelector("#btnRtssDec5")?.addEventListener("click", () => syncUi(val - 5));
+    body.querySelector("#btnRtssDec1")?.addEventListener("click", () => syncUi(val - 1));
+    body.querySelector("#btnRtssInc1")?.addEventListener("click", () => syncUi(val + 1));
+    body.querySelector("#btnRtssInc5")?.addEventListener("click", () => syncUi(val + 5));
+    rng?.addEventListener("input", () => syncUi(Number(rng.value)));
+    inp?.addEventListener("input", () => {
+      const parsed = Number(inp.value);
+      if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 300) {
+        syncUi(parsed, false);
+      }
+    });
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const parsed = Number(inp.value);
+        applyLimit(Number.isFinite(parsed) && parsed > 0 ? parsed : val);
+      }
+    });
+    body.querySelectorAll("[data-rtss-chip]").forEach((c) => {
+      c.addEventListener("click", () => syncUi(Number(c.dataset.rtssChip)));
+    });
+    body.querySelector("#btnRtssUnlimited")?.addEventListener("click", () => applyLimit(0));
+    body.querySelector("#btnRtssCancel")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      applySpatialFocus();
+    });
+    body.querySelector("#btnRtssApply")?.addEventListener("click", () => {
+      const parsed = Number(inp?.value);
+      applyLimit(Number.isFinite(parsed) && parsed >= 15 ? parsed : val);
+    });
+
+    localizeSubtree(modal);
+    modal.classList.remove("hidden");
+  }
+
+  function openCustomActionsModal() {
+    const modal = document.getElementById("modalBackdrop");
+    if (!modal) return;
+    const saved = state.snapshot?.settings?.customQuickActions || [];
+    let draft = saved.map((a) => ({
+      id: a.id || "",
+      name: a.name || "",
+      path: a.path || "",
+      arguments: a.arguments || ""
+    }));
+    if (draft.length === 0) {
+      draft.push({ id: "", name: "", path: "", arguments: "" });
+    }
+
+    const renderBody = () => {
+      document.getElementById("modalTitle").textContent = "自定义快捷程序";
+      document.getElementById("modalSubtitle").textContent = "最多添加 4 个常用程序（.exe / .lnk / 脚本 / 协议 URI），主控与侧栏同步生效";
+      const body = document.getElementById("modalBody");
+      body.innerHTML = `
+        <div class="custom-app-modal-list">
+          ${draft.map((item, idx) => `
+            <div class="custom-app-modal-row" data-ca-idx="${idx}">
+              <div class="custom-app-modal-top">
+                <span class="custom-app-slot-tag">#${idx + 1}</span>
+                <input class="hh-input custom-app-name-inp" data-ca-field="name" data-ca-idx="${idx}" maxlength="18" placeholder="按钮名称（如 记事本 / 浏览器）" value="${esc(item.name)}" />
+                <button class="btn btn-sm" data-ca-test="${idx}" data-focusable="true" title="立即试运行该程序">试运行</button>
+                <button class="btn btn-sm custom-app-del-btn" data-ca-del="${idx}" data-focusable="true">删除</button>
+              </div>
+              <div class="custom-app-modal-path">
+                <input class="hh-input custom-app-path-inp" data-ca-field="path" data-ca-idx="${idx}" placeholder="程序路径（.exe / .lnk / .bat）或协议（如 ms-settings:）" value="${esc(item.path)}" />
+                <button class="btn btn-sm btn-primary" data-ca-browse="${idx}" data-focusable="true">浏览...</button>
+              </div>
+              <div class="custom-app-modal-args">
+                <input class="hh-input custom-app-args-inp" data-ca-field="arguments" data-ca-idx="${idx}" placeholder="启动参数（可选，如 --fullscreen）" value="${esc(item.arguments)}" />
+              </div>
+            </div>
+          `).join("")}
+        </div>
+        <div class="custom-app-modal-foot">
+          <button id="btnCustomAppAdd" class="btn btn-sm" data-focusable="true" ${draft.length >= 4 ? "disabled" : ""}>+ 添加程序 (${draft.length}/4)</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="btnCustomAppCancel" class="btn btn-sm" data-focusable="true">取消</button>
+            <button id="btnCustomAppSave" class="btn btn-sm btn-primary" data-focusable="true">保存生效</button>
+          </div>
+        </div>
+      `;
+
+      body.querySelectorAll("[data-ca-field]").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const i = Number(inp.dataset.caIdx);
+          const f = inp.dataset.caField;
+          if (draft[i]) draft[i][f] = inp.value;
+        });
+      });
+
+      body.querySelectorAll("[data-ca-browse]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const i = Number(btn.dataset.caBrowse);
+          try {
+            const res = await rpc("pickCustomActionFile", {});
+            if (res?.ok && res.path && draft[i]) {
+              draft[i].path = res.path;
+              if (!draft[i].name.trim() && res.suggestedName) {
+                draft[i].name = res.suggestedName;
+              }
+              renderBody();
+            }
+          } catch (err) {
+            showToast(err.message || "打开文件选择器失败", "error");
+          }
+        });
+      });
+
+      body.querySelectorAll("[data-ca-test]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const i = Number(btn.dataset.caTest);
+          const item = draft[i];
+          if (!item?.path?.trim()) {
+            showToast("请先选择或填写程序路径", "warn");
+            return;
+          }
+          try {
+            const res = await rpc("launchCustomAction", {
+              path: item.path.trim(),
+              arguments: (item.arguments || "").trim(),
+              fromQam: false
+            });
+            showToast(res?.message || "已启动程序", "success");
+          } catch (err) {
+            showToast(err.message || "启动失败", "error");
+          }
+        });
+      });
+
+      body.querySelectorAll("[data-ca-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const i = Number(btn.dataset.caDel);
+          draft.splice(i, 1);
+          renderBody();
+        });
+      });
+
+      body.querySelector("#btnCustomAppAdd")?.addEventListener("click", () => {
+        if (draft.length >= 4) return;
+        draft.push({ id: "", name: "", path: "", arguments: "" });
+        renderBody();
+      });
+
+      body.querySelector("#btnCustomAppCancel")?.addEventListener("click", () => {
+        modal.classList.add("hidden");
+        applySpatialFocus();
+      });
+
+      body.querySelector("#btnCustomAppSave")?.addEventListener("click", async () => {
+        const cleaned = draft
+          .map((item) => ({
+            id: (item.id || "").trim(),
+            name: (item.name || "").trim(),
+            path: (item.path || "").trim(),
+            arguments: (item.arguments || "").trim()
+          }))
+          .filter((item) => item.path.length > 0);
+        try {
+          const res = await rpc("saveCustomQuickActions", { actions: cleaned });
+          showToast(res?.message || `已保存 ${cleaned.length} 个自定义快捷程序`, "success");
+          modal.classList.add("hidden");
+          applySpatialFocus();
+        } catch (err) {
+          showToast(err.message || "保存失败", "error");
+        }
+      });
+
+      localizeSubtree(modal);
+    };
+
+    renderBody();
+    modal.classList.remove("hidden");
+  }
+
   function openAppUpdateModal() {
     const modal = document.getElementById("modalBackdrop");
     if (!modal) return;
@@ -9534,6 +9965,10 @@
 
   window.addEventListener("keydown", (e) => {
     if (state.backModal.open && state.backModal.tab === "record" && state.backModal.recordingActive) {
+      if (e.code === "ControlLeft" && e.getModifierState?.("AltGraph")) {
+        e.preventDefault();
+        return;
+      }
       const hid = CODE_TO_HID_MAP[e.code];
       if (hid) {
         e.preventDefault();

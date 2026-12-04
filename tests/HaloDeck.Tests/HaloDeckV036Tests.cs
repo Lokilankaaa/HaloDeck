@@ -34,6 +34,20 @@ public sealed class HaloDeckV036Tests
         Assert.Equal(120, fixed120.RefreshRateHz);
         Assert.Equal(120, fixed120.BaseRefreshRateHz);
 
+        // VRR / FreeSync panel switched to fixed 60Hz virtual refresh rate:
+        // physical targetModeVSync stays at 120Hz (keeping VRR active), while targetRate is 60/1.
+        var vrrVirtual60 = DisplayRefreshModeResolver.ResolveFromCcd(
+            pathFlags: 0x01u,
+            targetRateNumerator: 60u,
+            targetRateDenominator: 1u,
+            targetModeVSyncNumerator: 120u,
+            targetModeVSyncDenominator: 1u,
+            fallbackDevModeHz: 60);
+
+        Assert.False(vrrVirtual60.IsDynamicRefreshRate);
+        Assert.Equal(60, vrrVirtual60.RefreshRateHz);
+        Assert.Equal(60, vrrVirtual60.BaseRefreshRateHz);
+
         int ceiling = DisplayRefreshModeResolver.ResolveDynamicCeilingHz(
             new[] { 48, 60, 75, 100, 120 },
             currentlyDynamic: false,

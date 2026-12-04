@@ -141,6 +141,7 @@ public sealed class WebUiBridge : IDisposable
         _inputHub = inputHub;
         _dispatcher = dispatcher;
         _settings = _settingsStore.Load();
+        Win32Interop.IsProcessFrozenPredicate = _toolbox.IsPidFrozen;
         _settings.UiTheme = UiThemeCatalog.Normalize(_settings.UiTheme);
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
         _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
@@ -1069,6 +1070,10 @@ public sealed class WebUiBridge : IDisposable
                 "reloadSettingsJson" => ReloadSettingsJson(),
                 "setOverlayHud" => await SetOverlayHudAsync(payload),
                 "ensureRtssReady" => await EnsureRtssReadyAsync(),
+                "setRtssFpsLimit" => await SetRtssFpsLimitAsync(payload),
+                "saveCustomQuickActions" => SaveCustomQuickActions(payload),
+                "pickCustomActionFile" => await PickCustomActionFileAsync(),
+                "launchCustomAction" => await LaunchCustomActionAsync(payload),
                 "setGamepadMouseMode" => SetGamepadMouseMode(payload),
                 "updateGyroSettings" => UpdateGyroSettings(payload),
                 "calibrateGyro" => await CalibrateGyroAsync().ConfigureAwait(false),
@@ -1963,6 +1968,7 @@ public sealed class WebUiBridge : IDisposable
         state.WifiRadioOff = wifiOff;
         state.RtssInstalled = _rtssClient.IsRtssInstalled();
         state.RtssRunning = _rtssClient.IsRtssRunning();
+        state.RtssFpsLimit = state.RtssInstalled ? _rtssClient.GetGlobalFramerateLimit() : _settings.RtssFpsLimit;
         state.ActiveOverlayBackend = ActiveOverlayBackend;
         return state;
     }
@@ -2708,6 +2714,7 @@ public sealed class WebUiBridge : IDisposable
     {
         string prevEffectiveLanguage = EffectiveLanguage;
         _settings = _settingsStore.Load();
+        Win32Interop.IsProcessFrozenPredicate = _toolbox.IsPidFrozen;
         _settings.UiTheme = UiThemeCatalog.Normalize(_settings.UiTheme);
         _settings.UiLayout = string.Equals(_settings.UiLayout, "cockpit", StringComparison.OrdinalIgnoreCase) ? "cockpit" : "bento";
         _settings.UiLanguage = UiLanguageResolver.NormalizeUiLanguage(_settings.UiLanguage);
@@ -2814,6 +2821,211 @@ public sealed class WebUiBridge : IDisposable
             message = rtssResult?.Message ?? string.Empty,
             activeOverlayBackend = ActiveOverlayBackend
         };
+    }
+
+    private async Task<object> SetRtssFpsLimitAsync(JsonElement payload)
+    {
+        int raw = payload.TryGetProperty("limit", out var lp) ? lp.GetInt32() : 0;
+        int limit = raw <= 0 ? 0 : Math.Clamp(raw, 15, 300);
+        bool allowInstall = payload.TryGetProperty("allowInstall", out var ip) && ip.GetBoolean();
+
+        if (!_rtssClient.IsRtssInstalled(forceProbe: true))
+        {
+            if (allowInstall)
+            {
+                var ensureRes = await _rtssClient.EnsureRtssRunningAsync(allowInstall: true).ConfigureAwait(false);
+                if (!ensureRes.Running)
+                {
+                    BroadcastStateSnapshot();
+                    return new
+                    {
+                        ok = false,
+                        rtssInstalled = ensureRes.Installed,
+                        rtssRunning = ensureRes.Running,
+                        limit = _settings.RtssFpsLimit,
+                        message = ensureRes.Message
+                    };
+                }
+            }
+            else
+            {
+                return new
+                {
+                    ok = false,
+                    rtssInstalled = false,
+                    rtssRunning = false,
+                    limit = 0,
+                    message = "未检测到 RTSS，请先安装或启动 RivaTuner Statistics Server 后使用锁帧。"
+                };
+            }
+        }
+        else if (limit > 0 && !_rtssClient.IsRtssRunning(forceProbe: true))
+        {
+            var startRes = await _rtssClient.EnsureRtssRunningAsync(allowInstall: false).ConfigureAwait(false);
+            if (!startRes.Running)
+            {
+                BroadcastStateSnapshot();
+                return new
+                {
+                    ok = false,
+                    rtssInstalled = true,
+                    rtssRunning = false,
+                    limit = _settings.RtssFpsLimit,
+                    message = startRes.Message
+                };
+            }
+        }
+
+        if (!_rtssClient.SetGlobalFramerateLimit(limit, out string err))
+        {
+            return new
+            {
+                ok = false,
+                rtssInstalled = _rtssClient.IsRtssInstalled(),
+                rtssRunning = _rtssClient.IsRtssRunning(),
+                limit = _settings.RtssFpsLimit,
+                message = string.IsNullOrWhiteSpace(err) ? "设置 RTSS 锁帧失败" : err
+            };
+        }
+
+        _settings.RtssFpsLimit = limit;
+        _settingsStore.Save(_settings);
+        var nextSys = RefreshAndCacheSystemState();
+        BroadcastSystemState(nextSys);
+        BroadcastStateSnapshot();
+
+        return new
+        {
+            ok = true,
+            rtssInstalled = nextSys.RtssInstalled,
+            rtssRunning = nextSys.RtssRunning,
+            limit,
+            message = limit > 0 ? $"已开启 RTSS 全局锁帧：{limit} FPS" : "已关闭 RTSS 全局锁帧（不限帧）"
+        };
+    }
+
+    private object SaveCustomQuickActions(JsonElement payload)
+    {
+        var list = new List<CustomQuickAction>();
+        if (payload.TryGetProperty("actions", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (list.Count >= 4) break;
+                string path = item.TryGetProperty("path", out var pp) ? (pp.GetString() ?? "").Trim().Trim('"') : "";
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                string name = item.TryGetProperty("name", out var np) ? (np.GetString() ?? "").Trim() : "";
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    try { name = Path.GetFileNameWithoutExtension(path); } catch { name = path; }
+                }
+                if (name.Length > 18) name = name[..18];
+                string args = item.TryGetProperty("arguments", out var ap) ? (ap.GetString() ?? "").Trim() : "";
+                string id = item.TryGetProperty("id", out var idp) ? (idp.GetString() ?? "").Trim() : "";
+                if (string.IsNullOrWhiteSpace(id)) id = $"qa_{Guid.NewGuid():N}"[..11];
+
+                list.Add(new CustomQuickAction
+                {
+                    Id = id,
+                    Name = name,
+                    Path = path,
+                    Arguments = args
+                });
+            }
+        }
+
+        _settings.CustomQuickActions = list;
+        _settingsStore.Save(_settings);
+        BroadcastStateSnapshot();
+        return new { ok = true, actions = list, message = $"已保存 {list.Count} 个自定义快捷程序" };
+    }
+
+    private async Task<object> PickCustomActionFileAsync()
+    {
+        string? picked = await _dispatcher.InvokeAsync(() =>
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择要添加到快捷栏的程序或快捷方式",
+                Filter = "可执行程序与快捷方式 (*.exe;*.lnk;*.bat;*.cmd)|*.exe;*.lnk;*.bat;*.cmd|所有文件 (*.*)|*.*",
+                CheckFileExists = true,
+                DereferenceLinks = false
+            };
+            System.Windows.Window? owner = null;
+            if (System.Windows.Application.Current?.Windows is { } wins)
+            {
+                foreach (System.Windows.Window w in wins)
+                {
+                    if (w.IsVisible && w.IsActive)
+                    {
+                        owner = w;
+                        break;
+                    }
+                    if (owner == null && w.IsVisible)
+                    {
+                        owner = w;
+                    }
+                }
+            }
+            bool? ok = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+            return ok == true ? dlg.FileName : null;
+        });
+
+        if (string.IsNullOrWhiteSpace(picked))
+        {
+            return new { ok = false, cancelled = true };
+        }
+
+        string suggestedName = Path.GetFileNameWithoutExtension(picked);
+        if (suggestedName.Length > 18) suggestedName = suggestedName[..18];
+        return new { ok = true, path = picked, suggestedName };
+    }
+
+    private async Task<object> LaunchCustomActionAsync(JsonElement payload)
+    {
+        string id = payload.TryGetProperty("id", out var idp) ? (idp.GetString() ?? "").Trim() : "";
+        bool fromQam = payload.TryGetProperty("fromQam", out var qamProp) && qamProp.GetBoolean();
+
+        var entry = _settings.CustomQuickActions.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+        string targetPath = entry?.Path ?? (payload.TryGetProperty("path", out var pp) ? (pp.GetString() ?? "").Trim().Trim('"') : "");
+        string args = entry?.Arguments ?? (payload.TryGetProperty("arguments", out var ap) ? (ap.GetString() ?? "").Trim() : "");
+        string label = entry?.Name ?? Path.GetFileNameWithoutExtension(targetPath);
+
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            throw new ArgumentException("未配置目标程序路径。");
+        }
+
+        bool isUri = targetPath.Contains("://", StringComparison.Ordinal) ||
+                     targetPath.StartsWith("ms-", StringComparison.OrdinalIgnoreCase);
+        if (!isUri && !File.Exists(targetPath) && !Directory.Exists(targetPath))
+        {
+            throw new FileNotFoundException($"未找到目标程序：{targetPath}", targetPath);
+        }
+
+        if (fromQam)
+        {
+            InvokeUiAction(() => RequestHideQam?.Invoke());
+            await Task.Delay(90).ConfigureAwait(false);
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = targetPath,
+            Arguments = args,
+            UseShellExecute = true
+        };
+        if (!isUri && File.Exists(targetPath))
+        {
+            string? dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                psi.WorkingDirectory = dir;
+            }
+        }
+
+        Process.Start(psi);
+        return new { ok = true, message = $"已启动「{label}」" };
     }
 
     private async Task<object> EnsureRtssReadyAsync()
@@ -2958,16 +3170,21 @@ public sealed class WebUiBridge : IDisposable
         string? gameName = _runningGame?.Title;
         bool hasAntiCheat = _runningGame?.AntiCheat?.RiskLevel == AntiCheatRiskLevel.HighRisk;
 
-        if (action == "toggle_fridge" && pid <= 0 && _frozenFallbackPid() is int frozenPid)
+        if (action == "toggle_fridge" && _frozenFallbackPid() is int frozenPid)
         {
-            pid = frozenPid;
-            gameName = _toolbox.GetFrozenGames().FirstOrDefault(f => f.Pid == frozenPid)?.GameName;
-            hasAntiCheat = false;
+            // If any game is already frozen, clicking Game Fridge ALWAYS prioritizes thawing it
+            // (even if Windows minimized it after sleep so foreground/running PID changed).
+            if (pid <= 0 || pid == frozenPid || _toolbox.IsPidFrozen(frozenPid))
+            {
+                pid = frozenPid;
+                gameName = _toolbox.GetFrozenGames().FirstOrDefault(f => f.Pid == frozenPid)?.GameName;
+                hasAntiCheat = false;
+            }
         }
 
         bool? forceCloseOsk = action == "osk" ? HandheldToolboxService.ShouldCloseOnUiClick() : null;
 
-        if (fromQam && action is "show_desktop" or "task_view" or "screenshot")
+        if (fromQam && action is "show_desktop" or "task_view" or "screenshot" or "taskmgr")
         {
             InvokeUiAction(() => RequestHideQam?.Invoke());
             await Task.Delay(95).ConfigureAwait(false);

@@ -125,6 +125,14 @@ public static class UiThemeCatalog
     }
 }
 
+public sealed class CustomQuickAction
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+    public string Arguments { get; set; } = string.Empty;
+}
+
 public sealed class AppSettings
 {
     public string ActiveOptiScalerSlot { get; set; } = nameof(ComponentSlot.OptiScalerNightly);
@@ -169,11 +177,15 @@ public sealed class AppSettings
     public bool SteadyEcoPeripheralEnabled { get; set; } = true;
     public int SteadyEcoCpuEpp { get; set; } = 70;
 
-    // Native Click-Through Overlay HUD (+ optional RTSSSharedMemoryV2 bridge)
+    // Native Click-Through Overlay HUD (+ optional RTSSSharedMemoryV2 bridge & RTSS global FPS cap)
     public int OverlayLevel { get; set; } = 0; // 0=off, 1..4
     public string OverlayPosition { get; set; } = "top-center"; // "top-left" | "top-center" | "top-right"
     public double OverlayOpacity { get; set; } = 0.86;
     public string OverlayRenderer { get; set; } = "native"; // "native" | "auto_rtss" | "rtss"
+    public int RtssFpsLimit { get; set; } = 0; // 0 = unlimited, 15..300
+
+    // Lightweight custom quick-launch apps shown in Console & QAM toolbox (up to 4 items)
+    public List<CustomQuickAction> CustomQuickActions { get; set; } = new();
 
     // Desktop Gamepad Mouse Mode
     public bool GamepadMouseModeEnabled { get; set; } = false;

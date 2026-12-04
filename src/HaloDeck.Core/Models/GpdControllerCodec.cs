@@ -200,6 +200,67 @@ public static class GpdV2PacketCodec
 
     public static bool IsKeyboardModifier(ushort code) => code is >= 0x00E0 and <= 0x00E7;
 
+    /// <summary>
+    /// Detects the synthetic Left Control event Windows injects alongside Right Alt (AltGr) on international/IME layouts.
+    /// </summary>
+    public static bool IsAltGrSyntheticLeftCtrl(uint vkCode, uint scanCode, uint llkhfFlags)
+    {
+        // Real Left Ctrl is vk=0xA2, scanCode=0x1D, non-extended. Windows AltGr injects scanCode=0x21D or extended flag.
+        return vkCode == 0xA2 && (scanCode == 0x21D || (llkhfFlags & 0x01u) != 0);
+    }
+
+    /// <summary>
+    /// Maps a Windows Virtual-Key code (WH_KEYBOARD_LL) to the exact USB HID Usage Page 0x07 code expected by GPD V2 firmware.
+    /// </summary>
+    public static ushort MapWindowsVkToHidUsage(uint vkCode, uint scanCode, uint llkhfFlags)
+    {
+        if (IsAltGrSyntheticLeftCtrl(vkCode, scanCode, llkhfFlags))
+        {
+            return 0;
+        }
+
+        bool isExtended = (llkhfFlags & 0x01u) != 0;
+        return vkCode switch
+        {
+            >= 0x41 and <= 0x5A => (ushort)(0x0004 + (vkCode - 0x41)), // A..Z
+            >= 0x31 and <= 0x39 => (ushort)(0x001E + (vkCode - 0x31)), // 1..9
+            0x30 => 0x0027, // 0
+            0x0D => 0x0028, // Enter
+            0x1B => 0x0029, // Esc
+            0x08 => 0x002A, // Backspace
+            0x09 => 0x002B, // Tab
+            0x20 => 0x002C, // Space
+            0xBD => 0x002D, // -
+            0xBB => 0x002E, // =
+            0xC0 => 0x0035, // `
+            >= 0x70 and <= 0x7B => (ushort)(0x003A + (vkCode - 0x70)), // F1..F12
+            0x2C => 0x0046, // PrintScreen
+            0x2D => 0x0049, // Insert
+            0x24 => 0x004A, // Home
+            0x21 => 0x004B, // PageUp
+            0x2E => 0x004C, // Delete
+            0x23 => 0x004D, // End
+            0x22 => 0x004E, // PageDown
+            0x27 => 0x004F, // Right
+            0x25 => 0x0050, // Left
+            0x28 => 0x0051, // Down
+            0x26 => 0x0052, // Up
+            >= 0x7C and <= 0x80 => (ushort)(0x0068 + (vkCode - 0x7C)), // F13..F17
+            0xA2 => 0x00E0, // Left Ctrl
+            0xA0 => 0x00E1, // Left Shift
+            0xA4 => 0x00E2, // Left Alt
+            0x5B => 0x00E3, // Left Win
+            0xA3 => 0x00E4, // Right Ctrl
+            0xA1 => 0x00E5, // Right Shift
+            0xA5 => 0x00E6, // Right Alt
+            0x5C => 0x00E7, // Right Win
+            0x11 => isExtended ? (ushort)0x00E4 : (ushort)0x00E0, // Generic Ctrl fallback (e.g. TabTip OSK)
+            0x10 => isExtended ? (ushort)0x00E5 : (ushort)0x00E1, // Generic Shift fallback
+            0x12 => isExtended ? (ushort)0x00E6 : (ushort)0x00E2, // Generic Alt fallback
+            _ => 0
+        };
+    }
+
     public static string DescribeHidKey(ushort code, int mode, int slots)
     {
         if (slots <= 0 || (code == 0 && slots <= 1))
@@ -454,8 +515,12 @@ public static class GpdV2PacketCodec
             if (s < comboCodes.Count)
             {
                 ushort code = comboCodes[s];
-                ushort startDelayMs = (hasMixedModifiers && !IsKeyboardModifier(code)) ? (ushort)15 : (ushort)0;
-                ushort holdDurationMs = (hasMixedModifiers && IsKeyboardModifier(code)) ? (ushort)130 : (ushort)95;
+                // Ensure modifiers are reliably held before the main key triggers and released after it ends,
+                // giving Windows/games enough overlap across the MCU polling interval (e.g. Alt+F4, Win+D, Alt+Tab).
+                ushort startDelayMs = (hasMixedModifiers && !IsKeyboardModifier(code)) ? (ushort)40 : (ushort)0;
+                ushort holdDurationMs = hasMixedModifiers
+                    ? (IsKeyboardModifier(code) ? (ushort)240 : (ushort)140)
+                    : (ushort)180;
 
                 BinaryPrimitives.WriteUInt16LittleEndian(configBuf.Slice(pos, 2), code);
                 BinaryPrimitives.WriteUInt16LittleEndian(configBuf.Slice(pos + 2, 2), startDelayMs);
@@ -577,6 +642,20 @@ public static class GpdV2PacketCodec
     {
         if (resp.Length < ReportSize) return false;
         if (resp[8] == 0xE2) return false;
+        ushort expected = BinaryPrimitives.ReadUInt16LittleEndian(resp.Slice(6, 2));
+        ushort actual = ComputeBytesSum(resp.Slice(8, ReportSize - 8));
+        return expected == actual;
+    }
+
+    /// <summary>
+    /// Validates a 56-byte V2 Flash config data stream packet by checksum only — payload byte 0 at resp[8]
+    /// can legitimately be 0xE2 (USB HID Left Alt or timing byte) and must NOT be treated as a rejection status.
+    /// </summary>
+    public static bool IsValidV2DataPacket(ReadOnlySpan<byte> resp)
+    {
+        if (resp.Length < ReportSize) return false;
+        int len = resp[2];
+        if (len <= 0 || len > 56) return false;
         ushort expected = BinaryPrimitives.ReadUInt16LittleEndian(resp.Slice(6, 2));
         ushort actual = ComputeBytesSum(resp.Slice(8, ReportSize - 8));
         return expected == actual;
