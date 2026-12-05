@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -10,12 +11,15 @@ namespace HaloDeck.App.Native;
 public sealed class SystemControlState
 {
     public string CpuName { get; set; } = "AMD Ryzen APU";
+    public string RamSummary { get; set; } = string.Empty;
     public string GpuName { get; set; } = string.Empty;
     public int CpuUsagePercent { get; set; }
     public double TotalRamGb { get; set; }
     public double UsedRamGb { get; set; }
     public int ScreenWidth { get; set; }
     public int ScreenHeight { get; set; }
+    public string PrimaryMonitorName { get; set; } = string.Empty;
+    public int MaxMonitorRefreshRateHz { get; set; }
     public int RefreshRateHz { get; set; }
     public int BaseRefreshRateHz { get; set; }
     public bool IsDynamicRefreshRate { get; set; }
@@ -131,6 +135,7 @@ public sealed class SystemControlService : IDisposable
     };
 
     private readonly string _cpuName;
+    private readonly string _ramSummary;
     private readonly string _dmiManufacturer;
     private readonly string _dmiProductName;
     private readonly string _dmiBaseboardProduct;
@@ -152,9 +157,15 @@ public sealed class SystemControlService : IDisposable
     private DateTime _batteryCachedAtUtc = DateTime.MinValue;
     private DateTime _fullCapCachedAtUtc = DateTime.MinValue;
     private bool _cachedBrightnessSupported;
+    private bool _brightnessProbedUnsupported;
     private int _cachedBrightnessPercent = 70;
     private int _cachedThermalZoneTempC;
     private bool _skipThermalZoneWmi;
+    private PerformanceCounter? _cpuBaseFreqCounter;
+    private PerformanceCounter? _cpuPerfPctCounter;
+    private bool _cpuClockCountersFailed;
+    private DateTime _lastCpuClockSampleUtc = DateTime.MinValue;
+    private int _cachedCpuClockMhz;
     private bool _cachedHasBatteryWmi;
     private bool _cachedIsCharging;
     private bool _cachedIsDischarging;
@@ -176,6 +187,8 @@ public sealed class SystemControlService : IDisposable
     private bool _cachedIsDynamicRefreshRate;
     private int _cachedDynamicCeilingHz;
     private bool _cachedDynamicSupported;
+    private string _cachedPrimaryMonitorName = string.Empty;
+    private int _cachedMaxMonitorRefreshRateHz;
     private List<int> _cachedSupportedRates = new();
     private List<string> _cachedSupportedResolutions = new();
 
@@ -194,6 +207,7 @@ public sealed class SystemControlService : IDisposable
     private bool? _cachedStandbyNetworkEnabled;
 
     public HardwareServiceClient HardwareClient => _hwClient;
+    public string RamSummary => _ramSummary;
     public string DmiManufacturer => _dmiManufacturer;
     public string DmiProductName => _dmiProductName;
     public string DmiBaseboardProduct => _dmiBaseboardProduct;
@@ -327,6 +341,7 @@ public sealed class SystemControlService : IDisposable
     {
         _powerOptimizer = powerOptimizer;
         _cpuName = ReadCpuNameFromRegistry();
+        _ramSummary = ReadPhysicalRamSummary();
         (_dmiManufacturer, _dmiProductName, _dmiBaseboardProduct) = ReadDmiIdentityFromRegistry();
         _primaryGpu = DxgiVramDetector.TryDetectPrimaryGpu();
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
@@ -349,6 +364,7 @@ public sealed class SystemControlService : IDisposable
         var state = new SystemControlState
         {
             CpuName = _cpuName,
+            RamSummary = _ramSummary,
             CpuUsagePercent = SampleCpuUsagePercent(),
             GpdXboxKeyboardAvailable = HandheldToolboxService.IsGpdXboxKeyboardAvailable,
             CpuTopologyKind = topo.Kind.ToString(),
@@ -380,7 +396,7 @@ public sealed class SystemControlService : IDisposable
         state.GpuUsagePercent = amd.GpuUsagePercent;
         state.GfxClockMhz = amd.GfxClockMhz;
         state.MemClockMhz = amd.MemClockMhz;
-        state.CpuClockMhz = amd.CpuClockMhz;
+        state.CpuClockMhz = amd.CpuClockMhz > 0 ? amd.CpuClockMhz : SampleCpuClockMhz();
         state.GpuTempC = amd.GpuTempC;
         state.GpuSocTempC = amd.SocTempC;
         // Independent CPU Tctl temperature priority: SMU 0x59800 -> ADL2 CPU sensor -> ACPI ThermalZone -> SoC fallback
@@ -409,6 +425,10 @@ public sealed class SystemControlService : IDisposable
     public void Dispose()
     {
         SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
+        try { _cpuBaseFreqCounter?.Dispose(); } catch { }
+        try { _cpuPerfPctCounter?.Dispose(); } catch { }
+        _cpuBaseFreqCounter = null;
+        _cpuPerfPctCounter = null;
         _telemetry.Dispose();
     }
 
@@ -745,6 +765,105 @@ public sealed class SystemControlService : IDisposable
         return "AMD Ryzen APU";
     }
 
+    private int SampleCpuClockMhz()
+    {
+        lock (_cpuLock)
+        {
+            if (_cpuClockCountersFailed)
+            {
+                return _cachedCpuClockMhz;
+            }
+
+            if (_cachedCpuClockMhz > 0 && (DateTime.UtcNow - _lastCpuClockSampleUtc) < TimeSpan.FromMilliseconds(850))
+            {
+                return _cachedCpuClockMhz;
+            }
+
+            try
+            {
+                if (_cpuBaseFreqCounter is null || _cpuPerfPctCounter is null)
+                {
+                    _cpuBaseFreqCounter = new PerformanceCounter("Processor Information", "Processor Frequency", "_Total", readOnly: true);
+                    _cpuPerfPctCounter = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", readOnly: true);
+                    _cpuBaseFreqCounter.NextValue();
+                    _cpuPerfPctCounter.NextValue();
+                }
+
+                float baseMhz = _cpuBaseFreqCounter.NextValue();
+                float perfPct = _cpuPerfPctCounter.NextValue();
+                if (baseMhz > 100f && perfPct > 1f)
+                {
+                    _cachedCpuClockMhz = Math.Clamp((int)Math.Round(baseMhz * (perfPct / 100.0)), 400, 9000);
+                    _lastCpuClockSampleUtc = DateTime.UtcNow;
+                }
+            }
+            catch
+            {
+                _cpuClockCountersFailed = true;
+                try { _cpuBaseFreqCounter?.Dispose(); } catch { }
+                try { _cpuPerfPctCounter?.Dispose(); } catch { }
+                _cpuBaseFreqCounter = null;
+                _cpuPerfPctCounter = null;
+            }
+
+            return _cachedCpuClockMhz;
+        }
+    }
+
+    private static string ReadPhysicalRamSummary()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                @"root\CIMV2",
+                "SELECT Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType FROM Win32_PhysicalMemory");
+            using var results = searcher.Get();
+            ulong totalBytes = 0;
+            uint maxSpeed = 0;
+            uint memType = 0;
+            foreach (ManagementBaseObject obj in results)
+            {
+                using (obj)
+                {
+                    if (obj["Capacity"] is not null)
+                    {
+                        totalBytes += Convert.ToUInt64(obj["Capacity"]);
+                    }
+                    uint cfgSpeed = obj["ConfiguredClockSpeed"] is not null ? Convert.ToUInt32(obj["ConfiguredClockSpeed"]) : 0u;
+                    uint ratedSpeed = obj["Speed"] is not null ? Convert.ToUInt32(obj["Speed"]) : 0u;
+                    uint spd = cfgSpeed > 0 ? cfgSpeed : ratedSpeed;
+                    if (spd > maxSpeed) maxSpeed = spd;
+                    uint t = obj["SMBIOSMemoryType"] is not null ? Convert.ToUInt32(obj["SMBIOSMemoryType"]) : 0u;
+                    if (t > 0 && memType == 0) memType = t;
+                }
+            }
+
+            if (totalBytes == 0)
+            {
+                return string.Empty;
+            }
+
+            int totalGb = (int)Math.Round(totalBytes / (1024.0 * 1024.0 * 1024.0));
+            string ddrLabel = memType switch
+            {
+                34 => "DDR5",
+                35 => "LPDDR5",
+                26 => "DDR4",
+                30 => "LPDDR4",
+                24 => "DDR3",
+                _ => maxSpeed >= 4800 ? "DDR5" : (maxSpeed >= 2133 ? "DDR4" : "RAM")
+            };
+
+            return maxSpeed > 0
+                ? $"{totalGb}GB {ddrLabel}-{maxSpeed}"
+                : $"{totalGb}GB {ddrLabel}";
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
     private static (string Manufacturer, string ProductName, string BaseboardProduct) ReadDmiIdentityFromRegistry()
     {
         try
@@ -836,6 +955,8 @@ public sealed class SystemControlService : IDisposable
                 state.IsDynamicRefreshRate = _cachedIsDynamicRefreshRate;
                 state.DynamicCeilingHz = _cachedDynamicCeilingHz;
                 state.DynamicRefreshSupported = _cachedDynamicSupported;
+                state.PrimaryMonitorName = _cachedPrimaryMonitorName;
+                state.MaxMonitorRefreshRateHz = _cachedMaxMonitorRefreshRateHz;
                 state.SupportedRefreshRates = _cachedSupportedRates;
                 state.SupportedResolutions = _cachedSupportedResolutions;
                 return;
@@ -856,6 +977,8 @@ public sealed class SystemControlService : IDisposable
 
             List<int> rates;
             List<string> supportedRes;
+            string monitorName;
+            int maxMonitorHz;
             bool cacheHit = false;
             lock (_displayCacheLock)
             {
@@ -867,17 +990,22 @@ public sealed class SystemControlService : IDisposable
                 {
                     rates = _cachedSupportedRates.ToList();
                     supportedRes = _cachedSupportedResolutions.ToList();
+                    monitorName = _cachedPrimaryMonitorName;
+                    maxMonitorHz = _cachedMaxMonitorRefreshRateHz;
                     cacheHit = true;
                 }
                 else
                 {
                     rates = new List<int>();
                     supportedRes = new List<string>();
+                    monitorName = string.Empty;
+                    maxMonitorHz = 0;
                 }
             }
 
             if (!cacheHit)
             {
+                monitorName = ResolvePrimaryMonitorFriendlyName(devName);
                 rates = EnumerateRefreshRatesForResolution(devName, dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayOrientation);
                 if (rates.Count == 0 && dm.dmDisplayFrequency > 0)
                 {
@@ -887,11 +1015,16 @@ public sealed class SystemControlService : IDisposable
                 supportedRes = new List<string>();
                 var probe = CreateDevMode();
                 var seenRes = new HashSet<(uint W, uint H)>();
+                maxMonitorHz = (int)dm.dmDisplayFrequency;
                 for (int i = 0; EnumDisplaySettingsA(devName, i, ref probe); i++)
                 {
                     if (probe.dmBitsPerPel == 32 && probe.dmDisplayOrientation == dm.dmDisplayOrientation)
                     {
                         seenRes.Add((probe.dmPelsWidth, probe.dmPelsHeight));
+                        if (probe.dmDisplayFrequency > maxMonitorHz && probe.dmDisplayFrequency <= 1000)
+                        {
+                            maxMonitorHz = (int)probe.dmDisplayFrequency;
+                        }
                     }
                 }
 
@@ -916,10 +1049,14 @@ public sealed class SystemControlService : IDisposable
                     _cachedDisplayOrient = dm.dmDisplayOrientation;
                     _cachedSupportedRates = rates.ToList();
                     _cachedSupportedResolutions = supportedRes.ToList();
+                    _cachedPrimaryMonitorName = monitorName;
+                    _cachedMaxMonitorRefreshRateHz = maxMonitorHz;
                     _lastDisplayEnumUtc = DateTime.UtcNow;
                 }
             }
 
+            state.PrimaryMonitorName = monitorName;
+            state.MaxMonitorRefreshRateHz = Math.Max(maxMonitorHz, rates.Count > 0 ? rates[^1] : (int)dm.dmDisplayFrequency);
             state.SupportedRefreshRates = rates;
             state.SupportedResolutions = supportedRes;
 
@@ -1120,6 +1257,31 @@ public sealed class SystemControlService : IDisposable
         }
     }
 
+    private static string ResolvePrimaryMonitorFriendlyName(string? devName)
+    {
+        if (string.IsNullOrWhiteSpace(devName)) return string.Empty;
+        try
+        {
+            var dd = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+            if (EnumDisplayDevicesW(devName, 0, ref dd, 0))
+            {
+                string s = (dd.DeviceString ?? string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(s) &&
+                    !s.Contains("Generic PnP", StringComparison.OrdinalIgnoreCase) &&
+                    !s.Contains("通用即插即用", StringComparison.OrdinalIgnoreCase) &&
+                    !s.Contains("Generic Non-PnP", StringComparison.OrdinalIgnoreCase))
+                {
+                    return s;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore display device query failure
+        }
+        return string.Empty;
+    }
+
     private static DEVMODEA CreateDevMode() => new()
     {
         dmSize = (ushort)Marshal.SizeOf<DEVMODEA>()
@@ -1143,7 +1305,7 @@ public sealed class SystemControlService : IDisposable
         lock (_wmiCacheLock)
         {
             // Avoid ACPI EC / DDC WMI queries completely while HaloDeck is hidden in tray without OSD
-            bool needBatteryWmi = uiVisible || osdVisible || _batteryCachedAtUtc == DateTime.MinValue;
+            bool needBatteryWmi = state.HasBattery && (uiVisible || osdVisible || _batteryCachedAtUtc == DateTime.MinValue);
             if (needBatteryWmi)
             {
                 var batteryInterval = uiVisible
@@ -1155,10 +1317,11 @@ public sealed class SystemControlService : IDisposable
                 }
             }
 
-            bool needSlowWmi = uiVisible || _wmiCachedAtUtc == DateTime.MinValue;
+            bool needSlowWmi = (uiVisible || _wmiCachedAtUtc == DateTime.MinValue) &&
+                               (state.HasBattery || !_brightnessProbedUnsupported || !_skipThermalZoneWmi);
             if (needSlowWmi && (DateTime.UtcNow - _wmiCachedAtUtc) > TimeSpan.FromSeconds(10))
             {
-                RefreshWmiCacheLocked();
+                RefreshWmiCacheLocked(state.HasBattery);
             }
 
             state.BrightnessSupported = _cachedBrightnessSupported;
@@ -1296,32 +1459,40 @@ public sealed class SystemControlService : IDisposable
         _batteryCachedAtUtc = DateTime.UtcNow;
     }
 
-    private void RefreshWmiCacheLocked()
+    private void RefreshWmiCacheLocked(bool hasBattery)
     {
-        _cachedBrightnessSupported = false;
-        try
+        if (!_brightnessProbedUnsupported || hasBattery)
         {
-            using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
-            using var results = searcher.Get();
-            foreach (ManagementBaseObject obj in results)
+            _cachedBrightnessSupported = false;
+            try
             {
-                using (obj)
+                using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
+                using var results = searcher.Get();
+                foreach (ManagementBaseObject obj in results)
                 {
-                    if (obj["CurrentBrightness"] is { } raw)
+                    using (obj)
                     {
-                        _cachedBrightnessSupported = true;
-                        _cachedBrightnessPercent = Math.Clamp(Convert.ToInt32(raw), 0, 100);
-                        break;
+                        if (obj["CurrentBrightness"] is { } raw)
+                        {
+                            _cachedBrightnessSupported = true;
+                            _cachedBrightnessPercent = Math.Clamp(Convert.ToInt32(raw), 0, 100);
+                            break;
+                        }
                     }
                 }
             }
-        }
-        catch
-        {
-            _cachedBrightnessSupported = false;
+            catch
+            {
+                _cachedBrightnessSupported = false;
+            }
+
+            if (!hasBattery && !_cachedBrightnessSupported)
+            {
+                _brightnessProbedUnsupported = true;
+            }
         }
 
-        if ((DateTime.UtcNow - _fullCapCachedAtUtc) > TimeSpan.FromSeconds(30) || _cachedFullWh <= 0)
+        if (hasBattery && ((DateTime.UtcNow - _fullCapCachedAtUtc) > TimeSpan.FromSeconds(30) || _cachedFullWh <= 0))
         {
             try
             {
@@ -1355,6 +1526,7 @@ public sealed class SystemControlService : IDisposable
             try
             {
                 using var tzSearcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT HighPrecisionTemperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
+                var rawReadings = new List<uint>();
                 int hottestC = 0;
                 foreach (ManagementBaseObject obj in tzSearcher.Get())
                 {
@@ -1362,6 +1534,7 @@ public sealed class SystemControlService : IDisposable
                     {
                         if (obj["HighPrecisionTemperature"] is null) continue;
                         uint raw = Convert.ToUInt32(obj["HighPrecisionTemperature"]);
+                        rawReadings.Add(raw);
                         if (raw is >= 2880 and <= 3950)
                         {
                             int c = (int)Math.Round(raw / 10.0 - 273.15);
@@ -1369,7 +1542,17 @@ public sealed class SystemControlService : IDisposable
                         }
                     }
                 }
-                if (hottestC > 0)
+
+                // Many desktop motherboards expose a single static ACPI ThermalZone stub (3010 = 27.85°C / 301 K)
+                bool isSingleStaticStub = !hasBattery &&
+                                          rawReadings.Count == 1 &&
+                                          (rawReadings[0] == 3010 || rawReadings[0] == 2732);
+                if (isSingleStaticStub)
+                {
+                    _cachedThermalZoneTempC = 0;
+                    _skipThermalZoneWmi = true;
+                }
+                else if (hottestC > 0)
                 {
                     _cachedThermalZoneTempC = hottestC;
                 }
@@ -1675,6 +1858,25 @@ public sealed class SystemControlService : IDisposable
         uint numModeInfoArrayElements,
         [In] DISPLAYCONFIG_MODE_INFO[]? modeInfoArray,
         uint flags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAY_DEVICEW
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceKey;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICEW lpDisplayDevice, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Ansi)]
     [return: MarshalAs(UnmanagedType.Bool)]

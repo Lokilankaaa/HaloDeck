@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using HaloDeck.Core.Injection;
 
 namespace HaloDeck.App.Native;
 
@@ -98,6 +101,51 @@ public sealed class AmdGpuTelemetryService : IDisposable
         public ADLSingleSensorData[] sensors;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NvmlUtilization
+    {
+        public uint gpu;
+        public uint memory;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NvmlMemory
+    {
+        public ulong total;
+        public ulong free;
+        public ulong used;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlInitV2Delegate();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlShutdownDelegate();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetCountV2Delegate(out uint deviceCount);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetHandleByIndexV2Delegate(uint index, out nint device);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetNameDelegate(nint device, [Out] byte[] name, uint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetTemperatureDelegate(nint device, uint sensorType, out uint temp);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetUtilizationRatesDelegate(nint device, out NvmlUtilization utilization);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetClockInfoDelegate(nint device, uint clockType, out uint clock);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetPowerUsageDelegate(nint device, out uint powerMw);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetMemoryInfoDelegate(nint device, out NvmlMemory memory);
+
     private static readonly AdlMainMallocCallback AllocDelegate = size => Marshal.AllocHGlobal(Math.Max(4, size));
 
     private readonly object _lock = new();
@@ -106,7 +154,18 @@ public sealed class AmdGpuTelemetryService : IDisposable
     private bool _adlAvailable;
     private bool _disposed;
 
+    private nint _nvmlLib;
+    private nint _nvmlDevice;
+    private bool _nvmlAvailable;
+    private NvmlShutdownDelegate? _nvmlShutdown;
+    private NvmlDeviceGetTemperatureDelegate? _nvmlGetTemp;
+    private NvmlDeviceGetUtilizationRatesDelegate? _nvmlGetUtil;
+    private NvmlDeviceGetClockInfoDelegate? _nvmlGetClock;
+    private NvmlDeviceGetPowerUsageDelegate? _nvmlGetPower;
+    private NvmlDeviceGetMemoryInfoDelegate? _nvmlGetMem;
+
     private string _dxgiAdapterLabel = "AMD Radeon Graphics";
+    private GpuVendor _dxgiVendor = GpuVendor.Unknown;
     private string? _dxgiLuidPrefix;
     private int _dxgiDedicatedTotalMb;
     private int _dxgiSharedTotalMb;
@@ -130,7 +189,18 @@ public sealed class AmdGpuTelemetryService : IDisposable
     public AmdGpuTelemetryService()
     {
         TryInitializeDxgiAdapterMetadata();
-        TryInitializeAdl();
+        if (_dxgiVendor == GpuVendor.Nvidia)
+        {
+            TryInitializeNvml();
+        }
+        else
+        {
+            TryInitializeAdl();
+            if (!_adlAvailable)
+            {
+                TryInitializeNvml();
+            }
+        }
     }
 
     private void TryInitializeDxgiAdapterMetadata()
@@ -146,11 +216,7 @@ public sealed class AmdGpuTelemetryService : IDisposable
             IntPtr vtable = Marshal.ReadIntPtr(factoryPtr);
             var enumAdapters1 = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Delegate>(Marshal.ReadIntPtr(vtable, 12 * IntPtr.Size));
 
-            nuint bestDed = 0;
-            string bestDesc = _dxgiAdapterLabel;
-            nuint bestShared = 0;
-            LUID bestLuid = default;
-            bool foundAmd = false;
+            var candidates = new List<(GpuAdapterProfile Profile, LUID Luid)>();
 
             for (uint idx = 0; idx < 8; idx++)
             {
@@ -165,22 +231,10 @@ public sealed class AmdGpuTelemetryService : IDisposable
                     var getDesc1 = Marshal.GetDelegateForFunctionPointer<GetDesc1Delegate>(Marshal.ReadIntPtr(aVtable, 10 * IntPtr.Size));
                     if (getDesc1(adapterPtr, out var desc) >= 0 && (desc.Flags & 2) == 0)
                     {
-                        bool isAmd = desc.VendorId == 0x1002;
-                        if (isAmd && (!foundAmd || desc.DedicatedVideoMemory > bestDed))
-                        {
-                            foundAmd = true;
-                            bestDed = desc.DedicatedVideoMemory;
-                            bestShared = desc.SharedSystemMemory;
-                            bestDesc = string.IsNullOrWhiteSpace(desc.Description) ? _dxgiAdapterLabel : desc.Description.Trim();
-                            bestLuid = desc.AdapterLuid;
-                        }
-                        else if (!foundAmd && desc.DedicatedVideoMemory > bestDed)
-                        {
-                            bestDed = desc.DedicatedVideoMemory;
-                            bestShared = desc.SharedSystemMemory;
-                            bestDesc = string.IsNullOrWhiteSpace(desc.Description) ? _dxgiAdapterLabel : desc.Description.Trim();
-                            bestLuid = desc.AdapterLuid;
-                        }
+                        int dedicatedMb = (int)Math.Round(desc.DedicatedVideoMemory / (1024.0 * 1024.0));
+                        int sharedMb = (int)Math.Round(desc.SharedSystemMemory / (1024.0 * 1024.0));
+                        var profile = DxgiVramDetector.ClassifyGpu(desc.VendorId, desc.DeviceId, desc.Description, dedicatedMb, sharedMb);
+                        candidates.Add((profile, desc.AdapterLuid));
                     }
                 }
                 finally
@@ -189,17 +243,20 @@ public sealed class AmdGpuTelemetryService : IDisposable
                 }
             }
 
-            if (foundAmd || bestDed > 0)
+            var selected = DxgiVramDetector.SelectPrimaryAdapter(candidates.Select(c => c.Profile));
+            if (selected is not null)
             {
-                if (!string.IsNullOrWhiteSpace(bestDesc))
+                var matched = candidates.FirstOrDefault(c => ReferenceEquals(c.Profile, selected));
+                if (!string.IsNullOrWhiteSpace(selected.Description))
                 {
-                    _dxgiAdapterLabel = bestDesc;
+                    _dxgiAdapterLabel = selected.Description;
                 }
-                if (bestDed > 0)
+                _dxgiVendor = selected.Vendor;
+                _dxgiDedicatedTotalMb = selected.DedicatedVramMb;
+                _dxgiSharedTotalMb = selected.SharedSystemMemoryMb;
+                if (selected.DedicatedVramMb > 0)
                 {
-                    _dxgiDedicatedTotalMb = (int)Math.Round(bestDed / (1024.0 * 1024.0));
-                    _dxgiSharedTotalMb = (int)Math.Round(bestShared / (1024.0 * 1024.0));
-                    _dxgiLuidPrefix = $"luid_0x{unchecked((uint)bestLuid.HighPart):X8}_0x{bestLuid.LowPart:X8}_";
+                    _dxgiLuidPrefix = $"luid_0x{unchecked((uint)matched.Luid.HighPart):X8}_0x{matched.Luid.LowPart:X8}_";
                 }
             }
         }
@@ -301,11 +358,115 @@ public sealed class AmdGpuTelemetryService : IDisposable
         }
     }
 
+    private void TryInitializeNvml()
+    {
+        try
+        {
+            nint lib = 0;
+            if (!NativeLibrary.TryLoad("nvml.dll", out lib))
+            {
+                string nvsmiDll = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "NVIDIA Corporation",
+                    "NVSMI",
+                    "nvml.dll");
+                if (!File.Exists(nvsmiDll) || !NativeLibrary.TryLoad(nvsmiDll, out lib))
+                {
+                    return;
+                }
+            }
+
+            if (!NativeLibrary.TryGetExport(lib, "nvmlInit_v2", out nint pInit) ||
+                !NativeLibrary.TryGetExport(lib, "nvmlShutdown", out nint pShutdown) ||
+                !NativeLibrary.TryGetExport(lib, "nvmlDeviceGetCount_v2", out nint pGetCount) ||
+                !NativeLibrary.TryGetExport(lib, "nvmlDeviceGetHandleByIndex_v2", out nint pGetHandle) ||
+                !NativeLibrary.TryGetExport(lib, "nvmlDeviceGetTemperature", out nint pGetTemp) ||
+                !NativeLibrary.TryGetExport(lib, "nvmlDeviceGetUtilizationRates", out nint pGetUtil) ||
+                !NativeLibrary.TryGetExport(lib, "nvmlDeviceGetClockInfo", out nint pGetClock))
+            {
+                NativeLibrary.Free(lib);
+                return;
+            }
+
+            var initFn = Marshal.GetDelegateForFunctionPointer<NvmlInitV2Delegate>(pInit);
+            if (initFn() != 0)
+            {
+                NativeLibrary.Free(lib);
+                return;
+            }
+
+            var shutdownFn = Marshal.GetDelegateForFunctionPointer<NvmlShutdownDelegate>(pShutdown);
+            var getCountFn = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetCountV2Delegate>(pGetCount);
+            var getHandleFn = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetHandleByIndexV2Delegate>(pGetHandle);
+
+            if (getCountFn(out uint devCount) != 0 || devCount == 0)
+            {
+                try { shutdownFn(); } catch { }
+                NativeLibrary.Free(lib);
+                return;
+            }
+
+            nint chosenDev = 0;
+            NvmlDeviceGetNameDelegate? getNameFn = NativeLibrary.TryGetExport(lib, "nvmlDeviceGetName", out nint pGetName)
+                ? Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetNameDelegate>(pGetName)
+                : null;
+
+            for (uint i = 0; i < Math.Min(devCount, 4u); i++)
+            {
+                if (getHandleFn(i, out nint dev) != 0 || dev == 0) continue;
+                if (chosenDev == 0) chosenDev = dev;
+                if (getNameFn is not null && !string.IsNullOrWhiteSpace(_dxgiAdapterLabel))
+                {
+                    var buf = new byte[128];
+                    if (getNameFn(dev, buf, (uint)buf.Length) == 0)
+                    {
+                        int nul = Array.IndexOf(buf, (byte)0);
+                        string nvName = Encoding.UTF8.GetString(buf, 0, nul >= 0 ? nul : buf.Length).Trim();
+                        if (!string.IsNullOrWhiteSpace(nvName) &&
+                            _dxgiAdapterLabel.Contains(nvName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosenDev = dev;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (chosenDev == 0)
+            {
+                try { shutdownFn(); } catch { }
+                NativeLibrary.Free(lib);
+                return;
+            }
+
+            _nvmlLib = lib;
+            _nvmlDevice = chosenDev;
+            _nvmlShutdown = shutdownFn;
+            _nvmlGetTemp = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetTemperatureDelegate>(pGetTemp);
+            _nvmlGetUtil = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetUtilizationRatesDelegate>(pGetUtil);
+            _nvmlGetClock = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetClockInfoDelegate>(pGetClock);
+            if (NativeLibrary.TryGetExport(lib, "nvmlDeviceGetPowerUsage", out nint pGetPower))
+            {
+                _nvmlGetPower = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetPowerUsageDelegate>(pGetPower);
+            }
+            if (NativeLibrary.TryGetExport(lib, "nvmlDeviceGetMemoryInfo", out nint pGetMem))
+            {
+                _nvmlGetMem = Marshal.GetDelegateForFunctionPointer<NvmlDeviceGetMemoryInfoDelegate>(pGetMem);
+            }
+            _nvmlAvailable = true;
+        }
+        catch
+        {
+            _nvmlAvailable = false;
+            _nvmlDevice = 0;
+        }
+    }
+
     public AmdTelemetrySnapshot Sample()
     {
         var snap = new AmdTelemetrySnapshot
         {
-            Available = _adlAvailable,
+            Available = _adlAvailable || _nvmlAvailable,
             AdapterLabel = _dxgiAdapterLabel,
             VramTotalMb = _dxgiDedicatedTotalMb,
             SharedVramTotalMb = _dxgiSharedTotalMb
@@ -363,6 +524,51 @@ public sealed class AmdGpuTelemetryService : IDisposable
                 catch
                 {
                     // Keep defaults on transient driver reset
+                }
+            }
+
+            else if (_nvmlAvailable && _nvmlDevice != 0)
+            {
+                try
+                {
+                    if (_nvmlGetUtil is not null && _nvmlGetUtil(_nvmlDevice, out var util) == 0)
+                    {
+                        snap.GpuUsagePercent = Math.Clamp((int)util.gpu, 0, 100);
+                    }
+                    if (_nvmlGetClock is not null)
+                    {
+                        if (_nvmlGetClock(_nvmlDevice, 0, out uint gfxClk) == 0)
+                        {
+                            snap.GfxClockMhz = (int)gfxClk;
+                        }
+                        if (_nvmlGetClock(_nvmlDevice, 2, out uint memClk) == 0)
+                        {
+                            snap.MemClockMhz = (int)memClk;
+                        }
+                    }
+                    if (_nvmlGetTemp is not null && _nvmlGetTemp(_nvmlDevice, 0, out uint gpuTemp) == 0)
+                    {
+                        snap.GpuTempC = (int)gpuTemp;
+                    }
+                    if (_nvmlGetPower is not null && _nvmlGetPower(_nvmlDevice, out uint powerMw) == 0)
+                    {
+                        snap.ApuPowerWatts = Math.Max(0, (int)Math.Round(powerMw / 1000.0));
+                    }
+                    if (_nvmlGetMem is not null && _nvmlGetMem(_nvmlDevice, out var memInfo) == 0)
+                    {
+                        if (snap.VramTotalMb <= 0 && memInfo.total > 0)
+                        {
+                            snap.VramTotalMb = (int)Math.Round(memInfo.total / (1024.0 * 1024.0));
+                        }
+                        if (memInfo.used > 0)
+                        {
+                            snap.VramUsedMb = (int)Math.Round(memInfo.used / (1024.0 * 1024.0));
+                        }
+                    }
+                }
+                catch
+                {
+                    // Keep defaults on transient NVML query failure
                 }
             }
 
@@ -446,6 +652,17 @@ public sealed class AmdGpuTelemetryService : IDisposable
                 _context = 0;
             }
             _adlAvailable = false;
+            if (_nvmlAvailable)
+            {
+                try { _nvmlShutdown?.Invoke(); } catch { }
+                _nvmlAvailable = false;
+                _nvmlDevice = 0;
+            }
+            if (_nvmlLib != 0)
+            {
+                try { NativeLibrary.Free(_nvmlLib); } catch { }
+                _nvmlLib = 0;
+            }
         }
     }
 }

@@ -22,7 +22,7 @@ public sealed class DeviceCompatAndKeyLearnTests
         Assert.True(profile.IsGpdWin5);
         Assert.True(profile.SupportsGpdBackKeys);
         Assert.True(profile.SupportsEcFan);
-        Assert.Equal("GPD Win 5 满血特调", profile.CompatModeLabel);
+        Assert.Equal("GPD Win 5 硬件直控", profile.CompatModeLabel);
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public sealed class DeviceCompatAndKeyLearnTests
         Assert.False(profile.IsGpdWin5);
         Assert.False(profile.SupportsGpdBackKeys);
         Assert.False(profile.SupportsEcFan);
-        Assert.Equal("通用 AMD 掌机兼容模式", profile.CompatModeLabel);
+        Assert.Equal("GPD 掌机直控", profile.CompatModeLabel);
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public sealed class DeviceCompatAndKeyLearnTests
         Assert.True(unknownLong.DisplayModel.Length <= 20);
         Assert.StartsWith("AYANEO KUN", unknownLong.DisplayModel);
         Assert.Equal("AMD iGPU", unknownLong.ShortGpuName);
-        Assert.Equal("通用 AMD 掌机兼容模式", unknownLong.CompatModeLabel);
+        Assert.Equal("通用掌机模式", unknownLong.CompatModeLabel);
 
         var placeholder = DeviceProfileDetector.Detect(
             manufacturer: "OEM",

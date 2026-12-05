@@ -47,6 +47,19 @@ public sealed class HaloDeckV070BreakoutTests
     }
 
     [Fact]
+    public void DxgiVramDetector_SelectPrimaryAdapter_PrefersDiscreteNvidiaOverIntelIgpu()
+    {
+        var intelIgpu = DxgiVramDetector.ClassifyGpu(0x8086u, 0x7D67u, "Intel(R) Graphics", 128, 24256);
+        var rtx5070Ti = DxgiVramDetector.ClassifyGpu(0x10DEu, 0x2C05u, "NVIDIA GeForce RTX 5070 Ti", 16303, 24256);
+
+        var selected = DxgiVramDetector.SelectPrimaryAdapter([intelIgpu, rtx5070Ti]);
+        Assert.NotNull(selected);
+        Assert.Equal(GpuVendor.Nvidia, selected!.Vendor);
+        Assert.Equal(GpuArchitectureTier.NvidiaRtx40Plus, selected.Tier);
+        Assert.Equal(16303, selected.DedicatedVramMb);
+    }
+
+    [Fact]
     public void DeviceProfileDetector_ThreeTierAdaptiveModes_AndManualOverrides()
     {
         var rtx3080 = DxgiVramDetector.ClassifyGpu(0x10DEu, 0x2206u, "NVIDIA GeForce RTX 3080", 10240, 16384);
@@ -63,9 +76,27 @@ public sealed class HaloDeckV070BreakoutTests
 
         Assert.Equal(AppExperienceMode.DesktopCompanion, desktop.ExperienceMode);
         Assert.Equal("desktop", desktop.ExperienceModeKey);
+        Assert.Equal("桌面模式", desktop.ExperienceModeLabel);
+        Assert.False(desktop.SupportsFullHardwareControl);
         Assert.False(desktop.ShouldManageTdpAndFan);
         Assert.True(desktop.IsDesktopOrLaptop);
         Assert.Equal("NVIDIA", desktop.GpuVendor);
+
+        // Non-GPD Desktop requesting "full" must auto-downgrade to DesktopCompanion
+        var desktopForceFull = DeviceProfileDetector.Detect(
+            manufacturer: "ASUS",
+            productName: "ROG STRIX B650E-F",
+            baseboardProduct: "ROG STRIX B650E-F GAMING WIFI",
+            gpuName: rtx3080.Description,
+            gpdV2Connected: false,
+            ecReady: false,
+            hasBattery: false,
+            primaryGpu: rtx3080,
+            preferredExperienceMode: "full");
+
+        Assert.Equal(AppExperienceMode.DesktopCompanion, desktopForceFull.ExperienceMode);
+        Assert.False(desktopForceFull.SupportsFullHardwareControl);
+        Assert.False(desktopForceFull.ShouldManageTdpAndFan);
 
         var z1e = DxgiVramDetector.ClassifyGpu(0x1002u, 0x15BFu, "AMD Radeon(TM) 780M Graphics", 4096, 12288);
         var ally = DeviceProfileDetector.Detect(
@@ -81,10 +112,12 @@ public sealed class HaloDeckV070BreakoutTests
 
         Assert.Equal(AppExperienceMode.HandheldCoexist, ally.ExperienceMode);
         Assert.Equal("coexist", ally.ExperienceModeKey);
+        Assert.Equal("通用掌机模式", ally.ExperienceModeLabel);
         Assert.True(ally.IsHandheld);
+        Assert.False(ally.SupportsFullHardwareControl);
         Assert.False(ally.ShouldManageTdpAndFan);
 
-        // User manual override on ROG Ally to full mode
+        // Non-GPD handheld (ROG Ally X) requesting "full" must auto-downgrade to HandheldCoexist
         var allyOverrideFull = DeviceProfileDetector.Detect(
             manufacturer: "ASUSTeK COMPUTER INC.",
             productName: "ROG Ally X RC72LA",
@@ -96,8 +129,24 @@ public sealed class HaloDeckV070BreakoutTests
             primaryGpu: z1e,
             preferredExperienceMode: "full");
 
-        Assert.Equal(AppExperienceMode.GpdFull, allyOverrideFull.ExperienceMode);
-        Assert.True(allyOverrideFull.ShouldManageTdpAndFan);
+        Assert.Equal(AppExperienceMode.HandheldCoexist, allyOverrideFull.ExperienceMode);
+        Assert.False(allyOverrideFull.SupportsFullHardwareControl);
+        Assert.False(allyOverrideFull.ShouldManageTdpAndFan);
+
+        // Other GPD handheld (GPD WIN MAX 3) supports opting into GpdFull
+        var gpdMax3Full = DeviceProfileDetector.Detect(
+            manufacturer: "GPD",
+            productName: "GPD WIN MAX 3",
+            baseboardProduct: "G1619-06",
+            gpuName: "AMD Radeon(TM) 8060S Graphics",
+            gpdV2Connected: false,
+            ecReady: false,
+            hasBattery: true,
+            preferredExperienceMode: "full");
+
+        Assert.Equal(AppExperienceMode.GpdFull, gpdMax3Full.ExperienceMode);
+        Assert.True(gpdMax3Full.SupportsFullHardwareControl);
+        Assert.True(gpdMax3Full.ShouldManageTdpAndFan);
 
         // GPD Win 5 auto full mode & manual desktop override
         var win5 = DeviceProfileDetector.Detect(
@@ -111,6 +160,8 @@ public sealed class HaloDeckV070BreakoutTests
             preferredExperienceMode: "auto");
 
         Assert.Equal(AppExperienceMode.GpdFull, win5.ExperienceMode);
+        Assert.Equal("GPD 专享模式", win5.ExperienceModeLabel);
+        Assert.True(win5.SupportsFullHardwareControl);
         Assert.True(win5.ShouldManageTdpAndFan);
 
         var win5AsDesktop = DeviceProfileDetector.Detect(
@@ -412,6 +463,205 @@ public sealed class HaloDeckV070BreakoutTests
         int guardIdx = qamControlsBlock.IndexOf("${canManageTdpAndFan() ? `", StringComparison.Ordinal);
         int swIdx = qamControlsBlock.IndexOf("swPowerLinkage", StringComparison.Ordinal);
         Assert.True(guardIdx < swIdx, "QAM swPowerLinkage must appear inside canManageTdpAndFan() guard");
+    }
+
+    [Fact]
+    public void WebUi_DesktopCompanionMonitorAndCharts_AvoidsServiceNagAndStretchedSvgText()
+    {
+        string? repoRoot = FindRepoRootWithWebUi();
+        Assert.NotNull(repoRoot);
+
+        string appJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "app.js"));
+        string stylesCss = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "styles.css"));
+
+        Assert.Contains(".mon-kpi-grid.is-companion", stylesCss, StringComparison.Ordinal);
+        Assert.Contains("mon-kpi-grid ${!monManageHw", appJs, StringComparison.Ordinal);
+        Assert.Contains("RTSS 帧率采集就绪", appJs, StringComparison.Ordinal);
+        Assert.Contains("sparkline-legend", appJs, StringComparison.Ordinal);
+
+        int chartStart = appJs.IndexOf("function buildSvgChart(", StringComparison.Ordinal);
+        Assert.True(chartStart > 0);
+        int chartEnd = appJs.IndexOf("function formatSteadyBadge(", chartStart, StringComparison.Ordinal);
+        Assert.True(chartEnd > chartStart);
+        string chartFn = appJs.Substring(chartStart, chartEnd - chartStart);
+        Assert.DoesNotContain("<text ", chartFn, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Intel(R) Core(TM) Ultra 7 265K", "Core Ultra 7 265K")]
+    [InlineData("AMD Ryzen 7 9800X3D 8-Core Processor", "Ryzen 7 9800X3D")]
+    [InlineData("AMD Ryzen AI Max+ 395 w/ Radeon 8060S", "Ryzen AI Max+ 395")]
+    public void DeviceProfileDetector_ExtractShortCpuName_FormatsIntelAndAmdModels(string raw, string expected)
+    {
+        Assert.Equal(expected, DeviceProfileDetector.ExtractShortCpuName(raw));
+    }
+
+    [Fact]
+    public void WebUi_DesktopMode_UsesRealHardwareModelsAndDynamicRefreshOptions()
+    {
+        string? repoRoot = FindRepoRootWithWebUi();
+        Assert.NotNull(repoRoot);
+
+        string appJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "app.js"));
+        Assert.Contains("function getRealGpuLabel()", appJs, StringComparison.Ordinal);
+        Assert.Contains("function getRealCpuLabel()", appJs, StringComparison.Ordinal);
+        Assert.Contains("function getRealRamLabel()", appJs, StringComparison.Ordinal);
+        Assert.Contains("function buildGamePerfRefreshOptions(", appJs, StringComparison.Ordinal);
+        Assert.Contains("NvidiaRtx40Plus", appJs, StringComparison.Ordinal);
+        Assert.Contains("resolvePowerCeiling(", appJs, StringComparison.Ordinal);
+
+        int tuneStart = appJs.IndexOf("function renderTuneView()", StringComparison.Ordinal);
+        int tuneEnd = appJs.IndexOf("function renderLibraryView()", tuneStart, StringComparison.Ordinal);
+        Assert.True(tuneStart > 0 && tuneEnd > tuneStart);
+        string tuneFn = appJs.Substring(tuneStart, tuneEnd - tuneStart);
+        Assert.Contains("const sys = snap?.systemControl || {};", tuneFn, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("HaloDeck.SingleInstance.Mutex", "Default", "HaloDeck.SingleInstance.Mutex")]
+    [InlineData("HaloDeck.SingleInstance.Mutex", "default", "HaloDeck.SingleInstance.Mutex")]
+    [InlineData("HaloDeck.SingleInstance.Mutex", null, "HaloDeck.SingleInstance.Mutex")]
+    [InlineData("HaloDeck.SingleInstance.Mutex", "exebox-ABC123", "HaloDeck.SingleInstance.Mutex.exebox-ABC123")]
+    public void App_ResolveSingleInstanceObjectName_ScopesNonDefaultDesktops(
+        string baseName,
+        string? desktopName,
+        string expected)
+    {
+        Assert.Equal(expected, global::HaloDeck.App.App.ResolveSingleInstanceObjectName(baseName, desktopName));
+    }
+
+    [Fact]
+    public void PresetCatalog_Rtx40Plus_RanksFourDedicatedRtx4050PresetsWithoutLegacy2030Clutter()
+    {
+        var rtx5070Ti = DxgiVramDetector.ClassifyGpu(0x10DEu, 0x2C05u, "NVIDIA GeForce RTX 5070 Ti", 16303, 24256);
+        var top4 = PresetCatalog.GetPresetsForGpu(rtx5070Ti).Take(4).ToList();
+
+        Assert.Equal("nvidia-rtx40-50-dlss", top4[0].Id);
+        Assert.All(top4, p =>
+        {
+            Assert.StartsWith("nvidia-rtx40-50-", p.Id, StringComparison.Ordinal);
+            Assert.False(p.Config.EnableFakenvapi);
+            Assert.False(p.Config.SpoofDxgi);
+            Assert.False(string.IsNullOrWhiteSpace(p.Subtitle));
+        });
+    }
+
+    [Fact]
+    public void CompatPresetsJson_ExpandedCatalogCoversRecentReleasesAndConcreteParams()
+    {
+        string? repoRoot = FindRepoRootWithCompatJson();
+        Assert.NotNull(repoRoot);
+
+        var catalog = GameCompatibilityCatalog.LoadFromAppBaseOrDefault(repoRoot);
+        Assert.True(catalog.Count >= 40, $"Expected >= 40 community recipes, found {catalog.Count}");
+
+        var crimson = catalog.Match("steam:3321460", "Crimson Desert Enhanced", @"D:\Steam\CrimsonDesert.exe");
+        Assert.NotNull(crimson);
+        Assert.Equal("dxgi.dll", crimson!.RecommendedProxyDll);
+
+        var nioh3 = catalog.Match("steam:3681010", "Nioh 3", @"D:\Steam\nioh3.exe");
+        Assert.NotNull(nioh3);
+
+        var pbz = catalog.Match("steam:4115450", "Phantom Blade Zero", @"D:\Steam\PBZ-Win64-Shipping.exe");
+        Assert.NotNull(pbz);
+
+        var doom = catalog.Match("steam:3017860", "DOOM: The Dark Ages", @"D:\Steam\DOOMTheDarkAges.exe");
+        Assert.NotNull(doom);
+        Assert.Equal("winmm.dll", doom!.RecommendedProxyDll);
+    }
+
+    [Fact]
+    public void WebUi_DynamicMonitorFpsCaps_MaximizedLayoutAndCompatBrowser_AreWired()
+    {
+        string? repoRoot = FindRepoRootWithWebUi();
+        Assert.NotNull(repoRoot);
+
+        string appJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "app.js"));
+        string stylesCss = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "styles.css"));
+
+        Assert.Contains("function computeVrrFpsCap(", appJs, StringComparison.Ordinal);
+        Assert.Contains("function buildRtssCapPresets(", appJs, StringComparison.Ordinal);
+        Assert.Contains("function buildOptiFpsLimitOptions(", appJs, StringComparison.Ordinal);
+        Assert.Contains("function openCustomOptiFpsModal(", appJs, StringComparison.Ordinal);
+        Assert.Contains("function openCompatCatalogModal(", appJs, StringComparison.Ordinal);
+        Assert.Contains("gpu-preset-explain", appJs, StringComparison.Ordinal);
+        Assert.Contains("compat-param-chips", appJs, StringComparison.Ordinal);
+
+        Assert.Contains("max-width: 1720px;", stylesCss, StringComparison.Ordinal);
+        Assert.Contains("grid-auto-rows: minmax(48px, 60px);", stylesCss, StringComparison.Ordinal);
+        Assert.Contains(".gpu-preset-explain", stylesCss, StringComparison.Ordinal);
+        Assert.Contains(".compat-browser-modal", stylesCss, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PresetCatalog_DlssNativeMfgPassthrough_DisablesOptiScalerFgHooksCleanly()
+    {
+        var preset = PresetCatalog.GetById("nvidia-rtx40-50-dlss-mfg");
+        Assert.Equal("dlssg_native", preset.Config.FgType);
+        Assert.Equal("dlss", preset.Config.SrMode);
+        Assert.False(preset.Config.EnableFakenvapi);
+        Assert.False(preset.Config.SpoofDxgi);
+        Assert.False(preset.Config.StreamlineSpoofing);
+
+        var ini = IniDocument.Parse("[FSR]\nFsr4GpuSupport=auto\n[FrameGen]\nEnabled=auto\nFGInput=auto\nFGOutput=auto\n");
+        PresetCatalog.ApplyToIni(ini, preset.Config, gameHasNativeDlssG: true);
+
+        Assert.Equal("dlss", ini.Get("Upscalers", "Dx12Upscaler"));
+        Assert.Equal("false", ini.Get("FrameGen", "Enabled"));
+        Assert.Equal("nofg", ini.Get("FrameGen", "FGInput"));
+        Assert.Equal("nofg", ini.Get("FrameGen", "FGOutput"));
+    }
+
+    [Fact]
+    public void GameCompatibilityCatalog_ParsesAndMergesOfficialOptiScalerWikiMarkdown()
+    {
+        const string sampleMd = """
+            | Game | Compatibility | Upscaler <br>Inputs | OptiPatcher <br>Support | Notes | Images |
+            | ---- | :-----------: | :-----------------: | :---------------------: | ----- | :----: |
+            | [Alan Wake 2](Alan-Wake-II) | ✅ | DLSS |  | Northlight engine works great | [1](https://example.com/1) |
+            | [7 Days To Die](7-Days-to-Die) | ✅ | DLSS |  | Make sure **EAC** is disabled. Use `winmm.dll` if needed. |  |
+            | [Avowed](Avowed) | ✅ | DLSS, FSR3 | ✨ | FSR4 requires **AutoExposure ON** |  |
+            | Atlas Fallen: Reign Of Sand | ❌ |  |  | OptiScaler cannot hook this game's FSR2 inputs. |  |
+            """;
+
+        var wiki = GameCompatibilityCatalog.ParseWikiCompatibilityMarkdown(sampleMd);
+        Assert.Equal(4, wiki.Count);
+
+        var aw2 = wiki.Single(e => e.Title == "Alan Wake 2");
+        Assert.Equal("verified", aw2.Status);
+        Assert.Equal("https://github.com/optiscaler/OptiScaler/wiki/Alan-Wake-II", aw2.WikiUrl);
+        Assert.Equal("DLSS", aw2.SupportedInputs);
+        Assert.Equal("optiscaler-wiki", aw2.Source);
+
+        var sevenDays = wiki.Single(e => e.Title == "7 Days To Die");
+        Assert.Equal("caution", sevenDays.Status);
+        Assert.Equal("winmm.dll", sevenDays.RecommendedProxyDll);
+
+        var avowed = wiki.Single(e => e.Title == "Avowed");
+        Assert.True(avowed.EnableOptiPatcher);
+
+        var atlas = wiki.Single(e => e.Title.StartsWith("Atlas Fallen", StringComparison.Ordinal));
+        Assert.Equal("not_working", atlas.Status);
+
+        var curated = new List<GameCompatPresetEntry>
+        {
+            new()
+            {
+                Id = "alan-wake-2",
+                Title = "心灵杀手 2 (Alan Wake 2)",
+                TitleKeywords = ["Alan Wake 2", "心灵杀手2"],
+                RecommendedProxyDll = "dxgi.dll",
+                Note = "精选中文备注"
+            }
+        };
+
+        var (merged, added) = GameCompatibilityCatalog.MergeEntries(curated, wiki);
+        Assert.Equal(3, added);
+        Assert.Equal(4, merged.Count);
+        var mergedAw2 = merged.Single(e => e.Id == "alan-wake-2");
+        Assert.Equal("精选中文备注", mergedAw2.Note);
+        Assert.Equal("https://github.com/optiscaler/OptiScaler/wiki/Alan-Wake-II", mergedAw2.WikiUrl);
+        Assert.Equal("DLSS", mergedAw2.SupportedInputs);
     }
 
     private static string? FindRepoRootWithWebUi()

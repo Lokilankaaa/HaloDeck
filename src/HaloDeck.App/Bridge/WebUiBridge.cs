@@ -46,7 +46,8 @@ public sealed class WebUiBridge : IDisposable
     private readonly SystemControlService _systemControl;
     private readonly GpdControllerService _gpdController = new();
     private readonly HandheldToolboxService _toolbox = new();
-    private readonly GameCompatibilityCatalog _compatCatalog = GameCompatibilityCatalog.LoadFromAppBaseOrDefault();
+    private volatile GameCompatibilityCatalog _compatCatalog = GameCompatibilityCatalog.LoadWithWikiCache();
+    private readonly SemaphoreSlim _compatSyncGate = new(1, 1);
     private readonly GameXInputIsolator _xinputIsolator = new();
     private readonly RtssSharedMemoryClient _rtssClient = new();
     private readonly GyroMotionService _gyroService;
@@ -110,6 +111,23 @@ public sealed class WebUiBridge : IDisposable
     public event Action? OverlayHudUpdated;
     public event Action<string>? LanguageChanged;
     public event Action<WindowBackdropMode, bool>? WindowBackdropChanged;
+    public event Action<string>? WindowTitleChanged;
+
+    public bool AllowUnsupportedFullModeForVerify { get; set; }
+
+    public string ResolveMainWindowTitle()
+    {
+        var profile = DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState());
+        return profile.ExperienceMode switch
+        {
+            AppExperienceMode.DesktopCompanion => $"HaloDeck · {profile.DisplayModel} 桌面模式",
+            AppExperienceMode.HandheldCoexist => $"HaloDeck · {profile.DisplayModel} 通用掌机",
+            _ => "HaloDeck · GPD 掌机中控"
+        };
+    }
+
+    public bool ShouldManageTdpAndFan =>
+        DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState()).ShouldManageTdpAndFan;
 
     public WindowBackdropMode CurrentWindowBackdrop =>
         UiThemeCatalog.ResolveBackdropMode(_settings.UiTheme, _pluginStore.GetActiveThemeOverride()?.Variables);
@@ -338,6 +356,28 @@ public sealed class WebUiBridge : IDisposable
         _ = RefreshComponentsCatalogSilentAsync();
         _ = SyncBackButtonHardwareSilentAsync();
         _ = CheckAppUpdateSilentOnStartupAsync();
+        if (!IsVerifyOrCaptureCliRun && _compatCatalog.WikiCount == 0)
+        {
+            _ = SyncCompatCatalogSilentAsync();
+        }
+    }
+
+    private async Task SyncCompatCatalogSilentAsync()
+    {
+        try
+        {
+            var res = await GameCompatibilityCatalog.SyncOfficialWikiAsync(
+                mirrorPrefix: _settings.PluginDownloadMirrorPrefix).ConfigureAwait(false);
+            if (res.Ok && res.Catalog is not null)
+            {
+                _compatCatalog = res.Catalog;
+                BroadcastStateSnapshot();
+            }
+        }
+        catch
+        {
+            // Ignore silent background Wiki sync errors
+        }
     }
 
     private static string CurrentAppVersion
@@ -1177,6 +1217,9 @@ public sealed class WebUiBridge : IDisposable
                 "setAppExperienceMode" => SetAppExperienceMode(payload),
                 "setEnableGameFridgeHotkey" => SetEnableGameFridgeHotkey(payload),
                 "applyGameCompatPreset" => ApplyGameCompatPreset(payload),
+                "applyGameCompatById" => ApplyGameCompatById(payload),
+                "getCompatCatalog" => GetCompatCatalog(),
+                "syncCompatCatalog" => await SyncCompatCatalogAsync().ConfigureAwait(false),
                 "getAudioSessions" => await GetAudioSessionsAsync(),
                 "setAudioSessionVolume" => await SetAudioSessionVolumeAsync(payload),
                 "setAudioSessionMute" => await SetAudioSessionMuteAsync(payload),
@@ -1239,7 +1282,8 @@ public sealed class WebUiBridge : IDisposable
             ecReady: sysState.HardwareService.EcReady,
             hasBattery: sysState.HasBattery,
             primaryGpu: _systemControl.PrimaryGpu,
-            preferredExperienceMode: _settings.AppExperienceMode);
+            preferredExperienceMode: _settings.AppExperienceMode,
+            allowUnsupportedFullOverride: AllowUnsupportedFullModeForVerify);
     }
 
     private Dictionary<string, GameCompatPresetEntry> BuildGameCompatMap()
@@ -1272,6 +1316,15 @@ public sealed class WebUiBridge : IDisposable
         var profile = DetectCurrentDeviceProfile(sysState);
         var primaryGpu = _systemControl.PrimaryGpu;
         var (powerButtonAction, standbyNetEnabled) = _systemControl.GetPowerStandbyQuickSettings();
+        string shortCpu = DeviceProfileDetector.ExtractShortCpuName(sysState.CpuName);
+        string ramSummary = !string.IsNullOrWhiteSpace(sysState.RamSummary)
+            ? sysState.RamSummary
+            : (sysState.TotalRamGb > 0 ? $"{Math.Round(sysState.TotalRamGb)}GB RAM" : string.Empty);
+        int vramGb = (int)Math.Round(Math.Max(0, profile.DedicatedVramMb) / 1024.0);
+        string gpuWithVram = vramGb > 0 ? $"{profile.ShortGpuName} {vramGb}GB" : profile.ShortGpuName;
+        string desktopSpecSummary = string.IsNullOrEmpty(ramSummary)
+            ? $"{gpuWithVram} · {shortCpu}"
+            : $"{gpuWithVram} · {shortCpu} · {ramSummary}";
         return new
         {
             runningGame = _runningGame,
@@ -1281,6 +1334,9 @@ public sealed class WebUiBridge : IDisposable
             defaultPresetId = PresetCatalog.GetDefaultPresetIdForGpu(primaryGpu),
             gameCompatMap = BuildGameCompatMap(),
             compatCatalogCount = _compatCatalog.Count,
+            compatCuratedCount = _compatCatalog.CuratedCount,
+            compatWikiCount = _compatCatalog.WikiCount,
+            compatCatalogUpdatedAt = _compatCatalog.LastSyncedAt,
             gpuProfile = primaryGpu,
             powerStandbySettings = new
             {
@@ -1325,6 +1381,7 @@ public sealed class WebUiBridge : IDisposable
                 isGpdWin5 = profile.IsGpdWin5,
                 isHandheld = profile.IsHandheld,
                 isDesktopOrLaptop = profile.IsDesktopOrLaptop,
+                supportsFullHardwareControl = profile.SupportsFullHardwareControl,
                 shouldManageTdpAndFan = profile.ShouldManageTdpAndFan,
                 experienceMode = profile.ExperienceMode.ToString(),
                 experienceModeKey = profile.ExperienceModeKey,
@@ -1333,6 +1390,10 @@ public sealed class WebUiBridge : IDisposable
                 gpuTier = profile.GpuTier.ToString(),
                 gpuTierLabel = profile.GpuTierLabel,
                 dedicatedVramMb = profile.DedicatedVramMb,
+                shortCpuName = shortCpu,
+                fullCpuName = sysState.CpuName,
+                ramSummary = ramSummary,
+                desktopSpecSummary = desktopSpecSummary,
                 supportsGpdBackKeys = profile.SupportsGpdBackKeys,
                 supportsEcFan = profile.SupportsEcFan,
                 compatModeLabel = profile.CompatModeLabel,
@@ -2109,6 +2170,15 @@ public sealed class WebUiBridge : IDisposable
         state.RtssInstalled = _rtssClient.IsRtssInstalled();
         state.RtssRunning = _rtssClient.IsRtssRunning();
         state.RtssFpsLimit = state.RtssInstalled ? _rtssClient.GetGlobalFramerateLimit() : _settings.RtssFpsLimit;
+        if (state.CurrentFps <= 0 && state.RtssRunning)
+        {
+            var (rtssFps, rtssFtMs) = _rtssClient.TryReadGameFps(ResolveTargetRenderPid());
+            if (rtssFps > 0)
+            {
+                state.CurrentFps = rtssFps;
+                state.FrameTimeMs = rtssFtMs;
+            }
+        }
         state.ActiveOverlayBackend = ActiveOverlayBackend;
         return state;
     }
@@ -2232,18 +2302,30 @@ public sealed class WebUiBridge : IDisposable
             _ => "auto"
         };
 
+        var currentProfile = DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState());
+        bool downgraded = false;
+        if (normalized == "full" && !currentProfile.SupportsFullHardwareControl && !AllowUnsupportedFullModeForVerify)
+        {
+            normalized = "auto";
+            downgraded = true;
+        }
+
         _settings.AppExperienceMode = normalized;
         _settingsStore.Save(_settings);
+        var updatedProfile = DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState());
+        WindowTitleChanged?.Invoke(ResolveMainWindowTitle());
         BroadcastStateSnapshot();
 
-        string msg = normalized switch
-        {
-            "desktop" => "已切换为「桌面伴侣模式」：零驱动纯软件运行，不接管 TDP / 风扇，专注超分管家、游戏冰箱与独立混音。",
-            "coexist" => "已切换为「掌机共存模式」：保留原厂温控与 TDP，HaloDeck 专注超分、陀螺仪、游戏冰箱与插件生态。",
-            "full" => "已切换为「GPD / 满血模式」：启用完整 SMU 功耗墙与 EC 双风扇直控能力。",
-            _ => "已恢复「自动识别模式」：将按本机形态与显卡架构自动匹配最佳体验。"
-        };
-        return new { ok = true, mode = normalized, message = msg };
+        string msg = downgraded
+            ? $"当前设备非 GPD 掌机，不支持硬件直控，已自动降级为「{updatedProfile.ExperienceModeLabel}」。"
+            : normalized switch
+            {
+                "desktop" => "已切换为「桌面模式」：零驱动运行，隐藏掌机项，专注超分、游戏冰箱、独立混音与性能监控。",
+                "coexist" => "已切换为「通用掌机模式」：保留原厂温控与功耗管理，专注超分、陀螺仪与快捷工具箱。",
+                "full" => "已切换为「GPD 专享模式」：启用完整 SMU 功耗墙、EC 风扇曲线与 GPD 实体背键直控。",
+                _ => $"已切换为「自动适配」，当前生效：{updatedProfile.ExperienceModeLabel}。"
+            };
+        return new { ok = true, mode = normalized, effectiveMode = updatedProfile.ExperienceModeKey, downgraded, message = msg };
     }
 
     private object SetEnableGameFridgeHotkey(JsonElement payload)
@@ -2284,6 +2366,84 @@ public sealed class WebUiBridge : IDisposable
             config = applied,
             presetId = PresetCatalog.MatchPresetId(applied),
             message = $"已套用《{entry.Title}》社区实测参数（代理 {applied.ProxyDllName}），点击「一键注入」即可生效"
+        };
+    }
+
+    private object GetCompatCatalog()
+    {
+        var cat = _compatCatalog;
+        var matchedMap = BuildGameCompatMap();
+        var matchedEntryIds = matchedMap.Values
+            .Select(v => v.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new
+        {
+            ok = true,
+            entries = cat.AllEntries,
+            totalCount = cat.Count,
+            curatedCount = cat.CuratedCount,
+            wikiCount = cat.WikiCount,
+            updatedAt = cat.LastSyncedAt,
+            installedMatchedIds = matchedEntryIds
+        };
+    }
+
+    private async Task<object> SyncCompatCatalogAsync()
+    {
+        await _compatSyncGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var res = await GameCompatibilityCatalog.SyncOfficialWikiAsync(
+                mirrorPrefix: _settings.PluginDownloadMirrorPrefix).ConfigureAwait(false);
+            if (res.Ok && res.Catalog is not null)
+            {
+                _compatCatalog = res.Catalog;
+                BroadcastStateSnapshot();
+            }
+
+            var cat = _compatCatalog;
+            var matchedEntryIds = BuildGameCompatMap().Values
+                .Select(v => v.Id)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return new
+            {
+                ok = res.Ok,
+                entries = cat.AllEntries,
+                totalCount = cat.Count,
+                curatedCount = cat.CuratedCount,
+                wikiCount = cat.WikiCount,
+                updatedAt = cat.LastSyncedAt,
+                installedMatchedIds = matchedEntryIds,
+                message = res.Message
+            };
+        }
+        finally
+        {
+            _compatSyncGate.Release();
+        }
+    }
+
+    private object ApplyGameCompatById(JsonElement payload)
+    {
+        string entryId = payload.TryGetProperty("entryId", out var ep) ? (ep.GetString() ?? "") : "";
+        var entry = _compatCatalog.AllEntries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException("未找到指定的社区实测配置。");
+
+        var primaryGpu = _systemControl.PrimaryGpu;
+        bool isNvidia = primaryGpu?.Vendor == GpuVendor.Nvidia;
+        string defaultPresetId = PresetCatalog.GetDefaultPresetIdForGpu(primaryGpu);
+        var baseCfg = PresetCatalog.GetById(defaultPresetId).Config.Clone();
+        var applied = GameCompatibilityCatalog.ApplyCompatHint(baseCfg, entry, isNvidiaGpu: isNvidia);
+
+        return new
+        {
+            ok = true,
+            entry,
+            config = applied,
+            presetId = PresetCatalog.MatchPresetId(applied),
+            message = $"已参考套用《{entry.Title}》社区参数（代理 {applied.ProxyDllName} · FGInput {applied.FgInputMode}），点击「一键注入」生效"
         };
     }
 
@@ -3092,7 +3252,7 @@ public sealed class WebUiBridge : IDisposable
     private async Task<object> SetRtssFpsLimitAsync(JsonElement payload)
     {
         int raw = payload.TryGetProperty("limit", out var lp) ? lp.GetInt32() : 0;
-        int limit = raw <= 0 ? 0 : Math.Clamp(raw, 15, 300);
+        int limit = raw <= 0 ? 0 : Math.Clamp(raw, 15, 500);
         bool allowInstall = payload.TryGetProperty("allowInstall", out var ip) && ip.GetBoolean();
 
         if (!_rtssClient.IsRtssInstalled(forceProbe: true))

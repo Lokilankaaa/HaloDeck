@@ -1,5 +1,8 @@
+using System.Net.Http;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using HaloDeck.Core.Models;
+using HaloDeck.Core.Plugins;
 
 namespace HaloDeck.Core.Services;
 
@@ -14,8 +17,11 @@ public sealed class GameCompatPresetEntry
     public bool? StreamlineSpoofing { get; set; }
     public bool? EnableOptiPatcher { get; set; }
     public string RecommendedFgInput { get; set; } = "auto";
-    public string Status { get; set; } = "verified"; // "verified" | "caution"
+    public string Status { get; set; } = "verified"; // "verified" | "caution" | "not_working"
     public string Note { get; set; } = string.Empty;
+    public string SupportedInputs { get; set; } = string.Empty;
+    public string WikiUrl { get; set; } = string.Empty;
+    public string Source { get; set; } = "curated"; // "curated" | "optiscaler-wiki"
 }
 
 public sealed class GameCompatCatalogFile
@@ -32,22 +38,359 @@ public sealed class GameCompatCatalogFile
 /// </summary>
 public sealed class GameCompatibilityCatalog
 {
+    public const string OfficialWikiCompatibilityUrl =
+        "https://raw.githubusercontent.com/wiki/optiscaler/OptiScaler/Compatibility-List.md";
+
+    private const string WikiBasePageUrl = "https://github.com/optiscaler/OptiScaler/wiki/";
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false
     };
+
+    private static readonly Regex MdLinkRegex = new(@"\[([^\]]+)\]\(([^)]+)\)", RegexOptions.Compiled);
+    private static readonly Regex ProxyDllHintRegex = new(@"\b(winmm|version|dinput8|dbghelp|dxgi)\.dll\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WhitespaceCollapseRegex = new(@"\s+", RegexOptions.Compiled);
 
     private readonly List<GameCompatPresetEntry> _entries;
 
-    public GameCompatibilityCatalog(IEnumerable<GameCompatPresetEntry>? entries = null)
+    public GameCompatibilityCatalog(
+        IEnumerable<GameCompatPresetEntry>? entries = null,
+        string? lastSyncedAt = null)
     {
         _entries = entries is not null
             ? entries.Where(e => e is not null).ToList()
             : LoadDefaultEntries();
+        LastSyncedAt = lastSyncedAt ?? string.Empty;
     }
 
     public int Count => _entries.Count;
+    public int CuratedCount => _entries.Count(e => !string.Equals(e.Source, "optiscaler-wiki", StringComparison.OrdinalIgnoreCase));
+    public int WikiCount => _entries.Count(e => string.Equals(e.Source, "optiscaler-wiki", StringComparison.OrdinalIgnoreCase));
+    public string LastSyncedAt { get; }
     public IReadOnlyList<GameCompatPresetEntry> AllEntries => _entries;
+
+    public static string GetDefaultWikiCachePath() =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "HaloDeck",
+            "compat-wiki-cache.json");
+
+    public static GameCompatibilityCatalog LoadWithWikiCache(string? baseDir = null, string? cachePath = null)
+    {
+        var curatedCatalog = LoadFromAppBaseOrDefault(baseDir);
+        string path = string.IsNullOrWhiteSpace(cachePath) ? GetDefaultWikiCachePath() : cachePath;
+        try
+        {
+            if (File.Exists(path))
+            {
+                string json = File.ReadAllText(path);
+                var doc = JsonSerializer.Deserialize<GameCompatCatalogFile>(json, JsonOpts);
+                if (doc?.Games is { Count: > 0 })
+                {
+                    var (merged, _) = MergeEntries(curatedCatalog.AllEntries, doc.Games);
+                    return new GameCompatibilityCatalog(merged, doc.UpdatedAt);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore corrupted cache and fall back to curated catalog
+        }
+        return curatedCatalog;
+    }
+
+    public static (List<GameCompatPresetEntry> Merged, int AddedWikiCount) MergeEntries(
+        IReadOnlyList<GameCompatPresetEntry> curated,
+        IReadOnlyList<GameCompatPresetEntry> wiki)
+    {
+        var merged = new List<GameCompatPresetEntry>(curated.Count + wiki.Count);
+        var tokenToCurated = new Dictionary<string, GameCompatPresetEntry>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var c in curated)
+        {
+            var copy = CloneEntry(c);
+            if (string.IsNullOrWhiteSpace(copy.Source)) copy.Source = "curated";
+            merged.Add(copy);
+
+            foreach (var kw in copy.TitleKeywords)
+            {
+                string tk = NormalizeToken(kw);
+                if (tk.Length >= 3) tokenToCurated.TryAdd(tk, copy);
+            }
+            string titleTk = NormalizeToken(copy.Title);
+            if (titleTk.Length >= 3) tokenToCurated.TryAdd(titleTk, copy);
+        }
+
+        var seenWikiTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int added = 0;
+        foreach (var w in wiki)
+        {
+            if (w is null || string.IsNullOrWhiteSpace(w.Title)) continue;
+            string wTok = NormalizeToken(w.Title);
+            if (string.IsNullOrEmpty(wTok) || !seenWikiTokens.Add(wTok)) continue;
+
+            GameCompatPresetEntry? matchedCurated = null;
+            if (tokenToCurated.TryGetValue(wTok, out var exact))
+            {
+                matchedCurated = exact;
+            }
+            else
+            {
+                foreach (var kv in tokenToCurated)
+                {
+                    if (kv.Key.Length >= 5 && (wTok.Contains(kv.Key, StringComparison.OrdinalIgnoreCase) || kv.Key.Contains(wTok, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        matchedCurated = kv.Value;
+                        break;
+                    }
+                }
+            }
+
+            if (matchedCurated is not null)
+            {
+                if (string.IsNullOrWhiteSpace(matchedCurated.WikiUrl) && !string.IsNullOrWhiteSpace(w.WikiUrl))
+                {
+                    matchedCurated.WikiUrl = w.WikiUrl;
+                }
+                if (string.IsNullOrWhiteSpace(matchedCurated.SupportedInputs) && !string.IsNullOrWhiteSpace(w.SupportedInputs))
+                {
+                    matchedCurated.SupportedInputs = w.SupportedInputs;
+                }
+                continue;
+            }
+
+            var wCopy = CloneEntry(w);
+            wCopy.Source = "optiscaler-wiki";
+            merged.Add(wCopy);
+            added++;
+        }
+
+        return (merged, added);
+    }
+
+    public static List<GameCompatPresetEntry> ParseWikiCompatibilityMarkdown(string markdown)
+    {
+        var results = new List<GameCompatPresetEntry>();
+        if (string.IsNullOrWhiteSpace(markdown)) return results;
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var lines = markdown.Split('\n');
+        foreach (var rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (!line.StartsWith('|') || line.StartsWith("| Game", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("| ----", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("|---", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var cells = line.Trim('|').Split('|');
+            if (cells.Length < 4) continue;
+
+            string gameCell = cells[0].Trim();
+            string compatCell = cells[1].Trim();
+            string inputsCell = cells[2].Trim();
+            string optiCell = cells[3].Trim();
+            string notesCell = cells.Length >= 5 ? cells[4].Trim() : string.Empty;
+
+            // Only parse actual compatibility rows (must carry a known status marker)
+            bool hasCheck = compatCell.Contains('✅') || compatCell.Contains(":white_check_mark:", StringComparison.OrdinalIgnoreCase);
+            bool hasCross = compatCell.Contains('❌') || compatCell.Contains(":x:", StringComparison.OrdinalIgnoreCase);
+            bool hasDash = compatCell.Contains('➖') || compatCell.Contains('⚠');
+            if (!hasCheck && !hasCross && !hasDash) continue;
+
+            string title = gameCell;
+            string wikiUrl = string.Empty;
+            var linkMatch = MdLinkRegex.Match(gameCell);
+            if (linkMatch.Success)
+            {
+                title = linkMatch.Groups[1].Value.Trim();
+                string target = linkMatch.Groups[2].Value.Trim();
+                if (!string.IsNullOrWhiteSpace(target))
+                {
+                    wikiUrl = target.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                        ? target
+                        : WikiBasePageUrl + target.TrimStart('/');
+                }
+            }
+            title = CleanMarkdownInline(title);
+            if (string.IsNullOrWhiteSpace(title)) continue;
+
+            string normToken = NormalizeToken(title);
+            if (normToken.Length < 2) continue;
+
+            string id = $"wiki-{normToken}";
+            if (!seenIds.Add(id)) continue;
+
+            string cleanInputs = CleanMarkdownInline(inputsCell);
+            string cleanNotes = CleanMarkdownInline(notesCell);
+
+            bool hasAntiCheatHint =
+                cleanNotes.Contains("EAC", StringComparison.OrdinalIgnoreCase) ||
+                cleanNotes.Contains("Anti-Cheat", StringComparison.OrdinalIgnoreCase) ||
+                cleanNotes.Contains("AntiCheat", StringComparison.OrdinalIgnoreCase) ||
+                cleanNotes.Contains("BattlEye", StringComparison.OrdinalIgnoreCase);
+
+            string status = hasCross
+                ? "not_working"
+                : ((hasDash || hasAntiCheatHint) ? "caution" : "verified");
+
+            string proxyDll = "dxgi.dll";
+            var proxyMatch = ProxyDllHintRegex.Match(cleanNotes);
+            if (proxyMatch.Success)
+            {
+                proxyDll = proxyMatch.Groups[1].Value.ToLowerInvariant() + ".dll";
+            }
+
+            bool optiPatcher = optiCell.Contains('✨') ||
+                               optiCell.Contains("sparkles", StringComparison.OrdinalIgnoreCase) ||
+                               optiCell.Contains("yes", StringComparison.OrdinalIgnoreCase);
+
+            string fgInput = (cleanNotes.Contains("DLSSG", StringComparison.OrdinalIgnoreCase) ||
+                              cleanNotes.Contains("DLSS-G", StringComparison.OrdinalIgnoreCase))
+                ? "dlssg"
+                : "auto";
+
+            results.Add(new GameCompatPresetEntry
+            {
+                Id = id,
+                Title = title,
+                TitleKeywords = [title],
+                RecommendedProxyDll = proxyDll,
+                StreamlineSpoofing = cleanInputs.Contains("DLSS", StringComparison.OrdinalIgnoreCase),
+                EnableOptiPatcher = optiPatcher,
+                RecommendedFgInput = fgInput,
+                Status = status,
+                Note = string.IsNullOrWhiteSpace(cleanNotes)
+                    ? (string.IsNullOrWhiteSpace(cleanInputs)
+                        ? "OptiScaler 官方社区列表已验证兼容。"
+                        : $"OptiScaler 官方社区已验证，支持输入：{cleanInputs}。")
+                    : cleanNotes,
+                SupportedInputs = cleanInputs,
+                WikiUrl = wikiUrl,
+                Source = "optiscaler-wiki"
+            });
+        }
+
+        return results;
+    }
+
+    public static async Task<(bool Ok, GameCompatibilityCatalog? Catalog, int TotalCount, int WikiCount, string UpdatedAt, string Message)>
+        SyncOfficialWikiAsync(
+            string? baseDir = null,
+            string? cachePath = null,
+            string? mirrorPrefix = null,
+            CancellationToken ct = default)
+    {
+        var urls = new List<string>();
+        string normMirror = PluginRegistryClient.NormalizeMirrorPrefix(mirrorPrefix);
+        if (!string.IsNullOrEmpty(normMirror))
+        {
+            urls.Add(normMirror + OfficialWikiCompatibilityUrl);
+        }
+        urls.Add(OfficialWikiCompatibilityUrl);
+
+        string? markdown = null;
+        string? lastErr = null;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.7 (+https://github.com/Lokilankaaa/HaloDeck)");
+
+        foreach (string url in urls)
+        {
+            try
+            {
+                using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (text.Length > 2000 && text.Contains("| Game", StringComparison.OrdinalIgnoreCase))
+                    {
+                        markdown = text;
+                        break;
+                    }
+                }
+                else
+                {
+                    lastErr = $"HTTP {(int)resp.StatusCode}";
+                }
+            }
+            catch (Exception ex)
+            {
+                lastErr = ex.Message;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(markdown))
+        {
+            return (false, null, 0, 0, string.Empty, $"同步 OptiScaler 官方 Wiki 失败（{lastErr ?? "网络不可达"}），当前继续使用本地内置配置库。");
+        }
+
+        var parsed = ParseWikiCompatibilityMarkdown(markdown);
+        if (parsed.Count == 0)
+        {
+            return (false, null, 0, 0, string.Empty, "官方 Wiki 列表解析为空，已保留本地配置库。");
+        }
+
+        string updatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        string targetCache = string.IsNullOrWhiteSpace(cachePath) ? GetDefaultWikiCachePath() : cachePath;
+        try
+        {
+            string? dir = Path.GetDirectoryName(targetCache);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var cacheDoc = new GameCompatCatalogFile
+            {
+                SchemaVersion = 1,
+                UpdatedAt = updatedAt,
+                Games = parsed
+            };
+            await File.WriteAllTextAsync(targetCache, JsonSerializer.Serialize(cacheDoc, JsonOpts), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Non-fatal if cache write fails; still return merged catalog in memory
+        }
+
+        var curated = LoadFromAppBaseOrDefault(baseDir);
+        var (merged, addedWiki) = MergeEntries(curated.AllEntries, parsed);
+        var catalog = new GameCompatibilityCatalog(merged, updatedAt);
+        return (true, catalog, catalog.Count, addedWiki, updatedAt,
+            $"已同步 OptiScaler 官方 Wiki：共 {catalog.Count} 款游戏（精选中文 {catalog.CuratedCount} 款 + 官方 Wiki {addedWiki} 款）");
+    }
+
+    private static string CleanMarkdownInline(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        string s = MdLinkRegex.Replace(text, "$1");
+        s = s.Replace("<br>", " ", StringComparison.OrdinalIgnoreCase)
+             .Replace("<br/>", " ", StringComparison.OrdinalIgnoreCase)
+             .Replace("<br />", " ", StringComparison.OrdinalIgnoreCase)
+             .Replace("**", string.Empty, StringComparison.Ordinal)
+             .Replace("__", string.Empty, StringComparison.Ordinal)
+             .Replace("`", string.Empty, StringComparison.Ordinal)
+             .Replace("*", string.Empty, StringComparison.Ordinal);
+        return WhitespaceCollapseRegex.Replace(s, " ").Trim();
+    }
+
+    private static GameCompatPresetEntry CloneEntry(GameCompatPresetEntry src) => new()
+    {
+        Id = src.Id,
+        Title = src.Title,
+        SteamAppIds = src.SteamAppIds.ToArray(),
+        ExeKeywords = src.ExeKeywords.ToArray(),
+        TitleKeywords = src.TitleKeywords.ToArray(),
+        RecommendedProxyDll = src.RecommendedProxyDll,
+        StreamlineSpoofing = src.StreamlineSpoofing,
+        EnableOptiPatcher = src.EnableOptiPatcher,
+        RecommendedFgInput = src.RecommendedFgInput,
+        Status = src.Status,
+        Note = src.Note,
+        SupportedInputs = src.SupportedInputs,
+        WikiUrl = src.WikiUrl,
+        Source = src.Source
+    };
 
     public static GameCompatibilityCatalog LoadFromAppBaseOrDefault(string? baseDir = null)
     {

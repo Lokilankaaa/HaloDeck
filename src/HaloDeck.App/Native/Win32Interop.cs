@@ -97,6 +97,9 @@ internal static class Win32Interop
         public byte Data;
     }
 
+    public const int ASFW_ANY = -1;
+    private const int UOI_NAME = 2;
+
     private const int DWMWA_CLOAKED = 14;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -247,6 +250,41 @@ internal static class Win32Interop
 
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint GetThreadDesktop(uint dwThreadId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetUserObjectInformationW(nint hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
+
+    public static string GetCurrentDesktopName()
+    {
+        try
+        {
+            nint hDesktop = GetThreadDesktop(GetCurrentThreadId());
+            if (hDesktop == 0) return "Default";
+
+            var sb = new StringBuilder(256);
+            if (GetUserObjectInformationW(hDesktop, UOI_NAME, sb, sb.Capacity * sizeof(char), out _))
+            {
+                string name = sb.ToString().Trim('\0', ' ');
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    return name;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to Default desktop name when desktop object query fails
+        }
+        return "Default";
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern nint RegisterSuspendResumeNotification(nint hRecipient, uint flags);

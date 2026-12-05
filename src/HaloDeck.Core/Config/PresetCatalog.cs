@@ -214,13 +214,13 @@ public static class PresetCatalog
         new()
         {
             Id = "nvidia-rtx40-50-dlss",
-            Name = "DLSS 原生增强 + XeFG 多倍帧生成",
-            Subtitle = "NVIDIA RTX 40/50 旗舰",
-            Description = "保持 NVIDIA 原生 DLSS 超分与 Reflex 低延迟，不注入假显卡伪装，支持在非 50 系或无原生插帧的游戏中体验 XeFG 2X–4X 多倍帧生成与画质微调。",
-            RecommendedFor = "RTX 40 / 50 系台式机与笔记本",
+            Name = "DLSS 原生 + XeFG 多倍插帧",
+            Subtitle = "无原生 DLSS-G 游戏用 XeSS 3 解锁 2X–4X 多帧",
+            Description = "保持 NVIDIA 原生 DLSS 超分与 Reflex 低延迟；适合本身没有原生 DLSS 帧生成、或想通过 OptiScaler 开启 XeFG (XeSS 3) 2X–4X 多倍帧生成的单机游戏。",
+            RecommendedFor = "无原生 DLSS-G 的 DX12 单机游戏",
             TargetVendors = ["NVIDIA"],
             TargetTiers = ["NvidiaRtx40Plus"],
-            Badge = "RTX 40/50 推荐",
+            Badge = "跨卡多帧",
             Config = new OptiScalerConfig
             {
                 ProxyDllName = "auto",
@@ -228,6 +228,123 @@ public static class PresetCatalog
                 Dx12Upscaler = "dlss",
                 Dx11Upscaler = "dlss",
                 VulkanUpscaler = "dlss",
+                FgType = "xefg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx40-50-dlss-mfg",
+            Name = "DLSS 原生 + 原生 DLSS 4 MFG",
+            Subtitle = "直通游戏原生 DLSS 插帧 / RTX 50 系 2X–4X 多倍帧",
+            Description = "不劫持或替换游戏内置的 NVIDIA DLSS-G，完整保留 RTX 40/50 硬件原生 DLSS 帧生成与 50 系 DLSS 4 2X–4X 多倍帧生成（支持在游戏内或 NVIDIA App 调倍率）。",
+            RecommendedFor = "自带原生 DLSS 3/4 帧生成的 3A 大作（如红色沙漠、赛博朋克、黑神话）",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx40Plus"],
+            Badge = "RTX 40/50 原生",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "dlssg_native",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx40-50-optifg",
+            Name = "DLSS 原生 + OptiFG 高兼容",
+            Subtitle = "原生 DLSS 搭 FSR 3.1 插帧，XeFG 不兼容时首选",
+            Description = "保留原生 DLSS 超分，帧生成切换为 AMD FSR 3.1 (OptiFG) 管线，适合老游戏或 XeFG 出现闪屏/不生效时的稳妥替代。",
+            RecommendedFor = "无原生 DLSS-G 或 XeFG 不兼容的 DX12 单机",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx40Plus"],
+            Badge = "高兼容 FG",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "optifg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx40-50-pure",
+            Name = "DLSS 纯超分（零插帧）",
+            Subtitle = "关闭插帧消除额外延迟，动作 / 魂类 / 竞技首选",
+            Description = "仅保留原生 NVIDIA DLSS 超分与微调能力，完全关闭帧生成以获得最低输入延迟与零 UI 鬼影。",
+            RecommendedFor = "动作格斗 / 魂类弹反 / 对跟手度要求极高的游戏",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx40Plus"],
+            Badge = "超低延迟",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "nofg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false,
+                VsyncMode = "auto"
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx40-50-xess",
+            Name = "XeSS 2 / 3 + XeFG 抗闪烁",
+            Subtitle = "改用 Intel XeSS 2 / 3 超分，减轻 UE5 草木栅栏闪烁",
+            Description = "在仅支持旧版 FSR 或 DLSS 锐化/闪烁异常的游戏中，将超分替换为稳态抗锯齿更佳的 Intel XeSS 2 / 3，并配合 XeFG 帧生成。",
+            RecommendedFor = "原生无 DLSS 的老游戏或 UE5 远景细线闪烁场景",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx40Plus"],
+            Badge = "稳态抗闪",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "xess",
+                Dx12Upscaler = "xess",
+                Dx11Upscaler = "xess_12",
+                VulkanUpscaler = "xess_12",
                 FgType = "xefg",
                 FgInputMode = "auto",
                 EnableOptiPatcher = false,
@@ -576,6 +693,8 @@ public static class PresetCatalog
         switch (fg)
         {
             case "nofg":
+            case "dlssg_native":
+                // "dlssg_native" leaves game's native NVIDIA DLSS-G / RTX 50 DLSS 4 MFG untouched by OptiScaler FG hooks.
                 ini.Set("FrameGen", "Enabled", "false");
                 ini.Set("FrameGen", "FGInput", "nofg");
                 ini.Set("FrameGen", "FGOutput", "nofg");

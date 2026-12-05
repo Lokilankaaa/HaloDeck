@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     {
         _bridge = bridge;
         InitializeComponent();
+        Title = _bridge.ResolveMainWindowTitle();
         _backdropMode = _bridge.CurrentWindowBackdrop;
         _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
         StateChanged += (_, _) => UpdateRootPaddingForWindowState();
