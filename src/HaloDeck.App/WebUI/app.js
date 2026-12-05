@@ -32,10 +32,10 @@
   };
 
   const EXPERIENCE_MODES = [
-    { id: "auto", label: "自动识别", desc: "按本机形态与显卡架构自动匹配最佳模式" },
-    { id: "desktop", label: "桌面伴侣", desc: "台式/笔记本纯软件零驱动 · 不接管 TDP / 风扇" },
-    { id: "coexist", label: "掌机共存", desc: "ROG Ally / Legion Go 等保留原厂温控和平共存" },
-    { id: "full", label: "GPD / 满血", desc: "启用完整 SMU 功耗墙与 EC 双风扇直控" }
+    { id: "auto", icon: "✨", label: "自动识别", desc: "按本机形态与显卡架构自动匹配最佳模式" },
+    { id: "desktop", icon: "🖥️", label: "桌面伴侣", desc: "台式/笔记本纯桌面工作台 · 去掌机项 · 零驱动专注超分/冰箱/混音" },
+    { id: "coexist", icon: "🎮", label: "掌机共存", desc: "ROG Ally / Legion Go 等保留原厂温控 · 保留全部掌机体感与工具箱" },
+    { id: "full", icon: "⚡", label: "GPD / 满血", desc: "启用完整 SMU 功耗墙、EC 双风扇曲线与 GPD 实体背键直控" }
   ];
 
   const DEFAULT_CONFIG = {
@@ -348,12 +348,20 @@
     const expKey = hp.experienceModeKey || "full";
     document.body.dataset.experienceMode = expKey;
 
+    const modeChip = document.getElementById("topModeChip");
+    if (modeChip) {
+      modeChip.classList.remove("is-desktop", "is-coexist", "is-full");
+      modeChip.classList.add(`is-${expKey}`);
+      modeChip.textContent = tr(expKey === "desktop" ? "🖥️ 桌面伴侣" : (expKey === "coexist" ? "🎮 掌机共存" : "⚡ 满血直控"));
+    }
+
     const devEl = document.getElementById("deviceTag");
     if (devEl) {
       if (expKey === "desktop") {
-        devEl.textContent = tr(`桌面伴侣 · ${hp.gpuTierLabel || getShortGpuName()}`);
+        const vramTag = hp.dedicatedVramMb > 0 ? ` · ${Math.round(hp.dedicatedVramMb / 1024)}GB` : "";
+        devEl.textContent = tr(`${hp.gpuTierLabel || getShortGpuName()}${vramTag}`);
       } else if (expKey === "coexist") {
-        devEl.textContent = tr(`${getDisplayModel()} · 掌机共存`);
+        devEl.textContent = tr(`${getDisplayModel()} · 原厂温控共存`);
       } else {
         devEl.textContent = hp.headerSubtitle || `${getDisplayModel()} · ${getShortGpuName()}`;
       }
@@ -361,12 +369,23 @@
 
     const navHome = document.querySelector('.tab-btn[data-nav="handheld"]');
     if (navHome) {
-      navHome.textContent = tr(expKey === "desktop" ? "桌面总控" : (expKey === "coexist" ? "掌机共存" : "快捷总控"));
+      navHome.textContent = tr(expKey === "desktop" ? "桌面工作台" : (expKey === "coexist" ? "掌机共存" : "快捷总控"));
+    }
+    const navOpti = document.querySelector('.tab-btn[data-nav="opti"]');
+    if (navOpti) {
+      navOpti.textContent = tr(expKey === "desktop" ? "超分与游戏" : "游戏与超分");
     }
     const navMon = document.querySelector('.tab-btn[data-nav="monitor"]');
     if (navMon) {
-      navMon.textContent = tr(expKey === "full" ? "硬件与监控" : "监控与悬浮窗");
+      navMon.textContent = tr(expKey === "desktop" ? "性能监控" : (expKey === "coexist" ? "监控与悬浮窗" : "硬件与监控"));
     }
+
+    // Hide handheld LB/RB bumper prompts in Desktop Companion mode when no gamepad is attached
+    const hasGamepad = (state.snapshot?.connectedControllers || 0) > 0;
+    const hideBumpers = expKey === "desktop" && !hasGamepad;
+    document.querySelectorAll(".top-nav .bumper-cap, .qam-rail .qam-bumper").forEach((el) => {
+      el.classList.toggle("hidden", hideBumpers);
+    });
   }
 
   function isBiosAutoFanMode(hw) {
@@ -1176,7 +1195,11 @@
     const topSysLabel = document.getElementById("topSysLabel");
     if (topSysLabel) {
       const hzShort = sys.isDynamicRefreshRate ? `动态${sys.refreshRateHz || 120}Hz` : `${sys.refreshRateHz || "--"}Hz`;
-      topSysLabel.textContent = `${hzShort} · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC直供"}`;
+      if (isDesktopCompanionMode()) {
+        topSysLabel.textContent = `${hzShort} · ${formatResShort(`${sys.screenWidth || 1920}x${sys.screenHeight || 1080}`)}`;
+      } else {
+        topSysLabel.textContent = `${hzShort} · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC直供"}`;
+      }
       localizeSubtree(topSysLabel, { cacheOriginal: true });
     }
 
@@ -1591,8 +1614,9 @@
     state.snapshot = snap;
     if (!IS_QAM && !state._desktopInitialTabApplied && snap?.hardwareProfile) {
       state._desktopInitialTabApplied = true;
-      if (snap.hardwareProfile.experienceModeKey === "desktop" && state.tab === "handheld") {
-        state.tab = "opti";
+      if (snap.hardwareProfile.experienceModeKey === "desktop") {
+        if (state.tab === "handheld") state.tab = "opti";
+        state.settingsSubTab = "system";
       }
     }
     syncLanguageDom(snap?.settings?.uiLanguage || "auto", snap?.systemLanguage);
@@ -1630,6 +1654,12 @@
     chip.classList.toggle("connected", count > 0);
     label.textContent = count > 0 ? `已连接手柄 (${count})` : "键鼠 / 触摸";
     localizeSubtree(label, { cacheOriginal: true });
+    if (state.snapshot?.hardwareProfile) {
+      const hideBumpers = isDesktopCompanionMode() && count <= 0;
+      document.querySelectorAll(".top-nav .bumper-cap, .qam-rail .qam-bumper").forEach((el) => {
+        el.classList.toggle("hidden", hideBumpers);
+      });
+    }
   }
 
   function showToast(message, kind = "info") {
@@ -2261,10 +2291,10 @@
         : "检测到新版 PawnIO 硬件协议 v7（修复休眠/唤醒风扇曲线丢失与 EC 自恢复），点击右侧可热升级";
     const svcAlertHtml = !manageTdpAndFan
       ? `
-        <div class="bento-svc-strip is-coexist">
+        <div class="bento-svc-strip ${expModeKey === "desktop" ? "is-desktop" : "is-coexist"}">
           <span>${esc(expModeKey === "desktop"
-            ? `🖥️ 桌面伴侣模式（零驱动纯软件 · ${hp.gpuTierLabel || getShortGpuName()}）— 不修改 CPU 功耗与风扇`
-            : `🎮 掌机原厂共存模式（${getDisplayModel()}）— 保留原厂温控与 TDP，专注超分 / 体感 / 冰箱 / 混音`)}</span>
+            ? `🖥️ 桌面伴侣模式（零驱动纯软件 · ${hp.gpuTierLabel || getShortGpuName()}）— 专注全系超分、游戏冰箱、独立混音与性能悬浮窗`
+            : `🎮 掌机原厂共存模式（${getDisplayModel()}）— 保留原厂温控与 TDP，专注超分 / 体感陀螺仪 / 冰箱 / 独立混音`)}</span>
           <button id="btnSwitchExpMode" class="btn btn-sm" data-focusable="true">切换模式</button>
         </div>
       `
@@ -2277,6 +2307,13 @@
           </div>
         </div>
       `);
+
+    const gyroCfg = getGyroSettings();
+    const gyroStatusNow = snap.gyroStatus || {};
+    const gyroActiveNow = !!(gyroCfg.mouseEnabled || gyroCfg.dsuEnabled);
+    const gyroQuickLabel = gyroActiveNow
+      ? `🎯 体感已开 · ${gyroCfg.mouseEnabled ? (gyroCfg.aimOutputTarget === "mouse" ? "鼠标" : (gyroCfg.aimOutputTarget === "right_stick" ? "右摇杆" : "左摇杆")) : ""}${gyroCfg.mouseEnabled && gyroCfg.dsuEnabled ? "+" : ""}${gyroCfg.dsuEnabled ? "DSU" : ""}`
+      : (gyroStatusNow.sensorAvailable ? "🎯 体感 IMU 就绪 ▸" : "🎮 体感与按键 ▸");
 
     const shortGpu = getShortGpuName();
     const biosAutoFan = isBiosAutoFanMode(hw);
@@ -2449,10 +2486,19 @@
                 </div>
               </section>
             ` : `
-              <section class="hh-card ck-panel">
+              <section class="hh-card ck-panel bento-companion-card ${isDesktop ? "is-desktop" : "is-coexist"}">
                 <div class="hh-card-head" style="margin-bottom:0;">
-                  <span class="hh-card-title">${isDesktop ? "应用独立混音与伴侣" : "原厂共存与独立混音"}</span>
+                  <span class="hh-card-title">${isDesktop ? "🖥️ 桌面混音与工作台" : "🎮 掌机共存与独立混音"}</span>
                   <span class="hh-card-badge live">${esc(hp.gpuTierLabel || shortGpu)}</span>
+                </div>
+                <div class="companion-quick-bar">
+                  ${isDesktop ? `
+                    <button id="btnDesktopQuickFridge" class="btn btn-sm" data-focusable="true">❄️ ${frozen.length > 0 ? `解冻 (${frozen.length})` : "游戏冰箱"}</button>
+                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">超分管家 ▸</button>
+                  ` : `
+                    <button id="btnCoexistGoGyro" class="btn btn-sm coexist-gyro-pill ${gyroActiveNow ? "is-live" : ""}" data-focusable="true">${esc(gyroQuickLabel)}</button>
+                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">超分管家 ▸</button>
+                  `}
                 </div>
                 ${renderAudioMixerDrawer(false, true)}
                 <div class="ck-chart-widget" style="margin-top:auto;">
@@ -2591,9 +2637,9 @@
                   `)}
                 </div>
               ` : `
-                <div class="companion-info-note">
-                  <span>${isDesktop ? "💡 桌面模式下 HaloDeck 绝不干预 CPU 功耗与风扇策略，零驱动安心驻留后台。" : "💡 共存模式下功耗与风扇由原厂控制中心管理，避免多软件抢控冲突。"}</span>
-                  <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-focusable="true">前往全系超分管家 ▸</button>
+                <div class="companion-info-note ${isDesktop ? "is-desktop" : "is-coexist"}">
+                  <span>${isDesktop ? "🖥️ 桌面伴侣模式：纯软件零驱动驻留，按 Ctrl+Alt+F 一键冻结单机游戏，按 Ctrl+Alt+O 随时呼出侧栏。" : "🎮 掌机共存模式：功耗与风扇交由原厂软件管理，保留完整体感陀螺仪、屏幕键盘、Wi-Fi 与手柄快捷键。"}</span>
+                  <button class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">前往全系超分管家 ▸</button>
                 </div>
               `}
             </section>
@@ -2616,7 +2662,7 @@
                       <span class="ck-muted">${inj?.isInjected ? `已注入 ${formatConfigSummary(inj.appliedConfig || state.config, true)}` : `${active.platform} · 原生未注入`}</span>
                     </div>
                     <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                      <button id="btnHomeGoOpti" class="pill-btn small active" data-focusable="true">超分 ▸</button>
+                      <button class="pill-btn small active" data-go-opti="true" data-focusable="true">超分 ▸</button>
                       ${renderSwitch("swGamePerfEnabled", !!gamePerf.enabled)}
                     </div>
                   </div>
@@ -2643,33 +2689,33 @@
                       <strong style="font-size:13px;">当前处于桌面待命状态</strong>
                       <span class="ck-muted" style="display:block;margin-top:2px;">${manageTdpAndFan ? "启动游戏后可在此绑定独立功耗与刷新率" : "启动游戏后可一键冻结 (Ctrl+Alt+F) 或独立混音"}${savedProfileCount > 0 ? `（已保存 ${savedProfileCount} 款专属方案）` : ""}</span>
                     </div>
-                    <button id="btnHomeGoOpti" class="pill-btn small active" data-focusable="true">游戏与超分 ▸</button>
+                    <button class="pill-btn small active" data-go-opti="true" data-focusable="true">游戏与超分 ▸</button>
                   </div>
                 </div>
               `}
 
               <div class="ck-tools-widget">
                 <div class="ck-widget-head">
-                  <span>${isDesktop ? "桌面快捷操作" : "掌机快捷操作"}</span>
+                  <span>${isDesktop ? "🖥️ 桌面快捷操作" : "掌机快捷操作"}</span>
                   <button class="bento-link-pill" data-open-custom-apps="true" data-focusable="true">自定义程序 (${customApps.length}/4) ⚙</button>
                 </div>
                 <div class="ck-tools-grid-4 ${isDesktop ? "is-desktop-tools" : ""}">
                   <button class="toolbox-tile compact ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
                   ${!isDesktop ? `<button class="toolbox-tile compact" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>` : ""}
                   <button class="toolbox-tile compact" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
-                  <button id="btnToolboxMouse" class="toolbox-tile compact ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+                  ${!isDesktop ? `<button id="btnToolboxMouse" class="toolbox-tile compact ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>` : ""}
                   <button class="toolbox-tile compact" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
                   <button class="toolbox-tile compact" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
                   <button class="toolbox-tile compact" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
                   ${!isDesktop ? `<button id="btnToggleOfflineWifi" class="toolbox-tile compact ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>` : ""}
                   <button id="btnKillGame" class="toolbox-tile compact ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
-                  ${customApps.length > 0
+                  ${!isDesktop ? (customApps.length > 0
                     ? `<button class="toolbox-tile compact custom-app-tile" data-custom-app="${esc(customApps[0].id)}" data-focusable="true" title="${esc(customApps[0].path)}">${svgIcon("customapp")}<span>${esc(customApps[0].name)}</span></button>`
-                    : `<button class="toolbox-tile compact" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`}
+                    : `<button class="toolbox-tile compact" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`) : ""}
                 </div>
-                ${customApps.length > 1 ? `
+                ${(isDesktop ? customApps.length > 0 : customApps.length > 1) ? `
                   <div class="custom-apps-strip">
-                    ${customApps.slice(1).map((a) => `
+                    ${(isDesktop ? customApps : customApps.slice(1)).map((a) => `
                       <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
                     `).join("")}
                   </div>
@@ -2772,17 +2818,23 @@
                 </div>
               </section>
             ` : `
-              <section class="hh-card bento-companion-card">
+              <section class="hh-card bento-companion-card ${isDesktopBento ? "is-desktop" : "is-coexist"}">
                 <div class="bento-companion-head">
                   <div>
-                    <span class="bento-eyebrow">${isDesktopBento ? "桌面伴侣 · 零驱动纯软件" : "掌机原厂共存 · 保留原厂温控"}</span>
+                    <span class="bento-eyebrow">${isDesktopBento ? "🖥️ 桌面伴侣工作台 · 零驱动纯软件" : "🎮 掌机原厂共存 · 保留原厂温控"}</span>
                     <div class="bento-companion-title-row">
                       <strong class="bento-companion-gpu">${esc(hp.gpuTierLabel || shortGpu)}</strong>
                       ${vramGbBadge ? `<span class="hh-card-badge live">${esc(vramGbBadge)}</span>` : ""}
+                      ${isDesktopBento ? `<span class="hh-card-badge">Ctrl+Alt+F 冰箱</span>` : ""}
                     </div>
                   </div>
                   <div class="bento-companion-actions">
-                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-focusable="true">超分管家 ▸</button>
+                    ${isDesktopBento ? `
+                      <button id="btnDesktopQuickFridge" class="btn btn-sm" data-focusable="true">❄️ ${frozen.length > 0 ? `解冻(${frozen.length})` : "一键冻结"}</button>
+                    ` : `
+                      <button id="btnCoexistGoGyro" class="btn btn-sm coexist-gyro-pill ${gyroActiveNow ? "is-live" : ""}" data-focusable="true">${esc(gyroQuickLabel)}</button>
+                    `}
+                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">超分管家 ▸</button>
                   </div>
                 </div>
 
@@ -2796,7 +2848,7 @@
                     <strong id="bentoLiveTemp" class="bento-tele-val">C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°</strong>
                   </div>
                   <div class="bento-tele-cell">
-                    <span class="bento-tele-label">${!isDesktopBento && sys.hasBattery ? "电池状态" : "系统内存"}</span>
+                    <span class="bento-tele-label">${!isDesktopBento && sys.hasBattery ? "电池续航" : "系统内存"}</span>
                     <strong class="bento-tele-val accent-teal">${!isDesktopBento && sys.hasBattery ? `${sys.batteryPercent}% · ${esc(pfUi.etaVal)}` : `${sys.usedRamGb || "--"} / ${sys.totalRamGb || "--"} GB`}</strong>
                   </div>
                 </div>
@@ -2823,10 +2875,10 @@
                       ? (manageTdpAndFan
                         ? `专属硬件档已开启（${gamePerf.tdpWatts}W${gamePerf.refreshRateHz === -1 ? " · 动态刷新率" : (gamePerf.refreshRateHz > 0 ? ` · ${gamePerf.refreshRateHz}Hz` : "")}），退出自动恢复全局`
                         : `游戏专属刷新率已开启（${gamePerf.refreshRateHz === -1 ? "动态刷新率" : (gamePerf.refreshRateHz > 0 ? `${gamePerf.refreshRateHz}Hz` : "跟随全局")}），退出自动恢复`)
-                      : (manageTdpAndFan ? "开启右侧开关或调整瓦数，即可自动保存当前游戏专属性能档" : "开启右侧开关即可保存当前游戏的专属刷新率与体感策略")}</span>
+                      : (manageTdpAndFan ? "开启右侧开关或调整瓦数，即可自动保存当前游戏专属性能档" : (isDesktopBento ? "开启右侧开关即可保存当前游戏的专属刷新率" : "开启右侧开关即可保存当前游戏的专属刷新率与体感策略"))}</span>
                   </div>
                   <div class="bento-game-top-actions">
-                    <button id="btnHomeGoOpti" class="pill-btn small active" data-focusable="true">超分与插帧 ▸</button>
+                    <button class="pill-btn small active" data-go-opti="true" data-focusable="true">超分与插帧 ▸</button>
                     ${renderSwitch("swGamePerfEnabled", !!gamePerf.enabled)}
                   </div>
                 </div>
@@ -3008,26 +3060,26 @@
 
             <section class="hh-card bento-toolbox-card">
               <div class="bento-toolbox-head">
-                <span class="hh-card-title">${isDesktopBento ? "桌面快捷操作" : "掌机快捷操作"}</span>
+                <span class="hh-card-title">${isDesktopBento ? "🖥️ 桌面快捷操作" : "掌机快捷操作"}</span>
                 <button class="bento-link-pill" data-open-custom-apps="true" data-focusable="true">自定义程序 (${customApps.length}/4) ⚙</button>
               </div>
               <div class="bento-toolbox-grid ${isDesktopBento ? "is-desktop-tools" : ""}">
                 <button class="toolbox-tile bento-action-btn ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
                 ${!isDesktopBento ? `<button class="toolbox-tile bento-action-btn" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>` : ""}
                 <button class="toolbox-tile bento-action-btn" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
-                <button id="btnToolboxMouse" class="toolbox-tile bento-action-btn ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+                ${!isDesktopBento ? `<button id="btnToolboxMouse" class="toolbox-tile bento-action-btn ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>` : ""}
                 <button class="toolbox-tile bento-action-btn" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
                 ${!isDesktopBento ? `<button id="btnToggleOfflineWifi" class="toolbox-tile bento-action-btn ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开启 Wi-Fi" : "关闭 Wi-Fi"}</span></button>` : ""}
                 <button id="btnKillGame" class="toolbox-tile bento-action-btn ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
-                ${customApps.length > 0
+                ${!isDesktopBento ? (customApps.length > 0
                   ? `<button class="toolbox-tile bento-action-btn custom-app-tile" data-custom-app="${esc(customApps[0].id)}" data-focusable="true" title="${esc(customApps[0].path)}">${svgIcon("customapp")}<span>${esc(customApps[0].name)}</span></button>`
-                  : `<button class="toolbox-tile bento-action-btn" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`}
+                  : `<button class="toolbox-tile bento-action-btn" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`) : ""}
               </div>
-              ${customApps.length > 1 ? `
+              ${(isDesktopBento ? customApps.length > 0 : customApps.length > 1) ? `
                 <div class="custom-apps-strip">
-                  ${customApps.slice(1).map((a) => `
+                  ${(isDesktopBento ? customApps : customApps.slice(1)).map((a) => `
                     <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
                   `).join("")}
                 </div>
@@ -3259,7 +3311,7 @@
           </div>
         </div>
         ` : `
-        <div class="bento-svc-strip is-coexist" style="margin-bottom:10px;">
+        <div class="bento-svc-strip ${hp.experienceModeKey === "desktop" ? "is-desktop" : "is-coexist"}" style="margin-bottom:10px;">
           <span>${esc(hp.experienceModeKey === "desktop"
             ? `🖥️ 桌面伴侣模式：已自动隐藏掌机功耗墙与 EC 风扇调校，保留实时传感器监控与游戏内悬浮窗 (OSD)`
             : `🎮 掌机共存模式：功耗与风扇曲线由原厂软件接管，此处保留实时传感器监控与悬浮窗 (OSD)`)}</span>
@@ -3306,7 +3358,7 @@
             <span id="kpiMem" class="mon-kpi-val">${sys.totalRamGb > 0 ? `${sys.usedRamGb} / ${sys.totalRamGb} GB` : "-- GB"}</span>
             <span class="mon-kpi-sub">提交上限 ${snap.memoryHealth?.commitLimitGb || "--"} GB</span>
           </div>
-          ${monManageHw || sys.hasBattery ? `
+          ${monManageHw || (hp.experienceModeKey !== "desktop" && sys.hasBattery) ? `
             <div class="mon-kpi-card">
               <span class="pf-label">整机电源状态</span>
               <span id="kpiBat" class="mon-kpi-val" style="font-size:15px;">${esc(formatPowerBadge(sys))}</span>
@@ -3998,8 +4050,12 @@
     const userDataDir = snap.userDataDirectory || getParentDirPath(snap.settingsFilePath, "C:\\Users\\***\\AppData\\Local\\HaloDeck");
     const logsDir = snap.logDirectory || `${userDataDir}\\logs`;
 
+    const isDesktop = isDesktopCompanionMode();
+    const expKeyNow = getHwProfile().experienceModeKey || "full";
     const navIcons = {
-      gamepad: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="5"></rect><path d="M7 12h4M9 10v4"></path><circle cx="15.5" cy="11" r="0.9" fill="currentColor"></circle><circle cx="17.5" cy="13" r="0.9" fill="currentColor"></circle></svg>`,
+      gamepad: isDesktop
+        ? `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2.5"></rect><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"></path></svg>`
+        : `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="5"></rect><path d="M7 12h4M9 10v4"></path><circle cx="15.5" cy="11" r="0.9" fill="currentColor"></circle><circle cx="17.5" cy="13" r="0.9" fill="currentColor"></circle></svg>`,
       system: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`,
       components: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>`,
       about: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><polyline points="21 3 21 9 15 9"></polyline></svg>`,
@@ -4007,16 +4063,142 @@
     };
 
     const navItems = [
-      { id: "gamepad", label: "手柄与按键", desc: "背键 · 陀螺仪 · 菜单键" },
-      { id: "system", label: "外观与系统", desc: "布局 · 主题 · 电源偏好" },
-      { id: "components", label: "组件与许可", desc: "驱动 · 超分内核 · MIT" },
-      { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 按键抓包", dot: hasUpd },
+      { id: "gamepad", label: isDesktop ? "快捷键" : "手柄与按键", desc: isDesktop ? "键盘热键 · 侧栏 · 冰箱" : "背键 · 陀螺仪 · 菜单键" },
+      { id: "system", label: "外观与系统", desc: isDesktop ? "运行模式 · 主题 · 电源" : "布局 · 主题 · 电源偏好" },
+      { id: "components", label: "组件与许可", desc: isDesktop ? "超分内核 · 开源许可" : "驱动 · 超分内核 · MIT" },
+      { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 诊断信息", dot: hasUpd },
       { id: "community", label: "社区与支持", desc: "开源仓库 · 作者主页" }
     ];
 
     let paneHtml = "";
 
-    if (sub === "gamepad") {
+    if (sub === "gamepad" && isDesktop) {
+      const consoleButtons = Array.isArray(settings.consoleGamepadCombo?.buttons) ? settings.consoleGamepadCombo.buttons : ["BACK", "LB"];
+      const qamButtons = Array.isArray(settings.qamGamepadCombo?.buttons) ? settings.qamGamepadCombo.buttons : ["BACK", "RB"];
+      const osdButtons = Array.isArray(settings.osdGamepadCombo?.buttons) ? settings.osdGamepadCombo.buttons : ["BACK", "Y"];
+      const insButtons = Array.isArray(settings.insertGamepadCombo?.buttons) ? settings.insertGamepadCombo.buttons : ["BACK", "START"];
+      const qamHotkeyText = settings.qamHotkey?.displayText || "Ctrl + Alt + O";
+      const fridgeHkLabel = settings.gameFridgeHotkey?.displayText || "Ctrl + Alt + F";
+
+      paneHtml = `
+        <div class="settings-section-head">
+          <div>
+            <h2>快捷键</h2>
+            <p>自定义桌面主控台、快捷侧栏、游戏冰箱、性能悬浮窗与游戏内超分菜单的全局键盘热键</p>
+          </div>
+          <span class="hh-card-badge live">🖥️ 桌面伴侣模式</span>
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-head">
+            <span class="hh-card-title">全局键盘热键</span>
+            <span class="hh-card-badge">无需管理员即可全局生效</span>
+          </div>
+          <div class="cw-group">
+            <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">呼出快捷侧栏 (QAM)</span>
+                <span class="cw-row-sub">在任意全屏或无边框游戏中呼出右侧伴侣侧栏，支持点击「按一下学习」自定义单键或组合键</span>
+              </div>
+              <div class="qam-learn-controls">
+                <button id="btnHotkeyQam" class="btn btn-sm" data-focusable="true">${esc(qamHotkeyText)}</button>
+                <button id="btnLearnQamKey" class="btn btn-sm ${state.learningQamKey ? "btn-primary" : ""}" data-focusable="true">${state.learningQamKey ? `请按快捷键 (${state.learnQamSecLeft || 6}s)...` : "按一下学习"}</button>
+                <button id="btnResetQamKey" class="btn btn-sm" data-focusable="true" title="恢复默认 Ctrl + Alt + O">重置</button>
+              </div>
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">游戏冰箱一键冻结 (${esc(fridgeHkLabel)})</span>
+                <span class="cw-row-sub">老板键 / 临时离开时一键冻结前台单机游戏（静音 + 释放内存 + GPU 归零），再按秒回</span>
+              </div>
+              ${renderSwitch("swGameFridgeHotkey", settings.enableGameFridgeHotkey !== false)}
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">呼出 / 隐藏桌面主界面</span>
+                <span class="cw-row-sub">点击按钮在常用组合键之间循环切换</span>
+              </div>
+              <button id="btnHotkeyConsole" class="btn btn-sm" data-focusable="true">主界面: ${esc(settings.consoleHotkey?.displayText || "Ctrl + Shift + O")}</button>
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">切换性能悬浮窗 (OSD)</span>
+                <span class="cw-row-sub">在极简 / 紧凑 / 详细 / 图表 / 关闭之间循环切换</span>
+              </div>
+              <button id="btnHotkeyOsd" class="btn btn-sm" data-focusable="true">OSD: ${esc(settings.osdHotkey?.displayText || "Ctrl + Alt + M")}</button>
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">呼出游戏内 OptiScaler 菜单</span>
+                <span class="cw-row-sub">向游戏窗口发送 Insert 热键，实时微调超分与插帧参数</span>
+              </div>
+              <button id="btnHotkeyIns" class="btn btn-sm" data-focusable="true">菜单: ${esc(settings.insertHotkey?.displayText || "Ctrl + Alt + I")}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cw-group settings-disclosure-card">
+          <button id="btnToggleControlsAdv" class="cw-disclosure-btn" data-focusable="true">
+            <span>外接手柄组合键（可选）</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span class="cw-disclosure-summary">${(snap.connectedControllers || 0) > 0 ? `已连接 ${snap.connectedControllers} 个手柄` : "未连接手柄"} · ${state.controlsAdvancedOpen ? "收起" : "展开"}</span>
+              ${svgIcon("chevron")}
+            </span>
+          </button>
+          ${state.controlsAdvancedOpen ? `
+            <div class="cw-disclosure-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="cw-row-sub">连接外接 Xbox / XInput 手柄时，也可用手柄组合键呼出侧栏、悬浮窗与超分菜单</span>
+                <button id="btnResetGamepadCombos" class="btn btn-sm" data-focusable="true">恢复默认组合键</button>
+              </div>
+              <div class="hotkey-list">
+                <div class="hotkey-row">
+                  <div class="cw-row-title">打开主界面</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(consoleButtons)}
+                    <button id="btnRecordConsoleCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "console" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearConsoleCombo" class="btn btn-sm" data-focusable="true" ${consoleButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+                <div class="hotkey-row">
+                  <div class="cw-row-title">呼出快捷侧栏</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(qamButtons)}
+                    <button id="btnRecordQamCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "qam" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearQamCombo" class="btn btn-sm" data-focusable="true" ${qamButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+                <div class="hotkey-row">
+                  <div class="cw-row-title">切换性能悬浮窗</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(osdButtons)}
+                    <button id="btnRecordOsdCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "osd" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearOsdCombo" class="btn btn-sm" data-focusable="true" ${osdButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+                <div class="hotkey-row">
+                  <div class="cw-row-title">呼出游戏内超分菜单</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(insButtons)}
+                    <button id="btnRecordInsCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "insert" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearInsCombo" class="btn btn-sm" data-focusable="true" ${insButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+              </div>
+              <div class="cw-group">
+                <div class="cw-row" style="min-height:40px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">侧栏开启时屏蔽游戏后台手柄</span>
+                    <span class="cw-row-sub">用手柄操作侧栏时避免游戏画面同时误触</span>
+                  </div>
+                  ${renderSwitch("swMuteGameGamepad", !!settings.muteGameGamepadInOverlay)}
+                </div>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    } else if (sub === "gamepad") {
       const consoleButtons = Array.isArray(settings.consoleGamepadCombo?.buttons) ? settings.consoleGamepadCombo.buttons : ["BACK", "LB"];
       const qamButtons = Array.isArray(settings.qamGamepadCombo?.buttons) ? settings.qamGamepadCombo.buttons : ["BACK", "RB"];
       const osdButtons = Array.isArray(settings.osdGamepadCombo?.buttons) ? settings.osdGamepadCombo.buttons : ["BACK", "Y"];
@@ -4256,7 +4438,9 @@
             <h2>外观与系统</h2>
             <p>切换掌机大磁贴与桌面仪表盘布局、深浅配色以及全局启动和电源策略</p>
           </div>
-          <span class="hh-card-badge ${hw.serviceRunning ? "live" : ""}">${hw.serviceRunning ? `PawnIO v${hw.daemonVersion || 5}` : "标准用户态"}</span>
+          <span class="hh-card-badge ${canManageTdpAndFan() ? (hw.serviceRunning ? "live" : "") : "live"}">${canManageTdpAndFan()
+            ? (hw.serviceRunning ? `PawnIO v${hw.daemonVersion || 5}` : "标准用户态")
+            : (isDesktop ? "🖥️ 桌面伴侣" : "🎮 掌机共存")}</span>
         </div>
 
         <div class="hh-card">
@@ -4311,9 +4495,9 @@
             ${(() => {
               const curExpPref = (settings.appExperienceMode || "auto").toLowerCase();
               return EXPERIENCE_MODES.map((m) => `
-                <button class="lang-choice-card ${curExpPref === m.id ? "active" : ""}" data-exp-mode="${m.id}" data-focusable="true">
+                <button class="lang-choice-card mode-choice-card is-mode-${m.id} ${curExpPref === m.id ? "active" : ""}" data-exp-mode="${m.id}" data-focusable="true">
                   <div class="layout-choice-head">
-                    <strong>${esc(m.label)}</strong>
+                    <strong>${m.icon ? `${m.icon} ` : ""}${esc(m.label)}</strong>
                     <span class="hh-card-badge ${curExpPref === m.id ? "live" : ""}">${curExpPref === m.id ? "已选用" : "点击切换"}</span>
                   </div>
                   <span class="layout-choice-desc">${esc(m.desc)}</span>
@@ -4393,13 +4577,15 @@
               ${renderSwitch("setStartup", !!settings.launchAtWindowsStartup)}
             </div>
 
-            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
-              <div class="cw-row-copy">
-                <span class="cw-row-title">启动时默认全屏掌机模式</span>
-                <span class="cw-row-sub">呼出主控台时直接以全屏大视图呈现，便于手柄直达</span>
+            ${!isDesktop ? `
+              <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+                <div class="cw-row-copy">
+                  <span class="cw-row-title">启动时默认全屏掌机模式</span>
+                  <span class="cw-row-sub">呼出主控台时直接以全屏大视图呈现，便于手柄直达</span>
+                </div>
+                ${renderSwitch("setFullscreenBoot", !!settings.launchConsoleFullscreen)}
               </div>
-              ${renderSwitch("setFullscreenBoot", !!settings.launchConsoleFullscreen)}
-            </div>
+            ` : ""}
 
             <div class="cw-row" style="min-height:46px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -4489,8 +4675,8 @@
           </div>
         </div>
         ` : `
-        <div class="bento-svc-strip is-coexist">
-          <span>🛡️ 当前处于零驱动纯软件运行模式，无需安装 PawnIO 内核驱动或硬件守护服务。</span>
+        <div class="bento-svc-strip ${isDesktop ? "is-desktop" : "is-coexist"}">
+          <span>${isDesktop ? "🛡️ 桌面伴侣模式：纯软件零驱动运行，无需安装 PawnIO 内核驱动或硬件守护服务。" : "🛡️ 掌机共存模式：零驱动运行，功耗与风扇交由原厂软件控制，无需安装 PawnIO 驱动。"}</span>
           <button id="btnSwitchExpMode" class="btn btn-sm" data-focusable="true">模式设置</button>
         </div>
         `}
@@ -4998,7 +5184,7 @@
           ${active && gamePerf ? `
             <div class="hh-card" style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="hh-card-title">${hp.shouldManageTdpAndFan !== false ? "游戏专属功耗、刷新率与陀螺仪" : "游戏专属刷新率与陀螺仪"}</span>
+                <span class="hh-card-title">${hp.shouldManageTdpAndFan !== false ? "游戏专属功耗、刷新率与陀螺仪" : (isDesktopCompanionMode() ? "游戏专属刷新率" : "游戏专属刷新率与陀螺仪")}</span>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
                   ${hp.shouldManageTdpAndFan !== false ? `
                     <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
@@ -5027,21 +5213,23 @@
                     ], String(gamePerf.refreshRateHz || 0), "compact")}
                   </div>
                 </div>
-                <div class="game-perf-cell is-gyro">
-                  <div class="game-perf-gyro-head">
-                    <span>体感陀螺仪策略</span>
-                    <span class="cw-row-sub">${gamePerf.gyroModeOverride ? "独立覆盖中" : "跟随全局设置"}</span>
+                ${!isDesktopCompanionMode() ? `
+                  <div class="game-perf-cell is-gyro">
+                    <div class="game-perf-gyro-head">
+                      <span>体感陀螺仪策略</span>
+                      <span class="cw-row-sub">${gamePerf.gyroModeOverride ? "独立覆盖中" : "跟随全局设置"}</span>
+                    </div>
+                    ${renderSegmented("data-game-perf-gyro", [
+                      { value: "", label: "跟随全局" },
+                      { value: "off", label: "关闭" },
+                      { value: "mouse", label: "模拟鼠标" },
+                      { value: "right_stick", label: "右摇杆" },
+                      { value: "left_stick", label: "左摇杆" },
+                      { value: "dsu", label: "仅 DSU" },
+                      { value: "both", label: "鼠标 + DSU" }
+                    ], String(gamePerf.gyroModeOverride || ""), "compact")}
                   </div>
-                  ${renderSegmented("data-game-perf-gyro", [
-                    { value: "", label: "跟随全局" },
-                    { value: "off", label: "关闭" },
-                    { value: "mouse", label: "模拟鼠标" },
-                    { value: "right_stick", label: "右摇杆" },
-                    { value: "left_stick", label: "左摇杆" },
-                    { value: "dsu", label: "仅 DSU" },
-                    { value: "both", label: "鼠标 + DSU" }
-                  ], String(gamePerf.gyroModeOverride || ""), "compact")}
-                </div>
+                ` : ""}
               </div>
             </div>
           ` : ""}
@@ -5488,6 +5676,11 @@
     const subContent = state.optiSubTab === "library"
       ? renderLibraryView()
       : renderTuneView();
+    const optiSubtitle = canManageTdpAndFan()
+      ? "专属功耗 · 刷新率 · FSR 4.1.2 · XeFG 一站式配置"
+      : (isDesktopCompanionMode()
+        ? "全系显卡超分 · 社区实测方案 · 游戏专属刷新率"
+        : "全系超分 · 专属刷新率 · 体感陀螺仪一站式配置");
 
     return `
       <div style="display:flex;flex-direction:column;height:100%;min-height:0;">
@@ -5497,7 +5690,7 @@
             <button class="sub-tab-btn ${state.optiSubTab === "library" ? "active" : ""}" data-opti-sub="library" data-focusable="true">游戏海报库</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
-            <span style="font-size:11.5px;color:var(--text-muted);">专属功耗 · 刷新率 · FSR 4.1.2 · XeFG 一站式配置</span>
+            <span style="font-size:11.5px;color:var(--text-muted);">${esc(optiSubtitle)}</span>
             <button id="btnOptiGoSettingsComps" class="bento-link-pill" data-focusable="true">组件与许可 ▸</button>
           </div>
         </div>
@@ -5567,7 +5760,7 @@
           ${renderFrozenGamesCapsule(frozen, true)}
 
           ${!qamManageHw ? `
-            <div class="qam-mode-strip">
+            <div class="qam-mode-strip ${qamIsDesktop ? "is-desktop" : "is-coexist"}">
               <span>${esc(qamIsDesktop ? "🖥️ 桌面伴侣模式 · 纯软件零驱动" : "🎮 掌机共存模式 · 保留原厂温控")}</span>
               <button id="btnQamOpenModeSettings" class="bento-link-pill" data-focusable="true">切换</button>
             </div>
@@ -5717,7 +5910,7 @@
             <button class="toolbox-tile qam-action-tile ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
             ${!qamIsDesktop ? `<button class="toolbox-tile qam-action-tile" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>` : ""}
             <button class="toolbox-tile qam-action-tile" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
-            <button id="btnToolboxMouse" class="toolbox-tile qam-action-tile ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+            ${!qamIsDesktop ? `<button id="btnToolboxMouse" class="toolbox-tile qam-action-tile ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>` : ""}
             <button class="toolbox-tile qam-action-tile" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
@@ -5844,14 +6037,83 @@
     }
 
     if (state.qamTab === "controls") {
+      const qamIsDesktop = isDesktopCompanionMode();
+      const qamManageHw = canManageTdpAndFan();
+      const curTheme = normalizeUiTheme(settings.uiTheme);
+      const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
+
+      if (qamIsDesktop) {
+        const qamHk = settings.qamHotkey?.displayText || "Ctrl+Alt+O";
+        const fridgeHk = settings.gameFridgeHotkey?.displayText || "Ctrl+Alt+F";
+        const osdHk = settings.osdHotkey?.displayText || "Ctrl+Alt+M";
+        const hasExternalGp = (snap.connectedControllers || 0) > 0;
+
+        return `
+          <div class="qam-body">
+            <div class="qam-compat-pill is-desktop">
+              <span class="qam-compat-model">🖥️ 桌面伴侣 · ${esc(getHwProfile().gpuTierLabel || getShortGpuName())}</span>
+              <button id="btnQamOpenModeSettings" class="bento-link-pill" data-focusable="true">切换模式</button>
+            </div>
+
+            <div class="qam-section">
+              <div class="qam-section-title">
+                <span>桌面全局快捷键</span>
+                <button id="btnQamToDesktopHotkeys" class="bento-link-pill" data-focusable="true">自定义 ▸</button>
+              </div>
+              <div class="qam-desktop-hotkeys">
+                <div class="qam-hk-chip"><span>快捷侧栏</span><strong>${esc(qamHk)}</strong></div>
+                <div class="qam-hk-chip"><span>游戏冰箱</span><strong>${esc(fridgeHk)}</strong></div>
+                <div class="qam-hk-chip"><span>性能悬浮</span><strong>${esc(osdHk)}</strong></div>
+              </div>
+              <div class="cw-row qam-compact-row" style="margin-top:6px;">
+                <span class="cw-row-title">启用游戏冰箱热键 (${esc(fridgeHk)})</span>
+                ${renderSwitch("swGameFridgeHotkey", settings.enableGameFridgeHotkey !== false)}
+              </div>
+              ${hasExternalGp ? `
+                <div class="cw-row qam-compact-row">
+                  <span class="cw-row-title">侧栏开启时屏蔽游戏手柄</span>
+                  ${renderSwitch("swMuteGameGamepad", !!settings.muteGameGamepadInOverlay)}
+                </div>
+              ` : ""}
+              ${!snap.isElevated ? `
+                <div class="cw-row qam-compact-row">
+                  <span class="cw-row-title">管理员权限运行</span>
+                  <button id="btnRelaunchAdmin" class="btn btn-sm btn-primary" data-focusable="true">以管理员重启</button>
+                </div>
+              ` : ""}
+            </div>
+
+            <div class="qam-section">
+              <div class="qam-section-title"><span>布局风格与深浅配色</span></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+                ${UI_LAYOUTS.map((l) => `
+                  <button class="pill-btn qam-pill ${curLayout === l.id ? "active" : ""}" data-ui-layout="${l.id}" data-focusable="true">${esc(l.label)}</button>
+                `).join("")}
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+                ${UI_THEMES.map((t) => `
+                  <button class="skin-swatch-btn ${curTheme === t.id ? "active" : ""}" data-ui-theme="${t.id}" data-focusable="true">
+                    <span class="skin-dot ${t.id}"></span>
+                    <span>${esc(t.label)}</span>
+                  </button>
+                `).join("")}
+              </div>
+              <div class="qam-lang-row" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+                <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "zh-CN" ? "active" : ""}" data-ui-lang="zh-CN" data-no-i18n="true" data-focusable="true">简体中文</button>
+                <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "en-US" ? "active" : ""}" data-ui-lang="en-US" data-no-i18n="true" data-focusable="true">English</button>
+              </div>
+              <button id="btnQamToConsoleControls" class="btn btn-sm" style="width:100%;" data-focusable="true">打开主控台完整设置 ▸</button>
+            </div>
+          </div>
+        `;
+      }
+
       ensureGpdControllerLoaded();
       const gpd = snap.gpdController || {};
       const draft = state.gpdDraft;
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
       const physicalMenuQam = settings.interceptPhysicalMenuButton !== false;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
-      const curTheme = normalizeUiTheme(settings.uiTheme);
-      const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
       const displayModel = getDisplayModel();
       const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
 
@@ -5879,9 +6141,9 @@
             </div>
           </div>
           ` : `
-          <div class="qam-compat-pill">
+          <div class="qam-compat-pill ${!qamManageHw ? "is-coexist" : ""}">
             <span class="qam-compat-model">${esc(displayModel)}</span>
-            <span class="hh-card-badge">通用兼容模式</span>
+            <span class="hh-card-badge ${!qamManageHw ? "live" : ""}">${!qamManageHw ? "🎮 掌机共存" : "通用兼容模式"}</span>
           </div>
           `}
 
@@ -5988,10 +6250,12 @@
               <span class="cw-row-title">机身键盘键呼出屏幕键盘</span>
               ${renderSwitch("swInterceptOsk", interceptOsk)}
             </div>
-            <div class="cw-row qam-compact-row">
-              <span class="cw-row-title">插拔电自动切功耗 (${settings.batteryTdpWatts || 25}W / ${settings.acTdpWatts || 55}W)</span>
-              ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
-            </div>
+            ${canManageTdpAndFan() ? `
+              <div class="cw-row qam-compact-row">
+                <span class="cw-row-title">插拔电自动切功耗 (${settings.batteryTdpWatts || 25}W / ${settings.acTdpWatts || 55}W)</span>
+                ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
+              </div>
+            ` : ""}
             ${!snap.isElevated ? `
             <div class="cw-row qam-compact-row">
               <span class="cw-row-title">管理员权限运行</span>
@@ -6186,14 +6450,23 @@
     if (IS_QAM) {
       const inGamePicker = state.qamTab === "opti" && state.qamOptiSubView === "games";
       const showXInject = state.qamTab === "opti" && !inGamePicker;
+      const expKey = getHwProfile().experienceModeKey || "full";
+      const hasGamepad = (state.snapshot?.connectedControllers || 0) > 0;
+      const desktopKbdOnly = expKey === "desktop" && !hasGamepad;
+      const qamModeTag = expKey === "desktop" ? "🖥️ 桌面伴侣" : (expKey === "coexist" ? "🎮 掌机共存" : "⚡ 满血直控");
       legend.innerHTML = `
-        <div class="legend-group" style="gap:10px;">
-          <span class="legend-item"><span class="gp-btn-glyph a">A</span>${inGamePicker ? "选定" : "确认"}</span>
-          <span class="legend-item"><span class="gp-btn-glyph b">B</span><span ${inGamePicker ? "" : `data-i18n-en="Close"`}>${inGamePicker ? "返回" : "关闭"}</span></span>
-          ${showXInject ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>注入</span>` : ""}
+        <div class="legend-group" style="gap:8px;">
+          ${desktopKbdOnly ? `
+            <span class="footer-mode-tag is-desktop">${qamModeTag}</span>
+            <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">Esc</span><span data-i18n-en="Close">关闭</span></span>
+          ` : `
+            <span class="legend-item"><span class="gp-btn-glyph a">A</span>${inGamePicker ? "选定" : "确认"}</span>
+            <span class="legend-item"><span class="gp-btn-glyph b">B</span><span ${inGamePicker ? "" : `data-i18n-en="Close"`}>${inGamePicker ? "返回" : "关闭"}</span></span>
+            ${showXInject ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>注入</span>` : ""}
+          `}
         </div>
         <div class="legend-group" style="gap:8px;">
-          <button id="btnQamShowConsole" class="btn btn-sm" style="padding:3px 8px;font-size:10.5px;">[START] 控制台</button>
+          <button id="btnQamShowConsole" class="btn btn-sm" style="padding:3px 8px;font-size:10.5px;">${desktopKbdOnly ? "打开主控台" : "[START] 控制台"}</button>
           <button id="btnQamClose" class="win-btn" style="width:24px;height:24px;" aria-label="关闭侧栏">
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="4" x2="12" y2="12"></line><line x1="12" y1="4" x2="4" y2="12"></line></svg>
           </button>
@@ -6206,20 +6479,35 @@
     const inspectTarget = state.tab === "opti" ? getActiveGame() : runningNow;
     const settings = state.snapshot?.settings || {};
     const inOptiTune = state.tab === "opti" && state.optiSubTab === "tune";
+    const expKey = getHwProfile().experienceModeKey || "full";
+    const hasGamepad = (state.snapshot?.connectedControllers || 0) > 0;
+    const desktopKbdOnly = expKey === "desktop" && !hasGamepad;
+    const qamHk = settings.qamHotkey?.displayText || "Ctrl+Alt+O";
+    const fridgeHk = settings.gameFridgeHotkey?.displayText || "Ctrl+Alt+F";
+    const osdHk = settings.osdHotkey?.displayText || "Ctrl+Alt+M";
+    const modeTagLabel = expKey === "desktop" ? "🖥️ 桌面伴侣" : (expKey === "coexist" ? "🎮 掌机共存" : "⚡ 满血直控");
     const footerHwSummary = canManageTdpAndFan()
-      ? `TDP 设定: ${settings.currentTdpWatts || 45}W · 风扇: ${esc(formatFanModeLabel(settings.fanMode))}`
-      : (isDesktopCompanionMode()
-        ? `桌面伴侣 · ${esc(getHwProfile().gpuTierLabel || getShortGpuName())}`
-        : `掌机共存 · ${esc(getDisplayModel())}`);
+      ? `TDP: ${settings.currentTdpWatts || 45}W · 风扇: ${esc(formatFanModeLabel(settings.fanMode))}`
+      : (expKey === "desktop"
+        ? esc(getHwProfile().gpuTierLabel || getShortGpuName())
+        : esc(getDisplayModel()));
     legend.innerHTML = `
-      <div class="legend-group">
-        <span class="legend-item"><span class="gp-btn-glyph a">A</span>确认 / 选择</span>
-        <span class="legend-item"><span class="gp-btn-glyph b">B</span>返回 / 折叠</span>
-        ${inOptiTune ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>一键注入</span>` : ""}
-        <span class="legend-item"><span class="gp-btn-glyph y">Y</span>游戏内菜单</span>
-        <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">LB/RB</span>切换分页</span>
+      <div class="legend-group ${desktopKbdOnly ? "desktop-kbd-legend" : ""}">
+        ${desktopKbdOnly ? `
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">${esc(qamHk)}</span>快捷侧栏</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">${esc(fridgeHk)}</span>游戏冰箱</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">${esc(osdHk)}</span>性能悬浮窗</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">Insert</span>游戏内菜单</span>
+        ` : `
+          <span class="legend-item"><span class="gp-btn-glyph a">A</span>确认 / 选择</span>
+          <span class="legend-item"><span class="gp-btn-glyph b">B</span>返回 / 折叠</span>
+          ${inOptiTune ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>一键注入</span>` : ""}
+          <span class="legend-item"><span class="gp-btn-glyph y">Y</span>游戏内菜单</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">LB/RB</span>切换分页</span>
+        `}
       </div>
       <div class="legend-group" style="color:var(--text-muted);font-size:11px;">
+        <span class="footer-mode-tag is-${expKey}">${modeTagLabel}</span>
         <span>${footerHwSummary}</span>
         <span>${inspectTarget ? (runningNow ? `正在运行: ${esc(runningNow.title)}` : `超分目标: ${esc(inspectTarget.title)}`) : "状态: 桌面待命"}</span>
       </div>
@@ -8011,6 +8299,23 @@
       rpc("showConsole", { tab: "controls", subtab: "system" });
     });
 
+    document.getElementById("btnQamToDesktopHotkeys")?.addEventListener("click", () => {
+      rpc("showConsole", { tab: "controls", subtab: "gamepad" });
+    });
+
+    document.getElementById("btnCoexistGoGyro")?.addEventListener("click", () => {
+      navigateToSettings("gamepad");
+    });
+
+    document.getElementById("btnDesktopQuickFridge")?.addEventListener("click", async () => {
+      try {
+        const res = await rpc("runToolboxAction", { action: "toggle_fridge", fromQam: false });
+        if (res?.message) showToast(res.message, res.ok ? "success" : "warn");
+      } catch (err) {
+        showToast(err.message || "游戏冰箱操作失败", "error");
+      }
+    });
+
     document.getElementById("swGameFridgeHotkey")?.addEventListener("click", async () => {
       const cur = state.snapshot?.settings?.enableGameFridgeHotkey !== false;
       try {
@@ -8340,11 +8645,13 @@
     document.querySelectorAll("[data-game-perf-gyro]").forEach((el) => {
       el.addEventListener("click", () => saveGamePerf({ enabled: true, gyroModeOverride: el.dataset.gamePerfGyro || "" }));
     });
-    document.getElementById("btnHomeGoOpti")?.addEventListener("click", () => {
-      state.tab = "opti";
-      state.optiSubTab = "tune";
-      state.focusIndex = 0;
-      render();
+    viewRoot.querySelectorAll("[data-go-opti], #btnHomeGoOpti").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.tab = "opti";
+        state.optiSubTab = "tune";
+        state.focusIndex = 0;
+        render();
+      });
     });
     document.getElementById("btnHomeGoLibrary")?.addEventListener("click", () => {
       state.tab = "opti";
@@ -10813,6 +11120,7 @@
     }
   }
 
+  document.getElementById("topModeChip")?.addEventListener("click", () => navigateToSettings("system"));
   document.getElementById("btnTopAppVersion")?.addEventListener("click", () => navigateToSettings("about"));
   document.getElementById("btnOpenQam")?.addEventListener("click", () => rpc("toggleQam"));
   document.getElementById("btnMinimize")?.addEventListener("click", () => rpc("minimizeToTray"));

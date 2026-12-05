@@ -8289,8 +8289,13 @@ body[data-theme="liquid-light"] .rtss-custom-num-wrap {
 
 /* ---------------- v0.7.0 Universal PC / Full-GPU / Fridge Pro / Audio Mixer ---------------- */
 .bento-svc-strip.is-coexist {
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(16, 185, 129, 0.08));
-  border-color: rgba(56, 189, 248, 0.28);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(20, 184, 166, 0.08));
+  border-color: rgba(16, 185, 129, 0.36);
+}
+
+.bento-svc-strip.is-desktop {
+  background: linear-gradient(135deg, rgba(124, 108, 246, 0.18), rgba(99, 102, 241, 0.09));
+  border-color: rgba(139, 92, 246, 0.40);
 }
 
 .qam-mode-strip {
@@ -8300,11 +8305,21 @@ body[data-theme="liquid-light"] .rtss-custom-num-wrap {
   gap: 8px;
   padding: 5px 9px;
   border-radius: var(--radius-inner);
-  background: rgba(56, 189, 248, 0.1);
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.10);
+  border: 1px solid rgba(56, 189, 248, 0.28);
   font-size: 11px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.qam-mode-strip.is-desktop {
+  background: linear-gradient(135deg, rgba(124, 108, 246, 0.20), rgba(99, 102, 241, 0.10));
+  border-color: rgba(139, 92, 246, 0.42);
+}
+
+.qam-mode-strip.is-coexist {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(20, 184, 166, 0.09));
+  border-color: rgba(16, 185, 129, 0.40);
 }
 
 .fridge-pro-capsule {
@@ -8645,11 +8660,11 @@ body.mode-qam .audio-mixer-wrap.is-embedded .audio-mixer-list {
 
 .bento-toolbox-grid.is-desktop-tools,
 .ck-tools-grid-4.is-desktop-tools {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .qam-quick-grid-8.is-desktop-qam-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .companion-info-note {
@@ -8664,6 +8679,295 @@ body.mode-qam .audio-mixer-wrap.is-embedded .audio-mixer-list {
   font-size: 11px;
   line-height: 1.45;
   color: var(--text-secondary);
+}
+
+.companion-info-note.is-desktop {
+  background: linear-gradient(135deg, rgba(124, 108, 246, 0.12), rgba(99, 102, 241, 0.05));
+  border-color: rgba(139, 92, 246, 0.30);
+}
+
+.companion-info-note.is-coexist {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(20, 184, 166, 0.05));
+  border-color: rgba(16, 185, 129, 0.30);
+}
+
+/* ---------------- 3-Mode At-a-Glance Visual Identity (Desktop Indigo / Coexist Emerald / Full Cyan) ---------------- */
+body:not(.has-plugin-theme)[data-experience-mode="desktop"] {
+  --accent: #7c6cf6;
+  --accent-soft: rgba(124, 108, 246, 0.16);
+  --accent-glow: rgba(124, 108, 246, 0.36);
+  --accent-grad: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+}
+
+body:not(.has-plugin-theme)[data-tone="light"][data-experience-mode="desktop"] {
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.12);
+  --accent-glow: rgba(79, 70, 229, 0.24);
+  --accent-grad: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+}
+
+body:not(.has-plugin-theme)[data-experience-mode="coexist"] {
+  --accent: #10b981;
+  --accent-soft: rgba(16, 185, 129, 0.16);
+  --accent-glow: rgba(16, 185, 129, 0.36);
+  --accent-grad: linear-gradient(135deg, #059669 0%, #10b981 100%);
+}
+
+body:not(.has-plugin-theme)[data-tone="light"][data-experience-mode="coexist"] {
+  --accent: #059669;
+  --accent-soft: rgba(5, 150, 105, 0.12);
+  --accent-glow: rgba(5, 150, 105, 0.24);
+  --accent-grad: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+}
+
+/* Signature 2px Mode Accent Hairline on Top Bar & QAM Edge */
+body:not(.has-plugin-theme)[data-experience-mode="full"] .top-bar {
+  box-shadow: inset 0 2.5px 0 rgba(56, 189, 248, 0.80), inset 0 -1px 0 var(--border) !important;
+}
+
+body:not(.has-plugin-theme)[data-experience-mode="desktop"] .top-bar {
+  box-shadow: inset 0 2.5px 0 rgba(139, 92, 246, 0.92), inset 0 -1px 0 rgba(139, 92, 246, 0.25) !important;
+}
+
+body:not(.has-plugin-theme)[data-experience-mode="coexist"] .top-bar {
+  box-shadow: inset 0 2.5px 0 rgba(16, 185, 129, 0.92), inset 0 -1px 0 rgba(16, 185, 129, 0.25) !important;
+}
+
+body.mode-qam:not(.has-plugin-theme)[data-experience-mode="desktop"] .app-shell {
+  box-shadow: inset 3px 0 0 rgba(139, 92, 246, 0.88);
+}
+
+body.mode-qam:not(.has-plugin-theme)[data-experience-mode="coexist"] .app-shell {
+  box-shadow: inset 3px 0 0 rgba(16, 185, 129, 0.88);
+}
+
+body.mode-qam:not(.has-plugin-theme)[data-experience-mode="full"] .app-shell {
+  box-shadow: inset 3px 0 0 rgba(56, 189, 248, 0.72);
+}
+
+body:not(.has-plugin-theme)[data-experience-mode="desktop"] .brand-mark {
+  background: linear-gradient(135deg, rgba(124, 108, 246, 0.28), rgba(167, 139, 250, 0.16));
+  border-color: rgba(139, 92, 246, 0.48);
+  color: #c4b5fd;
+}
+
+body:not(.has-plugin-theme)[data-tone="light"][data-experience-mode="desktop"] .brand-mark {
+  color: #4f46e5;
+}
+
+body:not(.has-plugin-theme)[data-experience-mode="coexist"] .brand-mark {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(45, 212, 191, 0.16));
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #6ee7b7;
+}
+
+body:not(.has-plugin-theme)[data-tone="light"][data-experience-mode="coexist"] .brand-mark {
+  color: #059669;
+}
+
+/* Top-Bar Clickable Mode Pill */
+.brand-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.12s ease, filter 0.14s ease, border-color 0.14s ease;
+}
+
+.brand-mode-pill:hover {
+  filter: brightness(1.12);
+  transform: translateY(-0.5px);
+}
+
+.brand-mode-pill.is-full {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+}
+
+.brand-mode-pill.is-desktop {
+  background: rgba(139, 92, 246, 0.20);
+  border-color: rgba(167, 139, 250, 0.48);
+  color: #d8b4fe;
+}
+
+.brand-mode-pill.is-coexist {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #6ee7b7;
+}
+
+body[data-tone="light"] .brand-mode-pill.is-full {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.34);
+  color: #0369a1;
+}
+
+body[data-tone="light"] .brand-mode-pill.is-desktop {
+  background: rgba(79, 70, 229, 0.12);
+  border-color: rgba(79, 70, 229, 0.36);
+  color: #4338ca;
+}
+
+body[data-tone="light"] .brand-mode-pill.is-coexist {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.36);
+  color: #047857;
+}
+
+/* Companion Card Distinct Mode Framing */
+.hh-card.bento-companion-card.is-desktop {
+  border-color: rgba(139, 92, 246, 0.42) !important;
+  box-shadow: inset 0 2.5px 0 rgba(139, 92, 246, 0.75), var(--card-shadow) !important;
+}
+
+.hh-card.bento-companion-card.is-coexist {
+  border-color: rgba(16, 185, 129, 0.42) !important;
+  box-shadow: inset 0 2.5px 0 rgba(16, 185, 129, 0.75), var(--card-shadow) !important;
+}
+
+.bento-companion-actions,
+.companion-quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.companion-quick-bar {
+  justify-content: space-between;
+}
+
+.coexist-gyro-pill {
+  border-color: rgba(16, 185, 129, 0.38) !important;
+  background: rgba(16, 185, 129, 0.10) !important;
+}
+
+.coexist-gyro-pill.is-live {
+  border-color: rgba(52, 211, 153, 0.65) !important;
+  background: rgba(16, 185, 129, 0.22) !important;
+  color: #6ee7b7 !important;
+}
+
+body[data-tone="light"] .coexist-gyro-pill.is-live {
+  color: #047857 !important;
+}
+
+/* QAM Desktop / Coexist Cards */
+.qam-compat-pill.is-desktop {
+  border-color: rgba(139, 92, 246, 0.42);
+  background: linear-gradient(135deg, rgba(124, 108, 246, 0.16), rgba(99, 102, 241, 0.08));
+}
+
+.qam-compat-pill.is-coexist {
+  border-color: rgba(16, 185, 129, 0.40);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(20, 184, 166, 0.07));
+}
+
+.qam-desktop-hotkeys {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.qam-hk-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: var(--bg-subtile);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+
+.qam-hk-chip span {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.qam-hk-chip strong {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Settings Mode Choice Cards Signature Color Hints */
+.mode-choice-card.is-mode-desktop:hover,
+.mode-choice-card.is-mode-desktop.active {
+  border-color: rgba(139, 92, 246, 0.72);
+  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.25), 0 6px 18px rgba(124, 108, 246, 0.16);
+}
+
+.mode-choice-card.is-mode-coexist:hover,
+.mode-choice-card.is-mode-coexist.active {
+  border-color: rgba(16, 185, 129, 0.72);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25), 0 6px 18px rgba(16, 185, 129, 0.16);
+}
+
+.mode-choice-card.is-mode-full:hover,
+.mode-choice-card.is-mode-full.active {
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 6px 18px rgba(56, 189, 248, 0.16);
+}
+
+/* Footer Mode Badge Pill */
+.footer-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.footer-mode-tag.is-full {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #7dd3fc;
+}
+
+.footer-mode-tag.is-desktop {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #d8b4fe;
+}
+
+.footer-mode-tag.is-coexist {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+}
+
+body[data-tone="light"] .footer-mode-tag.is-full {
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.10);
+}
+
+body[data-tone="light"] .footer-mode-tag.is-desktop {
+  color: #4338ca;
+  background: rgba(79, 70, 229, 0.10);
+}
+
+body[data-tone="light"] .footer-mode-tag.is-coexist {
+  color: #047857;
+  background: rgba(5, 150, 105, 0.10);
 }
 
 

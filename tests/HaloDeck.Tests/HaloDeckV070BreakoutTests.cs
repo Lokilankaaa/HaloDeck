@@ -376,6 +376,44 @@ public sealed class HaloDeckV070BreakoutTests
         Assert.DoesNotContain("document.body.dataset.expMode", appJs, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void WebUi_ThreeExperienceModes_HaveDistinctVisualMarkersAndNoLeakedHardwareSwitches()
+    {
+        string? repoRoot = FindRepoRootWithWebUi();
+        Assert.NotNull(repoRoot);
+
+        string indexHtml = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "index.html"));
+        string appJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "app.js"));
+        string stylesCss = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "styles.css"));
+
+        // 1. Top-bar clickable mode pill exists and styles cover all 3 modes
+        Assert.Contains("id=\"topModeChip\"", indexHtml, StringComparison.Ordinal);
+        Assert.Contains("body:not(.has-plugin-theme)[data-experience-mode=\"desktop\"]", stylesCss, StringComparison.Ordinal);
+        Assert.Contains("body:not(.has-plugin-theme)[data-experience-mode=\"coexist\"]", stylesCss, StringComparison.Ordinal);
+        Assert.Contains(".brand-mode-pill.is-desktop", stylesCss, StringComparison.Ordinal);
+        Assert.Contains(".brand-mode-pill.is-coexist", stylesCss, StringComparison.Ordinal);
+        Assert.Contains(".brand-mode-pill.is-full", stylesCss, StringComparison.Ordinal);
+
+        // 2. Distinct Desktop vs Coexist differentiation in app.js
+        Assert.Contains("if (sub === \"gamepad\" && isDesktop)", appJs, StringComparison.Ordinal);
+        Assert.Contains("id=\"btnCoexistGoGyro\"", appJs, StringComparison.Ordinal);
+        Assert.Contains("id=\"btnDesktopQuickFridge\"", appJs, StringComparison.Ordinal);
+        Assert.Contains("footer-mode-tag is-", appJs, StringComparison.Ordinal);
+        Assert.Contains("if (qamIsDesktop)", appJs, StringComparison.Ordinal);
+
+        // 3. Leaked QAM swPowerLinkage switch is strictly guarded by canManageTdpAndFan()
+        int qamCtrlStart = appJs.IndexOf("if (state.qamTab === \"controls\")", StringComparison.Ordinal);
+        Assert.True(qamCtrlStart > 0);
+        int qamOptiStart = appJs.IndexOf("if (state.qamOptiSubView === \"games\")", qamCtrlStart, StringComparison.Ordinal);
+        Assert.True(qamOptiStart > qamCtrlStart);
+        string qamControlsBlock = appJs.Substring(qamCtrlStart, qamOptiStart - qamCtrlStart);
+        Assert.Contains("${canManageTdpAndFan() ? `", qamControlsBlock, StringComparison.Ordinal);
+        Assert.Contains("swPowerLinkage", qamControlsBlock, StringComparison.Ordinal);
+        int guardIdx = qamControlsBlock.IndexOf("${canManageTdpAndFan() ? `", StringComparison.Ordinal);
+        int swIdx = qamControlsBlock.IndexOf("swPowerLinkage", StringComparison.Ordinal);
+        Assert.True(guardIdx < swIdx, "QAM swPowerLinkage must appear inside canManageTdpAndFan() guard");
+    }
+
     private static string? FindRepoRootWithWebUi()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
