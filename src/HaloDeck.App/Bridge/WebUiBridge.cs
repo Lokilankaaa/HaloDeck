@@ -4070,6 +4070,7 @@ public sealed class WebUiBridge : IDisposable
                     mirrorPrefix: mirrorPrefix,
                     progress: progress).ConfigureAwait(false);
 
+                info.CachedPartialBytes = 0;
                 BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = 100.0, status = "applying" });
 
                 string updaterScript = AppUpdateService.WritePortableUpdaterScript(staged, targetDir, Environment.ProcessId);
@@ -4105,7 +4106,15 @@ public sealed class WebUiBridge : IDisposable
             }
             catch
             {
-                BroadcastEvent("appUpdateProgress", new { version = "", percent = 0.0, status = "idle" });
+                long cachedBytes = _latestUpdateInfo is not null
+                    ? AppUpdateService.GetCachedPartialBytes(_latestUpdateInfo.LatestVersion)
+                    : 0;
+                if (_latestUpdateInfo is not null)
+                {
+                    _latestUpdateInfo.CachedPartialBytes = cachedBytes;
+                }
+                BroadcastEvent("appUpdateProgress", new { version = _latestUpdateInfo?.LatestVersion ?? "", percent = 0.0, status = "idle", cachedPartialBytes = cachedBytes });
+                BroadcastStateSnapshot();
                 throw;
             }
             finally

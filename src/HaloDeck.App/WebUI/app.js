@@ -621,13 +621,22 @@
       const modalBtn = document.getElementById("btnModalApplyAppUpdate");
       const modalProg = document.getElementById("appUpdateModalProg");
       if (data.status === "idle") {
-        const latestVer = state.snapshot?.latestUpdate?.latestVersion;
+        if (state.snapshot?.latestUpdate && typeof data.cachedPartialBytes === "number") {
+          state.snapshot.latestUpdate.cachedPartialBytes = data.cachedPartialBytes;
+        }
+        const upd = state.snapshot?.latestUpdate;
+        const latestVer = upd?.latestVersion;
+        const cachedMb = upd?.cachedPartialBytes > 0 ? (upd.cachedPartialBytes / 1048576).toFixed(1) : null;
         if (btn) {
-          btn.textContent = latestVer ? `一键更新 v${latestVer}` : "一键更新";
+          btn.textContent = latestVer
+            ? (cachedMb ? `继续更新 v${latestVer} (已缓存 ${cachedMb} MB)` : `一键更新 v${latestVer}`)
+            : "一键更新";
           btn.disabled = false;
         }
         if (modalBtn) {
-          modalBtn.textContent = latestVer ? `一键更新 v${latestVer}` : "一键更新";
+          modalBtn.textContent = latestVer
+            ? (cachedMb ? `继续下载并更新 v${latestVer} (已缓存 ${cachedMb} MB)` : `一键下载并更新 v${latestVer}`)
+            : "一键更新";
           modalBtn.disabled = false;
         }
         if (modalProg) {
@@ -4080,7 +4089,7 @@
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
               <button id="btnCheckAppUpdate" class="btn btn-sm ${hasUpd ? "" : "btn-primary"}" data-focusable="true" ${state.appUpdateChecking ? "disabled" : ""}>${state.appUpdateChecking ? "检查中..." : "立即检查更新"}</button>
-              ${hasUpd && upd.downloadUrl ? `<button id="btnApplyAppUpdate" class="btn btn-sm btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? (prog.status === "applying" ? "正在更新..." : `下载中 ${Math.round(prog.percent || 0)}%`) : `一键更新 v${esc(upd.latestVersion)}`}</button>` : ""}
+              ${hasUpd && upd.downloadUrl ? `<button id="btnApplyAppUpdate" class="btn btn-sm btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? (prog.status === "applying" ? "正在更新..." : `下载中 ${Math.round(prog.percent || 0)}%`) : (upd.cachedPartialBytes > 0 ? `继续更新 v${esc(upd.latestVersion)} (已缓存 ${(upd.cachedPartialBytes / 1048576).toFixed(1)} MB)` : `一键更新 v${esc(upd.latestVersion)}`)}</button>` : ""}
               ${hasUpd && upd.htmlUrl ? `<button id="btnOpenUpdateNotes" class="btn btn-sm" data-focusable="true">更新日志 ↗</button>` : ""}
             </div>
           </div>
@@ -9545,7 +9554,8 @@
     const includePre = !!state.appUpdateIncludePrerelease;
 
     title.textContent = "HaloDeck 在线检查与自我更新";
-    sub.textContent = `当前版本 v${curVer} · GitHub Releases 安全更新通道（支持镜像加速与 SHA-256 校验）`;
+    sub.textContent = `当前版本 v${curVer} · GitHub Releases 安全更新通道（支持断点续传、镜像加速与 SHA-256 校验）`;
+    const cachedMb = upd?.cachedPartialBytes > 0 ? (upd.cachedPartialBytes / 1048576).toFixed(1) : null;
 
     body.innerHTML = `
       <div class="update-modal-layout">
@@ -9572,7 +9582,7 @@
 
         <div class="update-modal-footer">
           <button id="btnModalCheckAppUpdate" class="btn" data-focusable="true" ${state.appUpdateChecking ? "disabled" : ""}>${state.appUpdateChecking ? "检查中..." : "立即检查更新"}</button>
-          ${hasUpd && upd.downloadUrl ? `<button id="btnModalApplyAppUpdate" class="btn btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? "更新中..." : `一键下载并更新 v${esc(upd.latestVersion)}`}</button>` : ""}
+          ${hasUpd && upd.downloadUrl ? `<button id="btnModalApplyAppUpdate" class="btn btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? "更新中..." : (cachedMb ? `继续下载并更新 v${esc(upd.latestVersion)} (已缓存 ${cachedMb} MB)` : `一键下载并更新 v${esc(upd.latestVersion)}`)}</button>` : ""}
           <button id="btnModalOpenReleases" class="btn" data-focusable="true">前往 Release 页面 ↗</button>
         </div>
       </div>

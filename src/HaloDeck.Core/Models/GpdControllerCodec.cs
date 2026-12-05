@@ -389,12 +389,16 @@ public static class GpdV2PacketCodec
             return (false, false);
         }
 
-        bool l4UsesF14 = (cfg.L4Slots > 0 && cfg.L4KeyCode == 0x0069) ||
-                         (cfg.L4ComboCodes is { Count: > 0 } && cfg.L4ComboCodes.Contains((ushort)0x0069));
-        bool r4UsesF15 = (cfg.R4Slots > 0 && cfg.R4KeyCode == 0x006A) ||
-                         (cfg.R4ComboCodes is { Count: > 0 } && cfg.R4ComboCodes.Contains((ushort)0x006A));
+        bool anyUsesF14 = (cfg.L4Slots > 0 && cfg.L4KeyCode == 0x0069) ||
+                          (cfg.L4ComboCodes is { Count: > 0 } && cfg.L4ComboCodes.Contains((ushort)0x0069)) ||
+                          (cfg.R4Slots > 0 && cfg.R4KeyCode == 0x0069) ||
+                          (cfg.R4ComboCodes is { Count: > 0 } && cfg.R4ComboCodes.Contains((ushort)0x0069));
+        bool anyUsesF15 = (cfg.L4Slots > 0 && cfg.L4KeyCode == 0x006A) ||
+                          (cfg.L4ComboCodes is { Count: > 0 } && cfg.L4ComboCodes.Contains((ushort)0x006A)) ||
+                          (cfg.R4Slots > 0 && cfg.R4KeyCode == 0x006A) ||
+                          (cfg.R4ComboCodes is { Count: > 0 } && cfg.R4ComboCodes.Contains((ushort)0x006A));
 
-        return (!l4UsesF14, !r4UsesF15);
+        return (!anyUsesF14, !anyUsesF15);
     }
 
     public static void ApplyUpdateInPlace(Span<byte> configBuf, GpdControllerUpdateRequest update)
