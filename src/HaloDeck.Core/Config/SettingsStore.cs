@@ -145,7 +145,7 @@ public sealed class SettingsStore
             prof.GyroModeOverride = Services.GyroSignalProcessor.NormalizeModeOverride(prof.GyroModeOverride);
             prof.GyroSensitivityScale = (!double.IsFinite(prof.GyroSensitivityScale) || prof.GyroSensitivityScale <= 0.0)
                 ? 1.0
-                : Math.Clamp(prof.GyroSensitivityScale, 0.3, 2.5);
+                : Math.Clamp(prof.GyroSensitivityScale, 0.3, 3.0);
         }
     }
 }

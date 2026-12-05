@@ -7199,6 +7199,38 @@ body[data-theme="frost"] .comp-missing-qam-names {
   flex-wrap: wrap;
 }
 
+.gyro-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gyro-stick-driver-box {
+  padding: 8px 11px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-subtile);
+  border: 1px solid var(--border);
+}
+
+.gyro-stick-driver-box.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.gyro-stick-driver-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gyro-slider-wide {
+  grid-column: 1 / -1;
+}
+
 .gyro-dsu-copy {
   display: flex;
   align-items: center;
