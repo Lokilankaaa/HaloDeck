@@ -584,6 +584,9 @@ public sealed class HaloDeckV070BreakoutTests
         Assert.Contains("function buildOptiFpsLimitOptions(", appJs, StringComparison.Ordinal);
         Assert.Contains("function openCustomOptiFpsModal(", appJs, StringComparison.Ordinal);
         Assert.Contains("function openCompatCatalogModal(", appJs, StringComparison.Ordinal);
+        Assert.Contains("function buildResolutionOptions(", appJs, StringComparison.Ordinal);
+        Assert.Contains("resStr.startsWith(\"2560x\")", appJs, StringComparison.Ordinal);
+        Assert.Contains("resStr.startsWith(\"3840x\")", appJs, StringComparison.Ordinal);
         Assert.Contains("gpu-preset-explain", appJs, StringComparison.Ordinal);
         Assert.Contains("compat-param-chips", appJs, StringComparison.Ordinal);
 

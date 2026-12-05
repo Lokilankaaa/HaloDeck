@@ -1080,10 +1080,26 @@
 
   function formatResShort(resStr) {
     if (!resStr) return "1080p";
+    if (resStr.startsWith("3840x")) return "4K";
+    if (resStr.startsWith("3440x")) return "带鱼2K";
+    if (resStr.startsWith("2560x")) return "2K";
     if (resStr.startsWith("1920x")) return "1080p";
     if (resStr.startsWith("1600x")) return "900p";
     if (resStr.startsWith("1280x")) return "720p";
     return resStr;
+  }
+
+  function buildResolutionOptions(sys, maxCount = 4) {
+    const curRes = `${sys?.screenWidth || 1920}x${sys?.screenHeight || 1080}`;
+    const raw = (sys?.supportedResolutions && sys.supportedResolutions.length)
+      ? sys.supportedResolutions
+      : ["2560x1440", "1920x1080", "1600x900", "1280x720"];
+    const picked = raw.slice(0, maxCount);
+    if (curRes && !picked.includes(curRes)) {
+      if (picked.length >= maxCount) picked[picked.length - 1] = curRes;
+      else picked.unshift(curRes);
+    }
+    return picked.map((r) => ({ value: r, label: formatResShort(r) }));
   }
 
   function formatEta(minutes) {
@@ -2421,9 +2437,7 @@
 
     const hzOptions = buildRefreshOptions(sys, layoutMode === "cockpit");
     const activeRefreshVal = sys.isDynamicRefreshRate ? "drr" : String(sys.refreshRateHz || 120);
-    const resOptions = (sys.supportedResolutions && sys.supportedResolutions.length)
-      ? sys.supportedResolutions.slice(0, 3).map((r) => ({ value: r, label: formatResShort(r) }))
-      : [{ value: "1920x1080", label: "1080p" }, { value: "1600x900", label: "900p" }, { value: "1280x720", label: "720p" }];
+    const resOptions = buildResolutionOptions(sys, 4);
     const curRes = `${sys.screenWidth || 1920}x${sys.screenHeight || 1080}`;
 
     const pfUi = computePowerFlowUi(sys, curTdp);
@@ -3111,6 +3125,12 @@
                 </div>
                 ${renderSegmented("data-refresh-hz", hzOptions, activeRefreshVal, "compact")}
               </div>
+              ${resOptions.length > 1 ? `
+                <div class="bento-av-head" style="margin-top:-2px;">
+                  <span class="bento-ctrl-title" style="font-size:11px;color:var(--text-secondary);">分辨率</span>
+                  ${renderSegmented("data-res-mode", resOptions, curRes, "compact")}
+                </div>
+              ` : ""}
 
               <div class="bento-sliders-pair ${isDesktopBento && !sys.brightnessSupported ? "single-slider" : ""}">
                 ${(!isDesktopBento || sys.brightnessSupported) ? renderStepSlider({

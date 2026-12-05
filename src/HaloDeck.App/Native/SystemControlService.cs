@@ -103,9 +103,11 @@ public sealed class SystemControlService : IDisposable
     private const int EnumCurrentSettings = -1;
     private const int DispChangeSuccessful = 0;
     private const uint CdsUpdateRegistry = 0x00000001;
+    private const uint DmBitsPerPel = 0x00040000;
     private const uint DmPelsWidth = 0x00080000;
     private const uint DmPelsHeight = 0x00100000;
     private const uint DmDisplayFrequency = 0x00400000;
+    private const uint DmDisplayFixedOutput = 0x20000000;
 
     private const uint QdcOnlyActivePaths = 0x00000002u;
     private const uint QdcVirtualRefreshRateAware = 0x00000040u;
@@ -116,7 +118,10 @@ public sealed class SystemControlService : IDisposable
     private const uint SdcVirtualRefreshRateAware = 0x00020000u;
     private const uint DisplayConfigPathActive = DisplayRefreshModeResolver.PathActive;
     private const uint DisplayConfigPathBoostRefreshRate = DisplayRefreshModeResolver.PathBoostRefreshRate;
+    private const uint DisplayConfigModeInfoTypeSource = 1u;
     private const uint DisplayConfigModeInfoTypeTarget = 2u;
+    private const uint DisplayConfigPathModeIdxInvalid = 0xFFFFFFFFu;
+    private const uint DisplayConfigScalingPreferred = 128u;
 
     private static readonly Guid SubProcessor = new("54533251-82be-4824-96c1-47b60b740d00");
     private static readonly Guid PerfBoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
@@ -129,6 +134,11 @@ public sealed class SystemControlService : IDisposable
 
     private static readonly (int Width, int Height)[] StandardResolutions =
     {
+        (3840, 2160),
+        (3440, 1440),
+        (2560, 1600),
+        (2560, 1440),
+        (1920, 1200),
         (1920, 1080),
         (1600, 900),
         (1280, 720)
@@ -534,17 +544,35 @@ public sealed class SystemControlService : IDisposable
 
         int chosenHz = targetRates.Contains(currentHz)
             ? currentHz
-            : targetRates.Where(hz => hz <= 120).DefaultIfEmpty(targetRates[^1]).Max();
+            : targetRates.Where(hz => hz <= currentHz).DefaultIfEmpty(targetRates[^1]).Max();
 
-        current.dmPelsWidth = (uint)width;
-        current.dmPelsHeight = (uint)height;
-        current.dmDisplayFrequency = (uint)chosenHz;
-        current.dmFields = DmPelsWidth | DmPelsHeight | DmDisplayFrequency;
-        ApplyDisplayMode(devName, ref current);
+        bool enableBoost = wasDynamic && chosenHz >= 100 && chosenHz % 2 == 0 && targetRates.Contains(chosenHz / 2);
 
-        if (wasDynamic && chosenHz >= 100 && chosenHz % 2 == 0 && targetRates.Contains(chosenHz / 2))
+        // Prefer Windows CCD SetDisplayConfig (same API as Windows Settings) so Desktop Mode and
+        // Active Signal Mode stay in sync on Windows 11 multi-monitor & high-refresh displays.
+        int ccdRc = TryApplyCcdResolution(width, height, chosenHz, enableBoost);
+        if (ccdRc != 0)
         {
-            try { ApplyCcdBoostRefreshRate(enableBoost: true, chosenHz); } catch { }
+            if (TryFindExactDevMode(devName, (uint)width, (uint)height, (uint)chosenHz, current.dmDisplayOrientation, out var matched))
+            {
+                matched.dmDisplayFixedOutput = 0;
+                matched.dmFields = DmBitsPerPel | DmPelsWidth | DmPelsHeight | DmDisplayFrequency | DmDisplayFixedOutput;
+                ApplyDisplayMode(devName, ref matched);
+            }
+            else
+            {
+                current.dmPelsWidth = (uint)width;
+                current.dmPelsHeight = (uint)height;
+                current.dmDisplayFrequency = (uint)chosenHz;
+                current.dmDisplayFixedOutput = 0;
+                current.dmFields = DmBitsPerPel | DmPelsWidth | DmPelsHeight | DmDisplayFrequency | DmDisplayFixedOutput;
+                ApplyDisplayMode(devName, ref current);
+            }
+
+            if (enableBoost)
+            {
+                try { ApplyCcdBoostRefreshRate(enableBoost: true, chosenHz); } catch { }
+            }
         }
 
         InvalidateDisplayCache();
@@ -1136,7 +1164,7 @@ public sealed class SystemControlService : IDisposable
                 return false;
             }
 
-            int idx = FindPrimaryPathIndex(paths, numPath);
+            int idx = FindPrimaryPathIndex(paths, numPath, modes, numMode);
             pathFlags = paths[idx].flags;
             targetRate = paths[idx].targetInfo.refreshRate;
 
@@ -1154,8 +1182,22 @@ public sealed class SystemControlService : IDisposable
         }
     }
 
-    private static int FindPrimaryPathIndex(DISPLAYCONFIG_PATH_INFO[] paths, uint numPath)
+    private static int FindPrimaryPathIndex(DISPLAYCONFIG_PATH_INFO[] paths, uint numPath, DISPLAYCONFIG_MODE_INFO[]? modes = null, uint numMode = 0)
     {
+        if (modes is not null && numMode > 0)
+        {
+            for (int i = 0; i < numPath; i++)
+            {
+                uint si = paths[i].sourceInfo.modeInfoIdx;
+                if (si < numMode &&
+                    modes[si].infoType == DisplayConfigModeInfoTypeSource &&
+                    modes[si].sourcePosX == 0 &&
+                    modes[si].sourcePosY == 0)
+                {
+                    return i;
+                }
+            }
+        }
         for (int i = 0; i < numPath; i++)
         {
             if (paths[i].sourceInfo.id == 0)
@@ -1164,6 +1206,118 @@ public sealed class SystemControlService : IDisposable
             }
         }
         return 0;
+    }
+
+    private static int TryApplyCcdResolution(int targetWidth, int targetHeight, int chosenHz, bool enableBoost)
+    {
+        try
+        {
+            uint qdcFlags = QdcOnlyActivePaths | QdcVirtualRefreshRateAware;
+            int rc = GetDisplayConfigBufferSizes(qdcFlags, out uint numPath, out uint numMode);
+            if (rc != 0 || numPath == 0 || numMode == 0)
+            {
+                return rc != 0 ? rc : -1;
+            }
+
+            var paths = new DISPLAYCONFIG_PATH_INFO[numPath];
+            var modes = new DISPLAYCONFIG_MODE_INFO[numMode];
+            rc = QueryDisplayConfig(qdcFlags, ref numPath, paths, ref numMode, modes, 0);
+            if (rc != 0 || numPath == 0)
+            {
+                return rc != 0 ? rc : -1;
+            }
+
+            int idx = FindPrimaryPathIndex(paths, numPath, modes, numMode);
+            uint srcIdx = paths[idx].sourceInfo.modeInfoIdx;
+            if (srcIdx >= numMode || modes[srcIdx].infoType != DisplayConfigModeInfoTypeSource)
+            {
+                return -1;
+            }
+
+            int oldWidth = (int)modes[srcIdx].sourceWidth;
+            int oldHeight = (int)modes[srcIdx].sourceHeight;
+            modes[srcIdx].sourceWidth = (uint)targetWidth;
+            modes[srcIdx].sourceHeight = (uint)targetHeight;
+
+            // Keep any adjacent secondary monitor anchored cleanly when primary width/height changes
+            for (int i = 0; i < numPath; i++)
+            {
+                if (i == idx) continue;
+                uint otherSrcIdx = paths[i].sourceInfo.modeInfoIdx;
+                if (otherSrcIdx < numMode && modes[otherSrcIdx].infoType == DisplayConfigModeInfoTypeSource)
+                {
+                    if (oldWidth > 0 && modes[otherSrcIdx].sourcePosX == oldWidth)
+                    {
+                        modes[otherSrcIdx].sourcePosX = targetWidth;
+                    }
+                    if (oldHeight > 0 && modes[otherSrcIdx].sourcePosY == oldHeight)
+                    {
+                        modes[otherSrcIdx].sourcePosY = targetHeight;
+                    }
+                }
+            }
+
+            // Reset target mode index so Windows CCD cleanly re-negotiates both Desktop & Active Signal
+            // modes together (eliminates stuck 4K desktop + 1080p active signal mismatch).
+            paths[idx].targetInfo.modeInfoIdx = DisplayConfigPathModeIdxInvalid;
+            paths[idx].targetInfo.scaling = DisplayConfigScalingPreferred;
+            if (enableBoost)
+            {
+                paths[idx].flags |= DisplayConfigPathBoostRefreshRate | DisplayConfigPathActive;
+                paths[idx].targetInfo.refreshRate = new DISPLAYCONFIG_RATIONAL
+                {
+                    Numerator = (uint)chosenHz,
+                    Denominator = 2u
+                };
+            }
+            else
+            {
+                paths[idx].flags &= ~DisplayConfigPathBoostRefreshRate;
+                paths[idx].flags |= DisplayConfigPathActive;
+                paths[idx].targetInfo.refreshRate = new DISPLAYCONFIG_RATIONAL
+                {
+                    Numerator = (uint)chosenHz,
+                    Denominator = 1u
+                };
+            }
+
+            uint sdcFlags = SdcApply | SdcUseSuppliedDisplayConfig | SdcSaveToDatabase | SdcAllowChanges | SdcVirtualRefreshRateAware;
+            rc = SetDisplayConfig(numPath, paths, numMode, modes, sdcFlags);
+            if (rc != 0)
+            {
+                uint fallbackFlags = SdcApply | SdcUseSuppliedDisplayConfig | SdcAllowChanges | SdcVirtualRefreshRateAware;
+                rc = SetDisplayConfig(numPath, paths, numMode, modes, fallbackFlags);
+            }
+            if (rc != 0)
+            {
+                uint legacyFlags = SdcApply | SdcUseSuppliedDisplayConfig | SdcAllowChanges;
+                rc = SetDisplayConfig(numPath, paths, numMode, modes, legacyFlags);
+            }
+            return rc;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    private static bool TryFindExactDevMode(string? devName, uint width, uint height, uint hz, uint orientation, out DEVMODEA matched)
+    {
+        matched = CreateDevMode();
+        var probe = CreateDevMode();
+        for (int i = 0; EnumDisplaySettingsA(devName, i, ref probe); i++)
+        {
+            if (probe.dmBitsPerPel == 32 &&
+                probe.dmDisplayOrientation == orientation &&
+                probe.dmPelsWidth == width &&
+                probe.dmPelsHeight == height &&
+                probe.dmDisplayFrequency == hz)
+            {
+                matched = probe;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int ApplyCcdBoostRefreshRate(bool enableBoost, int ceilingHz)
@@ -1827,6 +1981,13 @@ public sealed class SystemControlService : IDisposable
         [FieldOffset(0)] public uint infoType;
         [FieldOffset(4)] public uint id;
         [FieldOffset(8)] public DISPLAYCONFIG_LUID adapterId;
+        // Source mode union (infoType == 1)
+        [FieldOffset(16)] public uint sourceWidth;
+        [FieldOffset(20)] public uint sourceHeight;
+        [FieldOffset(24)] public uint sourcePixelFormat;
+        [FieldOffset(28)] public int sourcePosX;
+        [FieldOffset(32)] public int sourcePosY;
+        // Target mode union (infoType == 2)
         [FieldOffset(16)] public ulong pixelRate;
         [FieldOffset(24)] public DISPLAYCONFIG_RATIONAL hSyncFreq;
         [FieldOffset(32)] public DISPLAYCONFIG_RATIONAL vSyncFreq;

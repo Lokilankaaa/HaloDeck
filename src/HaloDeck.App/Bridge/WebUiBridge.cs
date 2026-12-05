@@ -2140,7 +2140,10 @@ public sealed class WebUiBridge : IDisposable
         }
 
         var updated = _systemControl.SetResolution(width, height);
+        EnrichSystemState(updated);
+        _latestSystemState = updated;
         _dispatcher.InvokeAsync(() => RequestRepositionQam?.Invoke());
+        BroadcastEvent("systemTelemetry", updated);
         BroadcastStateSnapshot();
         return updated;
     }
