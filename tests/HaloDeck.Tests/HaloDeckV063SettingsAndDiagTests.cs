@@ -154,14 +154,19 @@ public sealed class HaloDeckV063SettingsAndDiagTests
             var comps = mgr.GetComponents();
             Assert.All(comps, c =>
             {
-                Assert.Equal("MIT", c.License);
+                Assert.True(c.License is "MIT" or "GPL-3.0", $"Unexpected license '{c.License}' for {c.Slot}");
                 Assert.False(string.IsNullOrWhiteSpace(c.Author));
-                Assert.StartsWith("https://github.com/", c.HomepageUrl);
+                Assert.StartsWith("https://", c.HomepageUrl);
             });
             var mfg = comps.Single(c => c.Slot == ComponentSlot.MfgUnlocker);
+            Assert.Equal("MIT", mfg.License);
             Assert.Equal("dashdogy", mfg.Author);
             var fake = comps.Single(c => c.Slot == ComponentSlot.Fakenvapi);
+            Assert.Equal("MIT", fake.License);
             Assert.Equal("FakeMichau", fake.Author);
+            var nukem = comps.Single(c => c.Slot == ComponentSlot.NukemDlssgToFsr3);
+            Assert.Equal("GPL-3.0", nukem.License);
+            Assert.Equal("Nukem9", nukem.Author);
         }
         finally
         {

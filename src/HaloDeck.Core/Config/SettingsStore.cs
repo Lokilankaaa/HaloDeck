@@ -134,6 +134,8 @@ public sealed class SettingsStore
         settings.PreferredOskMode = rawOsk == "osk" ? "osk" : "tabtip";
         settings.UiLanguage = Services.UiLanguageResolver.NormalizeUiLanguage(settings.UiLanguage);
         settings.OverlayRenderer = Services.RtssOsdFormatter.NormalizeRendererMode(settings.OverlayRenderer);
+        settings.AppExperienceMode = Services.DeviceProfileDetector.NormalizeExperienceModePreference(settings.AppExperienceMode);
+        settings.GameFridgeHotkey ??= new HotkeyBinding { Modifiers = 0x0001 | 0x0002, VirtualKey = 0x46, DisplayText = "Ctrl + Alt + F" };
 
         settings.Gyro ??= new GyroSettings();
         Services.GyroSignalProcessor.NormalizeSettings(settings.Gyro);

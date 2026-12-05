@@ -1,3 +1,4 @@
+using HaloDeck.Core.Injection;
 using HaloDeck.Core.Models;
 
 namespace HaloDeck.Core.Config;
@@ -10,9 +11,12 @@ public static class PresetCatalog
         {
             Id = "strix-halo-quality",
             Name = "FSR 4.1.2 INT8 + XeFG",
-            Subtitle = "2026 主流推荐 · RDNA 3.5",
+            Subtitle = "2026 主流推荐 · RDNA 3 / 3.5",
             Description = "默认启用 FSR 4.1.2 INT8 超分搭配 Intel XeSS 帧生成 (XeFG)，并启用 Anti-Lag 2 与智能 DLSS-G 接管，兼顾画质与流畅度。",
-            RecommendedFor = "绝大多数 DX12 单机大作（如黑神话、真三起源、仁王 3 等）",
+            RecommendedFor = "AMD RDNA 3 / 3.5（8060S / 890M / 780M / RX 7000）主流 DX12 单机",
+            TargetVendors = ["AMD"],
+            TargetTiers = ["AmdRdna3_35"],
+            Badge = "AMD 推荐",
             Config = new OptiScalerConfig
             {
                 ProxyDllName = "auto",
@@ -36,9 +40,12 @@ public static class PresetCatalog
         {
             Id = "handheld-lite-xefg",
             Name = "FSR 4.1.2 Lite + XeFG",
-            Subtitle = "掌机高帧省电",
+            Subtitle = "掌机高帧省电 · RDNA 3 / 3.5",
             Description = "切换至开销更低的 FSR 4.1.2 INT8 Lite 轻量模型配合 XeFG 帧生成，在掌机功耗墙下换取更高基础帧率与更低渲染耗时。",
             RecommendedFor = "高负载虚幻 5 新作 / 需要稳定高帧率或省电续航",
+            TargetVendors = ["AMD"],
+            TargetTiers = ["AmdRdna3_35"],
+            Badge = "高帧省电",
             Config = new OptiScalerConfig
             {
                 ProxyDllName = "auto",
@@ -65,6 +72,9 @@ public static class PresetCatalog
             Subtitle = "动作 / 魂类低延迟",
             Description = "仅启用 FSR 4.1.2 INT8 超分与 Anti-Lag 2 管线，关闭帧生成以消除额外输入延迟与 UI 伪影。",
             RecommendedFor = "动作格斗 / 魂类 / 竞技及对跟手度要求极高的场景",
+            TargetVendors = ["AMD"],
+            TargetTiers = ["AmdRdna3_35"],
+            Badge = "超低延迟",
             Config = new OptiScalerConfig
             {
                 ProxyDllName = "auto",
@@ -89,9 +99,215 @@ public static class PresetCatalog
         {
             Id = "xess-antishimmer",
             Name = "XeSS 2.0 + XeFG 稳态方案",
-            Subtitle = "植被 / 细线 / 粒子抗闪烁",
+            Subtitle = "全卡通用 · 抗闪烁",
             Description = "使用 Intel XeSS 2.0 超分配合 XeFG 帧生成，有效缓解部分游戏远景栅栏、草地与细小粒子闪烁。",
             RecommendedFor = "UE5 远景多闪烁游戏 / 偏好稳态抗锯齿场景",
+            TargetVendors = ["AMD", "Intel"],
+            TargetTiers = ["AmdRdna3_35", "AmdRdna2Older", "IntelArc"],
+            Badge = "稳态抗闪",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "xess",
+                Dx12Upscaler = "xess",
+                Dx11Upscaler = "xess_12",
+                VulkanUpscaler = "xess_12",
+                FgType = "xefg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = true,
+                EnableFakenvapi = true,
+                EnableCustomDlls = true,
+                SpoofDxgi = true,
+                StreamlineSpoofing = true,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx20-30-xefg",
+            Name = "DLSS 超分 + XeFG 帧生成",
+            Subtitle = "NVIDIA RTX 20/30 推荐 · 免额外组件",
+            Description = "保留原生 NVIDIA DLSS 超分画质，并通过 OptiScaler 内置 XeFG 为 RTX 20/30 系免费解锁 2X/多倍帧生成；自动关闭假 N 卡伪装与 Fakenvapi 防止驱动冲突。",
+            RecommendedFor = "RTX 20 / 30 系台式机与游戏本（开箱即用解锁帧生成）",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx20_30"],
+            Badge = "老 N 卡救星",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "xefg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx20-30-fsrfg",
+            Name = "DLSS 超分 + FSR 帧生成 (OptiFG)",
+            Subtitle = "NVIDIA RTX 20/30 通用兼容",
+            Description = "原生 DLSS 超分搭配 AMD FSR 3.1 帧生成 (OptiFG)，零额外组件即可让老 N 卡在无原生帧生成的 DX12 单机里帧率翻倍。",
+            RecommendedFor = "RTX 20 / 30 系 · 部分游戏 XeFG 不兼容时的首选替代",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx20_30"],
+            Badge = "高兼容 FG",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "optifg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx20-30-nukem",
+            Name = "DLSS 超分 + Nukem 帧生成",
+            Subtitle = "NVIDIA RTX 20/30 · 原生 DLSS-G 替换",
+            Description = "调用 Nukem9 dlssg-to-fsr3 将游戏内置 DLSS 3 帧生成无缝替换为 FSR3 FG，零 UI 鬼影（需在组件页导入 Nukem 离线包）。",
+            RecommendedFor = "自带 DLSS 3 开关的 3A 大作（赛博朋克、黑神话、巫师 3 等）",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx20_30"],
+            Badge = "零 UI 鬼影",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "nukems",
+                FgInputMode = "dlssg",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "nvidia-rtx40-50-dlss",
+            Name = "DLSS 原生增强 + XeFG 多倍帧生成",
+            Subtitle = "NVIDIA RTX 40/50 旗舰",
+            Description = "保持 NVIDIA 原生 DLSS 超分与 Reflex 低延迟，不注入假显卡伪装，支持在非 50 系或无原生插帧的游戏中体验 XeFG 2X–4X 多倍帧生成与画质微调。",
+            RecommendedFor = "RTX 40 / 50 系台式机与笔记本",
+            TargetVendors = ["NVIDIA"],
+            TargetTiers = ["NvidiaRtx40Plus"],
+            Badge = "RTX 40/50 推荐",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "dlss",
+                Dx12Upscaler = "dlss",
+                Dx11Upscaler = "dlss",
+                VulkanUpscaler = "dlss",
+                FgType = "xefg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = false,
+                EnableFakenvapi = false,
+                EnableCustomDlls = true,
+                SpoofDxgi = false,
+                StreamlineSpoofing = false,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "amd-rdna4-fsr4",
+            Name = "FSR 4 原生 FP8 + XeFG",
+            Subtitle = "AMD RX 9000 (RDNA 4) 推荐",
+            Description = "针对 RX 9070 / 9060 系列 RDNA 4 硬件启用原生 FP8 FSR 4 管线，搭配 XeFG 帧生成与 Anti-Lag 2，释放最高 AI 超分画质。",
+            RecommendedFor = "AMD RX 9000 系列 RDNA 4 独显台式机",
+            TargetVendors = ["AMD"],
+            TargetTiers = ["AmdRdna4"],
+            Badge = "RDNA 4 原生",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "fsr4_native",
+                Dx12Upscaler = "ffx",
+                Dx11Upscaler = "ffx_12",
+                VulkanUpscaler = "ffx_12",
+                FgType = "xefg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = true,
+                EnableFakenvapi = true,
+                EnableCustomDlls = true,
+                SpoofDxgi = true,
+                StreamlineSpoofing = true,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "amd-rdna2-fsr31",
+            Name = "FSR 3.1 + XeFG 通用加速",
+            Subtitle = "AMD RX 6000 / 680M / 老 A 卡推荐",
+            Description = "避开老架构高开销的 INT8 模型，采用稳定轻量的 FSR 3.1 超分配合 XeFG 帧生成，兼顾帧率稳定性与广泛游戏兼容性。",
+            RecommendedFor = "RX 6000 / 5000 / 680M / Steam Deck 及 GTX 老卡",
+            TargetVendors = ["AMD", "NVIDIA"],
+            TargetTiers = ["AmdRdna2Older", "NvidiaGtxLegacy"],
+            Badge = "通用高兼容",
+            Config = new OptiScalerConfig
+            {
+                ProxyDllName = "auto",
+                SrMode = "fsr31",
+                Dx12Upscaler = "ffx",
+                Dx11Upscaler = "ffx_12",
+                VulkanUpscaler = "ffx_12",
+                FgType = "xefg",
+                FgInputMode = "auto",
+                EnableOptiPatcher = true,
+                EnableFakenvapi = true,
+                EnableCustomDlls = true,
+                SpoofDxgi = true,
+                StreamlineSpoofing = true,
+                ShortcutKeyHex = "0x2D",
+                EnableFsr4Int8Hint = false,
+                Fsr4Watermark = false
+            }
+        },
+        new()
+        {
+            Id = "intel-arc-xess2",
+            Name = "XeSS 2 (XMX) + 原生 XeFG",
+            Subtitle = "Intel Arc / Core Ultra 推荐",
+            Description = "直连 Intel Arc 硬件 XMX 矩阵引擎运行 XeSS 2 超分与原生 XeFG 帧生成，通过 Fakenvapi 将游戏内 DLSS 选项直接转接给 XeSS 2。",
+            RecommendedFor = "Intel Arc B/A 系独显与 MSI Claw / 酷睿 Ultra 核显",
+            TargetVendors = ["Intel"],
+            TargetTiers = ["IntelArc"],
+            Badge = "Intel XMX",
             Config = new OptiScalerConfig
             {
                 ProxyDllName = "auto",
@@ -112,6 +328,52 @@ public static class PresetCatalog
             }
         }
     };
+
+    public static string GetDefaultPresetIdForGpu(GpuAdapterProfile? gpu)
+    {
+        if (gpu is null) return "strix-halo-quality";
+        return gpu.Tier switch
+        {
+            GpuArchitectureTier.NvidiaRtx40Plus => "nvidia-rtx40-50-dlss",
+            GpuArchitectureTier.NvidiaRtx20_30 => "nvidia-rtx20-30-xefg",
+            GpuArchitectureTier.NvidiaGtxLegacy => "amd-rdna2-fsr31",
+            GpuArchitectureTier.AmdRdna4 => "amd-rdna4-fsr4",
+            GpuArchitectureTier.AmdRdna2Older => "amd-rdna2-fsr31",
+            GpuArchitectureTier.IntelArc => "intel-arc-xess2",
+            _ => "strix-halo-quality"
+        };
+    }
+
+    /// <summary>
+    /// Returns presets ranked for the active GPU so NVIDIA / AMD RDNA4 / RDNA3.5 / RDNA2 / Intel users
+    /// immediately see their safest, best-performing presets first.
+    /// </summary>
+    public static IReadOnlyList<InjectionPreset> GetPresetsForGpu(GpuAdapterProfile? gpu)
+    {
+        var all = GetPresets();
+        if (gpu is null || gpu.Vendor == GpuVendor.Unknown)
+        {
+            return all;
+        }
+
+        string tierKey = gpu.Tier.ToString();
+        string vendorKey = gpu.VendorName;
+
+        int Rank(InjectionPreset p)
+        {
+            if (string.Equals(p.Id, GetDefaultPresetIdForGpu(gpu), StringComparison.OrdinalIgnoreCase)) return -1;
+            if (p.TargetTiers.Contains(tierKey, StringComparer.OrdinalIgnoreCase)) return 0;
+            if (p.TargetVendors.Contains(vendorKey, StringComparer.OrdinalIgnoreCase)) return 1;
+            return 2;
+        }
+
+        return all
+            .Select((p, idx) => (Preset: p, Score: Rank(p), Index: idx))
+            .OrderBy(x => x.Score)
+            .ThenBy(x => x.Index)
+            .Select(x => x.Preset)
+            .ToList();
+    }
 
     public static InjectionPreset GetById(string? id)
     {
@@ -157,12 +419,16 @@ public static class PresetCatalog
     private static string ResolveEffectiveSrMode(OptiScalerConfig config)
     {
         var sr = (config.SrMode ?? string.Empty).Trim().ToLowerInvariant();
-        if (sr is "fsr4_int8" or "fsr4_int8_lite" or "xess" or "fsr31")
+        if (sr is "fsr4_int8" or "fsr4_int8_lite" or "fsr4_native" or "xess" or "fsr31" or "dlss")
         {
             return sr;
         }
 
         var dx12 = (config.Dx12Upscaler ?? string.Empty).Trim().ToLowerInvariant();
+        if (dx12 is "dlss")
+        {
+            return "dlss";
+        }
         if (dx12 is "xess" or "xess_12")
         {
             return "xess";
@@ -216,6 +482,38 @@ public static class PresetCatalog
                 else
                 {
                     ini.Set("FSR", "Fsr4ForceEnableInt8", "true");
+                }
+                break;
+
+            case "fsr4_native":
+                ini.Set("Upscalers", "Dx12Upscaler", isV10 ? "ffx" : "fsr31");
+                ini.Set("Upscalers", "Dx11Upscaler", isV10 ? "ffx_12" : "fsr31_12");
+                ini.Set("Upscalers", "VulkanUpscaler", isV10 ? "ffx_12" : "fsr31_12");
+                if (isV10)
+                {
+                    ini.Set("FSR", "UpscalerIndex", "0");
+                    ini.Set("FSR", "Fsr4GpuSupport", "auto");
+                    ini.Set("FSR", "Fsr4Model", "auto");
+                    ini.Set("FSR", "FsrAgilitySDKUpgrade", "true");
+                }
+                else
+                {
+                    ini.Set("FSR", "Fsr4ForceEnableInt8", "false");
+                }
+                break;
+
+            case "dlss":
+                ini.Set("Upscalers", "Dx12Upscaler", "dlss");
+                ini.Set("Upscalers", "Dx11Upscaler", "dlss");
+                ini.Set("Upscalers", "VulkanUpscaler", "dlss");
+                if (isV10)
+                {
+                    ini.Set("FSR", "Fsr4GpuSupport", "0");
+                    ini.Set("FSR", "Fsr4Model", "auto");
+                }
+                else
+                {
+                    ini.Set("FSR", "Fsr4ForceEnableInt8", "false");
                 }
                 break;
 
@@ -418,7 +716,12 @@ public static class PresetCatalog
         var fsr4Model = ini.Get("FSR", "Fsr4Model")?.Trim().ToLowerInvariant();
         var fsr4ForceInt8 = ini.Get("FSR", "Fsr4ForceEnableInt8")?.Trim().ToLowerInvariant();
 
-        if (dx12Lower is "xess" or "xess_12")
+        if (dx12Lower == "dlss")
+        {
+            cfg.SrMode = "dlss";
+            cfg.EnableFsr4Int8Hint = false;
+        }
+        else if (dx12Lower is "xess" or "xess_12")
         {
             cfg.SrMode = "xess";
             cfg.EnableFsr4Int8Hint = false;
@@ -442,6 +745,11 @@ public static class PresetCatalog
                 {
                     cfg.SrMode = "fsr4_int8";
                     cfg.EnableFsr4Int8Hint = true;
+                }
+                else if (fsr4Support == "auto" && (dx12Lower is "ffx" or "fsr31"))
+                {
+                    cfg.SrMode = "fsr4_native";
+                    cfg.EnableFsr4Int8Hint = false;
                 }
             }
             else if (fsr4ForceInt8 is not null)

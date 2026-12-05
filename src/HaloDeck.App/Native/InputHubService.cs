@@ -27,6 +27,7 @@ public sealed class InputHubService : IDisposable
     public const int HotkeyInsertId = 0x5102;
     public const int HotkeyConsoleId = 0x5103;
     public const int HotkeyOsdId = 0x5104;
+    public const int HotkeyGameFridgeId = 0x5105;
     public const int HotkeyPaddleQamF13Id = 0x5111;
     public const int HotkeyPaddleOsdF14Id = 0x5112;
     public const int HotkeyPaddleInsF15Id = 0x5113;
@@ -103,6 +104,7 @@ public sealed class InputHubService : IDisposable
     public event Action? ToggleConsoleRequested;
     public event Action? SendInsertToGameRequested;
     public event Action? CycleOsdRequested;
+    public event Action? ToggleGameFridgeRequested;
     public event Action? ToggleMouseModeRequested;
     public event Action<bool>? ToggleOnScreenKeyboardRequested;
     public event Action<string>? UiGamepadAction;
@@ -539,6 +541,10 @@ public sealed class InputHubService : IDisposable
         TryRegisterHotkey(HotkeyInsertId, _settings.InsertHotkey);
         TryRegisterHotkey(HotkeyConsoleId, _settings.ConsoleHotkey);
         TryRegisterHotkey(HotkeyOsdId, _settings.OsdHotkey);
+        if (_settings.EnableGameFridgeHotkey)
+        {
+            TryRegisterHotkey(HotkeyGameFridgeId, _settings.GameFridgeHotkey);
+        }
 
         // GPD Win 5 physical front quick-menu key (short press of GPD Tool / gamepad-mouse toggle key) emits VK_F13 (0x7C).
         // Decoupled from L4/R4 back buttons so users can summon QAM with the dedicated physical key while keeping L4/R4 untouched.
@@ -952,6 +958,7 @@ public sealed class InputHubService : IDisposable
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyInsertId);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyConsoleId);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyOsdId);
+        Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyGameFridgeId);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleQamF13Id);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleOsdF14Id);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleInsF15Id);
@@ -1020,6 +1027,11 @@ public sealed class InputHubService : IDisposable
                 {
                     CycleOsdRequested?.Invoke();
                 }
+                handled = true;
+            }
+            else if (id == HotkeyGameFridgeId)
+            {
+                ToggleGameFridgeRequested?.Invoke();
                 handled = true;
             }
         }

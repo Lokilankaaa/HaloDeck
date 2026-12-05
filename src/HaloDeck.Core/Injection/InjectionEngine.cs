@@ -330,6 +330,30 @@ public sealed class InjectionEngine
                 }
             }
 
+            // 3c. Deploy Nukem9 dlssg-to-fsr3 bridge DLL at game root when FgType == "nukems"
+            bool wantsNukemDlssg = string.Equals(effectiveConfig.FgType, "nukems", StringComparison.OrdinalIgnoreCase);
+            if (wantsNukemDlssg)
+            {
+                var nukemBinPath = _components.ResolveNukemDlssgBinaryPath();
+                if (nukemBinPath is not null)
+                {
+                    DeployFile(nukemBinPath, "dlssg_to_fsr3_amd_is_better.dll");
+                    manifest.HasNukemDlssg = true;
+                }
+                else
+                {
+                    warnings.Add("未导入 Nukem9 dlssg-to-fsr3 组件：请先从 NexusMods 下载并在「设置 → 组件与许可」导入 .zip 或 dlssg_to_fsr3_amd_is_better.dll，或切换为免下载的「XeFG / OptiFG」预设。");
+                }
+            }
+            else
+            {
+                const string staleNukemRel = "dlssg_to_fsr3_amd_is_better.dll";
+                if (createdSet.Remove(staleNukemRel))
+                {
+                    TryDeleteManagedFile(Path.Combine(targetDir, staleNukemRel));
+                }
+            }
+
             // 4. Deploy Fakenvapi if enabled (prefer standalone Fakenvapi slot, fallback to OptiScaler bundled copy)
             if (effectiveConfig.EnableFakenvapi)
             {

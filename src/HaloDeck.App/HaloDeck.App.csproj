@@ -45,6 +45,9 @@
     <Content Include="..\..\plugins\community-stores.json" Link="plugins\community-stores.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\..\compat-presets.json" Link="compat-presets.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>

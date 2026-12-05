@@ -1,6 +1,14 @@
 using System.Text.RegularExpressions;
+using HaloDeck.Core.Injection;
 
 namespace HaloDeck.Core.Services;
+
+public enum AppExperienceMode
+{
+    GpdFull = 0,
+    HandheldCoexist = 1,
+    DesktopCompanion = 2
+}
 
 public sealed record DeviceCapabilityProfile(
     string DisplayModel,
@@ -13,15 +21,37 @@ public sealed record DeviceCapabilityProfile(
     bool IsGpdWin5,
     bool SupportsGpdBackKeys,
     bool SupportsEcFan,
-    string CompatModeLabel);
+    string CompatModeLabel,
+    AppExperienceMode ExperienceMode = AppExperienceMode.GpdFull,
+    string ExperienceModeKey = "full",
+    string ExperienceModeLabel = "GPD 满血特调",
+    bool IsHandheld = true,
+    bool IsDesktopOrLaptop = false,
+    bool ShouldManageTdpAndFan = true,
+    string GpuVendor = "AMD",
+    string GpuTier = "AmdRdna3_35",
+    string GpuTierLabel = "AMD RDNA 3 / 3.5",
+    int DedicatedVramMb = 0);
 
 /// <summary>
-/// Pure hardware capability and display-identity detector for GPD Win 5 and generic AMD Windows handhelds.
+/// Pure hardware capability, GPU tier, and 3-tier adaptive experience-mode detector:
+/// - GpdFull: GPD Win 5 & verified GPD handhelds (full SMU TDP + EC fan + L4/R4 back keys)
+/// - HandheldCoexist: ROG Ally / Legion Go / MSI Claw / AYANEO / OneXPlayer / other handhelds
+///   (defaults to peaceful coexistence with OEM Armoury Crate / Legion Space without fighting TDP/fan)
+/// - DesktopCompanion: Desktop PCs, gaming laptops, and Mini PCs (zero-driver software companion mode)
 /// </summary>
 public static class DeviceProfileDetector
 {
     private static readonly Regex RadeonModelRegex = new(
-        @"\b(?<model>(?:RX\s*\d{4}[A-Z]{0,2}|[6789]\d{2,3}[SMX]))\b",
+        @"\b(?<model>(?:RX\s*\d{4}(?:\s*(?:XTX|XT|GRE|M))?|[6789]\d{2,3}[SMX]))\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex NvidiaModelRegex = new(
+        @"\b(?<model>(?:RTX|GTX)\s*\d{4}(?:\s*(?:Ti|SUPER))?)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex IntelArcModelRegex = new(
+        @"\b(?<model>Arc\s*(?:[AB]\d{3}|1[34]0[VT]))\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
@@ -49,25 +79,81 @@ public static class DeviceProfileDetector
                dmi.Contains("G1622-01", StringComparison.OrdinalIgnoreCase);
     }
 
+    public static string NormalizeExperienceModePreference(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "desktop" => "desktop",
+        "coexist" => "coexist",
+        "full" => "full",
+        _ => "auto"
+    };
+
     public static DeviceCapabilityProfile Detect(
         string? manufacturer,
         string? productName,
         string? baseboardProduct,
         string? gpuName,
         bool gpdV2Connected,
-        bool ecReady)
+        bool ecReady,
+        bool hasBattery = true,
+        GpuAdapterProfile? primaryGpu = null,
+        string? preferredExperienceMode = "auto")
     {
         string cleanMfg = CleanDmi(manufacturer);
         string cleanProd = CleanDmi(productName);
         string cleanBoard = CleanDmi(baseboardProduct);
-        string cleanGpu = string.IsNullOrWhiteSpace(gpuName) ? string.Empty : WhitespaceRegex.Replace(gpuName.Trim(), " ");
 
-        string displayModel = ResolveDisplayModel(cleanProd, cleanBoard, out bool matchedWin5Dmi);
-        string shortGpu = ExtractShortGpuName(cleanGpu);
+        string effectiveGpuName = !string.IsNullOrWhiteSpace(gpuName)
+            ? WhitespaceRegex.Replace(gpuName.Trim(), " ")
+            : (primaryGpu?.Description ?? string.Empty);
+
+        var gpuInfo = primaryGpu ?? DxgiVramDetector.ClassifyGpu(0, 0, effectiveGpuName, dedicatedVramMb: 0);
+
+        string displayModel = ResolveDisplayModel(
+            cleanMfg,
+            cleanProd,
+            cleanBoard,
+            hasBattery,
+            out bool matchedWin5Dmi,
+            out bool matchedKnownHandheld);
+
+        string shortGpu = ExtractShortGpuName(effectiveGpuName);
         bool isGpdWin5 = matchedWin5Dmi || gpdV2Connected;
         bool supportsGpdBackKeys = gpdV2Connected || isGpdWin5;
         bool supportsEcFan = ecReady || IsSupportedGpdEcBoard(cleanBoard);
-        string compatLabel = isGpdWin5 ? "GPD Win 5 满血特调" : "通用 AMD 掌机兼容模式";
+
+        bool isHandheld = isGpdWin5 || matchedKnownHandheld;
+        bool isDesktopOrLaptop = !isHandheld;
+
+        string pref = NormalizeExperienceModePreference(preferredExperienceMode);
+        AppExperienceMode mode = pref switch
+        {
+            "desktop" => AppExperienceMode.DesktopCompanion,
+            "coexist" => AppExperienceMode.HandheldCoexist,
+            "full" => AppExperienceMode.GpdFull,
+            _ => isGpdWin5
+                ? AppExperienceMode.GpdFull
+                : (isHandheld ? AppExperienceMode.HandheldCoexist : AppExperienceMode.DesktopCompanion)
+        };
+
+        string modeKey = mode switch
+        {
+            AppExperienceMode.DesktopCompanion => "desktop",
+            AppExperienceMode.HandheldCoexist => "coexist",
+            _ => "full"
+        };
+
+        string modeLabel = mode switch
+        {
+            AppExperienceMode.DesktopCompanion => "桌面 / 笔记本伴侣模式",
+            AppExperienceMode.HandheldCoexist => "掌机原厂共存模式",
+            _ => isGpdWin5 ? "GPD Win 5 满血特调" : "完整硬件直控模式"
+        };
+
+        bool shouldManageTdpAndFan = mode == AppExperienceMode.GpdFull;
+
+        string compatLabel = isGpdWin5
+            ? "GPD Win 5 满血特调"
+            : (isHandheld ? "通用 AMD 掌机兼容模式" : "全平台 PC 伴侣模式");
 
         return new DeviceCapabilityProfile(
             DisplayModel: displayModel,
@@ -76,11 +162,21 @@ public static class DeviceProfileDetector
             DmiManufacturer: cleanMfg,
             DmiProductName: cleanProd,
             DmiBoard: cleanBoard,
-            FullGpuName: cleanGpu,
+            FullGpuName: effectiveGpuName,
             IsGpdWin5: isGpdWin5,
             SupportsGpdBackKeys: supportsGpdBackKeys,
             SupportsEcFan: supportsEcFan,
-            CompatModeLabel: compatLabel);
+            CompatModeLabel: compatLabel,
+            ExperienceMode: mode,
+            ExperienceModeKey: modeKey,
+            ExperienceModeLabel: modeLabel,
+            IsHandheld: isHandheld,
+            IsDesktopOrLaptop: isDesktopOrLaptop,
+            ShouldManageTdpAndFan: shouldManageTdpAndFan,
+            GpuVendor: gpuInfo.VendorName,
+            GpuTier: gpuInfo.Tier.ToString(),
+            GpuTierLabel: gpuInfo.TierLabel,
+            DedicatedVramMb: gpuInfo.DedicatedVramMb);
     }
 
     public static string ExtractShortGpuName(string? gpuName)
@@ -91,14 +187,29 @@ public static class DeviceProfileDetector
         }
 
         string normalized = WhitespaceRegex.Replace(gpuName.Trim(), " ");
-        var match = RadeonModelRegex.Match(normalized);
-        if (match.Success)
+
+        var nvMatch = NvidiaModelRegex.Match(normalized);
+        if (nvMatch.Success)
         {
-            string model = WhitespaceRegex.Replace(match.Groups["model"].Value.Trim(), " ").ToUpperInvariant();
-            if (model.Length <= 12)
+            string model = WhitespaceRegex.Replace(nvMatch.Groups["model"].Value.Trim(), " ");
+            return TruncateClean(model, 14);
+        }
+
+        var amdMatch = RadeonModelRegex.Match(normalized);
+        if (amdMatch.Success)
+        {
+            string model = WhitespaceRegex.Replace(amdMatch.Groups["model"].Value.Trim(), " ").ToUpperInvariant();
+            if (model.Length <= 14)
             {
                 return model;
             }
+        }
+
+        var intelMatch = IntelArcModelRegex.Match(normalized);
+        if (intelMatch.Success)
+        {
+            string model = WhitespaceRegex.Replace(intelMatch.Groups["model"].Value.Trim(), " ");
+            return TruncateClean(model, 14);
         }
 
         if (normalized.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase))
@@ -108,33 +219,44 @@ public static class DeviceProfileDetector
 
         string stripped = normalized;
         stripped = Regex.Replace(stripped, @"\((?:TM|R)\)", string.Empty, RegexOptions.IgnoreCase);
-        stripped = Regex.Replace(stripped, @"\b(?:AMD|ATI|Radeon|Graphics|Adapter|Series|Processor)\b", string.Empty, RegexOptions.IgnoreCase);
+        stripped = Regex.Replace(stripped, @"\b(?:NVIDIA|GeForce|AMD|ATI|Radeon|Intel|Graphics|Adapter|Series|Processor)\b", string.Empty, RegexOptions.IgnoreCase);
         stripped = WhitespaceRegex.Replace(stripped, " ").Trim(' ', '-', '_');
 
         if (string.IsNullOrWhiteSpace(stripped))
         {
+            if (normalized.Contains("Intel", StringComparison.OrdinalIgnoreCase)) return "Intel iGPU";
+            if (normalized.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)) return "NVIDIA GPU";
             return "AMD iGPU";
         }
 
-        return TruncateClean(stripped, 12);
+        return TruncateClean(stripped, 14);
     }
 
-    private static string ResolveDisplayModel(string productName, string baseboardProduct, out bool isWin5Dmi)
+    private static string ResolveDisplayModel(
+        string manufacturer,
+        string productName,
+        string baseboardProduct,
+        bool hasBattery,
+        out bool isWin5Dmi,
+        out bool isKnownHandheld)
     {
         isWin5Dmi = false;
-        string combined = $"{productName} {baseboardProduct}".Trim();
+        isKnownHandheld = false;
+        string combined = $"{manufacturer} {productName} {baseboardProduct}".Trim();
 
         if (ContainsIgnoreCase(baseboardProduct, "G1618-05") ||
             ContainsIgnoreCase(productName, "G1618-05") ||
             Regex.IsMatch(productName, @"\bWIN\s*5\b", RegexOptions.IgnoreCase))
         {
             isWin5Dmi = true;
+            isKnownHandheld = true;
             return "GPD WIN 5";
         }
 
         if (ContainsIgnoreCase(baseboardProduct, "G1619-06") ||
             Regex.IsMatch(combined, @"\bWIN\s*MAX\s*3\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "GPD WIN MAX 3";
         }
 
@@ -142,25 +264,36 @@ public static class DeviceProfileDetector
             ContainsIgnoreCase(baseboardProduct, "G1619-05") ||
             Regex.IsMatch(combined, @"\bWIN\s*MAX\s*2\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "GPD WIN MAX 2";
         }
 
         if (ContainsIgnoreCase(baseboardProduct, "G1617-") ||
             Regex.IsMatch(combined, @"\bWIN\s*MINI\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "GPD WIN MINI";
         }
 
         if (ContainsIgnoreCase(baseboardProduct, "G1618-04") ||
             Regex.IsMatch(combined, @"\bWIN\s*4\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "GPD WIN 4";
+        }
+
+        if (ContainsIgnoreCase(baseboardProduct, "G1628-") ||
+            Regex.IsMatch(combined, @"\bPOCKET\s*4\b", RegexOptions.IgnoreCase))
+        {
+            isKnownHandheld = true;
+            return "GPD POCKET 4";
         }
 
         if (ContainsIgnoreCase(baseboardProduct, "RC72LA") ||
             ContainsIgnoreCase(productName, "RC72LA") ||
             Regex.IsMatch(combined, @"\bALLY\s*X\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "ROG ALLY X";
         }
 
@@ -168,6 +301,7 @@ public static class DeviceProfileDetector
             ContainsIgnoreCase(productName, "RC71L") ||
             Regex.IsMatch(combined, @"\bROG\s*ALLY\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "ROG ALLY";
         }
 
@@ -175,12 +309,32 @@ public static class DeviceProfileDetector
             ContainsIgnoreCase(productName, "83E1") ||
             Regex.IsMatch(combined, @"\bLEGION\s*GO\b", RegexOptions.IgnoreCase))
         {
+            isKnownHandheld = true;
             return "LEGION GO";
+        }
+
+        if (Regex.IsMatch(combined, @"\bCLAW\b", RegexOptions.IgnoreCase) &&
+            ContainsIgnoreCase(combined, "MSI"))
+        {
+            isKnownHandheld = true;
+            return "MSI CLAW";
+        }
+
+        if (ContainsIgnoreCase(combined, "AYANEO") ||
+            ContainsIgnoreCase(combined, "ONEXPLAYER") ||
+            ContainsIgnoreCase(combined, "ONEXFLY") ||
+            ContainsIgnoreCase(combined, "AOKZOE") ||
+            Regex.IsMatch(combined, @"\bSTEAM\s*DECK\b", RegexOptions.IgnoreCase) ||
+            ContainsIgnoreCase(combined, "ZOTAC ZONE"))
+        {
+            isKnownHandheld = true;
+            string handFallback = !string.IsNullOrEmpty(productName) ? productName : baseboardProduct;
+            return TruncateClean(handFallback.ToUpperInvariant(), 20);
         }
 
         string fallback = !string.IsNullOrEmpty(productName)
             ? productName
-            : (!string.IsNullOrEmpty(baseboardProduct) ? baseboardProduct : "AMD HANDHELD");
+            : (!string.IsNullOrEmpty(baseboardProduct) ? baseboardProduct : (hasBattery ? "AMD HANDHELD" : "DESKTOP PC"));
 
         return TruncateClean(fallback.ToUpperInvariant(), 20);
     }
