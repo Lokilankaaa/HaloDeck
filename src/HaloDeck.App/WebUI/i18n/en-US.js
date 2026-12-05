@@ -1276,7 +1276,27 @@
       "Nukem 桥接": "Nukem Bridge",
       "关插帧": "No FG",
       "🖥️ 桌面伴侣模式 · 纯软件零驱动": "🖥️ Desktop Companion · Zero-Driver",
-      "🎮 掌机共存模式 · 保留原厂温控": "🎮 Handheld Coexist · Keeps OEM Control"
+      "🎮 掌机共存模式 · 保留原厂温控": "🎮 Handheld Coexist · Keeps OEM Control",
+      "桌面总控": "Desktop Hub",
+      "监控与悬浮窗": "Monitor & HUD",
+      "桌面伴侣 · 零驱动纯软件": "Desktop Companion · Zero-Driver",
+      "掌机原厂共存 · 保留原厂温控": "Handheld Coexist · Keeps OEM Thermal Control",
+      "超分管家 ▸": "Upscaler ▸",
+      "应用独立混音与伴侣": "Per-App Mixer & Companion",
+      "原厂共存与独立混音": "Coexist & Per-App Mixer",
+      "显示、音量与悬浮窗": "Display, Volume & HUD",
+      "桌面快捷操作": "Desktop Quick Actions",
+      "游戏专属刷新率与陀螺仪": "Per-Game Refresh Rate & Gyro",
+      "专属刷新率": "Per-Game Hz",
+      "前往全系超分管家 ▸": "Open Full-GPU Upscaler ▸",
+      "模式设置": "Mode Settings",
+      "纯软件零驱动": "Zero-Driver Software",
+      "原厂温控接管": "OEM Thermal Active",
+      "🛡️ 当前处于零驱动纯软件运行模式，无需安装 PawnIO 内核驱动或硬件守护服务。": "🛡️ Running in zero-driver software mode — PawnIO kernel driver and hardware daemon are not needed.",
+      "🖥️ 桌面伴侣模式：已自动隐藏掌机功耗墙与 EC 风扇调校，保留实时传感器监控与游戏内悬浮窗 (OSD)": "🖥️ Desktop Companion: Handheld TDP & EC fan controls hidden; live sensor monitor & OSD active",
+      "🎮 掌机共存模式：功耗与风扇曲线由原厂软件接管，此处保留实时传感器监控与悬浮窗 (OSD)": "🎮 Handheld Coexist: OEM software manages TDP & fans; live sensor monitor & OSD active",
+      "💡 桌面模式下 HaloDeck 绝不干预 CPU 功耗与风扇策略，零驱动安心驻留后台。": "💡 In Desktop mode, HaloDeck never touches CPU TDP or fans — runs purely in user mode.",
+      "💡 共存模式下功耗与风扇由原厂控制中心管理，避免多软件抢控冲突。": "💡 In Coexist mode, OEM software controls TDP & fans with zero conflict."
     },
 
     patterns: [
