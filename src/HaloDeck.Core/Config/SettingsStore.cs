@@ -136,6 +136,8 @@ public sealed class SettingsStore
         settings.OverlayRenderer = Services.RtssOsdFormatter.NormalizeRendererMode(settings.OverlayRenderer);
         settings.AppExperienceMode = Services.DeviceProfileDetector.NormalizeExperienceModePreference(settings.AppExperienceMode);
         settings.GameFridgeHotkey ??= new HotkeyBinding { Modifiers = 0x0001 | 0x0002, VirtualKey = 0x46, DisplayText = "Ctrl + Alt + F" };
+        settings.BatteryChargeReminderPercent = Math.Clamp(settings.BatteryChargeReminderPercent <= 0 ? 80 : settings.BatteryChargeReminderPercent, 60, 95);
+        settings.BatteryPlayProtectMaxTempC = Math.Clamp(settings.BatteryPlayProtectMaxTempC <= 0 ? 82 : settings.BatteryPlayProtectMaxTempC, 75, 92);
 
         settings.Gyro ??= new GyroSettings();
         Services.GyroSignalProcessor.NormalizeSettings(settings.Gyro);

@@ -95,10 +95,13 @@
     { value: 0x002B, label: "Tab" },
     { value: 0x0029, label: "Esc" },
     { value: 0x0068, label: "F13 (呼出侧栏)" },
-    { value: 0x0069, label: "F14 (切换帧率窗)" },
-    { value: 0x006A, label: "F15 (超分菜单)" },
-    { value: 0x006B, label: "F16 (打开主界面)" },
+    { value: 0x006D, label: "F18 (切换帧率窗 · 零冲突)" },
+    { value: 0x006E, label: "F19 (超分菜单 · 零冲突)" },
+    { value: 0x006F, label: "F20 (打开主界面 · 零冲突)" },
     { value: 0x006C, label: "F17 (体感触发 · 零冲突)" },
+    { value: 0x0069, label: "F14 (帧率窗 · 旧)" },
+    { value: 0x006A, label: "F15 (超分 · 旧)" },
+    { value: 0x006B, label: "F16 (打开主界面)" },
     { value: 0x0049, label: "Insert (超分菜单)" }
   ];
 
@@ -120,10 +123,13 @@
     }
     fnKeys.push(
       { value: 0x0068, label: "F13 侧栏", special: true },
-      { value: 0x0069, label: "F14 帧率窗", special: true },
-      { value: 0x006A, label: "F15 超分", special: true },
-      { value: 0x006B, label: "F16 主界面", special: true },
-      { value: 0x006C, label: "F17 体感", special: true }
+      { value: 0x006D, label: "F18 帧率窗", special: true },
+      { value: 0x006E, label: "F19 超分", special: true },
+      { value: 0x006F, label: "F20 主界面", special: true },
+      { value: 0x006C, label: "F17 体感", special: true },
+      { value: 0x0069, label: "F14" },
+      { value: 0x006A, label: "F15" },
+      { value: 0x006B, label: "F16" }
     );
 
     const modifiers = [
@@ -159,7 +165,7 @@
     return [
       { title: "字母键 (A–Z)", keys: letters },
       { title: "数字与符号", keys: numbers },
-      { title: "功能键 (F1–F17)", keys: fnKeys },
+      { title: "功能键 (F1–F20 · 零冲突)", keys: fnKeys },
       { title: "修饰键", keys: modifiers },
       { title: "控制与方向键", keys: controls }
     ];
@@ -188,6 +194,9 @@
     m.F15 = 0x006A;
     m.F16 = 0x006B;
     m.F17 = 0x006C;
+    m.F18 = 0x006D;
+    m.F19 = 0x006E;
+    m.F20 = 0x006F;
     return m;
   })();
 
@@ -203,7 +212,8 @@
       [0x004F, "→"], [0x0050, "←"], [0x0051, "↓"], [0x0052, "↑"],
       [0x00E0, "Ctrl"], [0x00E1, "Shift"], [0x00E2, "Alt"], [0x00E3, "Win"],
       [0x00E4, "RCtrl"], [0x00E5, "RShift"], [0x00E6, "RAlt"], [0x00E7, "RWin"],
-      [0x0068, "F13"], [0x0069, "F14"], [0x006A, "F15"], [0x006B, "F16"], [0x006C, "F17"]
+      [0x0068, "F13"], [0x0069, "F14"], [0x006A, "F15"], [0x006B, "F16"], [0x006C, "F17"],
+      [0x006D, "F18"], [0x006E, "F19"], [0x006F, "F20"]
     ]);
     for (let i = 0; i < 26; i++) map.set(0x0004 + i, String.fromCharCode(65 + i));
     for (let i = 1; i <= 9; i++) map.set(0x001E + (i - 1), String(i));
@@ -3563,6 +3573,106 @@
           </div>
         </div>
 
+        ${sys.hasBattery ? (() => {
+          const bc = snap.batteryCare || {};
+          const healthPctRaw = Number(bc.healthPercent || sys.batteryHealthPercent || 0);
+          const healthDisp = healthPctRaw > 0
+            ? (healthPctRaw >= 100 ? "100%" : `${healthPctRaw.toFixed(1)}%`)
+            : "--";
+          const designWh = Number(bc.designWh || sys.batteryDesignWh || 0);
+          const fullWh = Number(bc.fullWh || sys.batteryFullWh || 0);
+          const capSub = designWh > 0 && fullWh > 0
+            ? `${fullWh.toFixed(1)} / ${designWh.toFixed(1)} Wh · ${esc(bc.healthGrade || "正常")}`
+            : (fullWh > 0 ? `满充 ${fullWh.toFixed(1)} Wh` : "等待电池信息");
+          const cycles = Number(bc.cycleCount ?? sys.batteryCycleCount ?? 0);
+          const volt = Number(bc.voltageVolts || sys.voltageVolts || 0);
+          const chem = bc.chemistry || sys.batteryChemistry || "Li-Ion";
+          const pwrFlowText = sys.powerRuntimeMode === "charging"
+            ? `+${(sys.batteryPowerWatts || 0).toFixed(1)} W`
+            : (sys.batteryDischargeWatts > 0.3
+              ? `-${sys.batteryDischargeWatts.toFixed(1)} W`
+              : (sys.isAcOnline ? "0.0 W 旁路" : "待机"));
+          const remEnabled = !!(bc.reminderEnabled ?? settings.batteryChargeReminderEnabled);
+          const remPct = Number(bc.reminderPercent ?? settings.batteryChargeReminderPercent ?? 80);
+          const protEnabled = !!(bc.playProtectEnabled ?? settings.batteryPlayProtectEnabled);
+          const protTemp = Number(bc.playProtectMaxTempC ?? settings.batteryPlayProtectMaxTempC ?? 82);
+          const protActive = !!bc.playProtectActive;
+          const statusLabel = bc.chargingStatusLabel || formatPowerBadge(sys);
+          return `
+            <div class="hh-card battery-care-card">
+              <div class="hh-card-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="hh-card-title">🔋 电池养护与智能充电</span>
+                  ${protActive ? `<span class="hh-card-badge warn">🛡️ 护电池降载生效中</span>` : ""}
+                </div>
+                <span id="battCareStatusBadge" class="hh-card-badge ${sys.isAcOnline ? "live" : ""}">${esc(statusLabel)}</span>
+              </div>
+
+              <div class="batt-care-metrics">
+                <div class="batt-care-cell">
+                  <span class="pf-label">电池健康度</span>
+                  <strong class="batt-care-val accent-teal">${esc(healthDisp)}</strong>
+                  <span class="mon-kpi-sub">${capSub}</span>
+                </div>
+                <div class="batt-care-cell">
+                  <span class="pf-label">循环次数 / 电压</span>
+                  <strong class="batt-care-val">${cycles} 次</strong>
+                  <span class="mon-kpi-sub">${volt > 0 ? `${volt.toFixed(2)} V · ` : ""}${esc(chem)}</span>
+                </div>
+                <div class="batt-care-cell">
+                  <span class="pf-label">实时充放电功率</span>
+                  <strong id="battCarePowerVal" class="batt-care-val accent-blue">${esc(pwrFlowText)}</strong>
+                  <span class="mon-kpi-sub">电量 ${sys.batteryPercent}% · 剩余 ${(sys.batteryRemainingWh || 0).toFixed(1)} Wh</span>
+                </div>
+                <div class="batt-care-cell">
+                  <span class="pf-label">硬件限充管理</span>
+                  <strong class="batt-care-val" style="font-size:13px;">${bc.isGpdBiosChargeCap ? "BIOS 硬件限充" : "固件旁路管理"}</strong>
+                  <div style="margin-top:2px;">
+                    ${bc.isGpdBiosChargeCap
+                      ? `<button id="btnBatteryRebootBios" class="bento-link-pill" data-focusable="true">重启进 BIOS 设 80% ▸</button>`
+                      : `<span class="mon-kpi-sub">支持下方提醒与温控护电池</span>`}
+                  </div>
+                </div>
+              </div>
+
+              <div class="cw-group" style="margin-top:8px;">
+                <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">目标电量提醒（充至 ${remPct}% 轻提醒）</span>
+                    <span class="cw-row-sub">插电充电达到目标电量时在托盘与界面提醒一次（拔电或掉电后自动重置，不刷屏）</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                    ${renderSegmented("data-batt-reminder-pct", [
+                      { value: "75", label: "75%" },
+                      { value: "80", label: "80%" },
+                      { value: "85", label: "85%" },
+                      { value: "90", label: "90%" }
+                    ], String(remPct), "compact")}
+                    ${renderSwitch("swBatteryReminder", remEnabled)}
+                  </div>
+                </div>
+
+                <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">边充边玩护电池联动（核心 ≥ ${protTemp}°C / 供电不足）</span>
+                    <span class="cw-row-sub">${bc.canThrottleTdpOnProtect
+                      ? "插电充电高热或充电器功率不足倒掉电时，温和下调 5W 功耗保护电池，降温后自动恢复"
+                      : "插电高热或充电器供电不足倒掉电时发出养护提醒，降低长期高温充放电损耗"}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                    ${renderSegmented("data-batt-protect-temp", [
+                      { value: "78", label: "78°C" },
+                      { value: "82", label: "82°C" },
+                      { value: "86", label: "86°C" }
+                    ], String(protTemp), "compact")}
+                    ${renderSwitch("swBatteryPlayProtect", protEnabled)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        })() : ""}
+
         <!-- OSD Overlay Position, Opacity & Live Preview -->
         <div class="mon-top-grid">
           <div class="hh-card">
@@ -4434,6 +4544,13 @@
             </div>
           </div>
 
+          ${(draft.r4Key === 0x0069 || draft.l4Key === 0x006A || draft.l4Key === 0x0069 || draft.r4Key === 0x006A) ? `
+            <div class="bento-svc-strip" style="margin-top:8px;">
+              <span>⚡ 检测到旧版 F14 / F15 背键映射；建议一键升级为零冲突 F18（帧率窗）/ F19（超分菜单），彻底避免与 Win 5 固件幽灵键串键。</span>
+              <button id="btnUpgradeLegacyFnBackKeys" class="btn btn-sm btn-primary" data-focusable="true" ${!gpd.connected || state.gpdSaving ? "disabled" : ""}>一键升级零冲突键</button>
+            </div>
+          ` : ""}
+
           <div class="cw-group" style="margin-top:10px;">
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -4565,8 +4682,8 @@
                 </div>
                 <div class="cw-row" style="min-height:40px;padding:8px 12px;">
                   <div class="cw-row-copy">
-                    <span class="cw-row-title">启用背键快捷热键 (F14–F16)</span>
-                    <span class="cw-row-sub">开启后可将固件 F14/F15/F16 背键映射为切换悬浮窗、超分菜单或主界面</span>
+                    <span class="cw-row-title">启用背键快捷热键 (F14–F20)</span>
+                    <span class="cw-row-sub">开启后可将固件 F18/F19/F20（零冲突）或旧版 F14–F16 背键映射为切换悬浮窗、超分菜单或主界面</span>
                   </div>
                   ${renderSwitch("swBackButtonHotkeys", !!settings.enableBackButtonHotkeys)}
                 </div>
@@ -4728,6 +4845,23 @@
                   </div>
                   ${renderSwitch("swGameFridgeHotkey", settings.enableGameFridgeHotkey !== false)}
                 </div>
+
+                ${sys.hasBattery ? (() => {
+                  const bc = snap.batteryCare || {};
+                  const hPct = Number(bc.healthPercent || sys.batteryHealthPercent || 0);
+                  const hStr = hPct > 0 ? `${Math.min(100, hPct).toFixed(0)}%` : "--";
+                  const remStr = settings.batteryChargeReminderEnabled ? `${settings.batteryChargeReminderPercent || 80}% 提醒已开` : "提醒未开";
+                  const protStr = settings.batteryPlayProtectEnabled ? `护电池 ≥${settings.batteryPlayProtectMaxTempC || 82}°C` : "护电池未开";
+                  return `
+                    <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+                      <div class="cw-row-copy">
+                        <span class="cw-row-title">🔋 电池养护与智能充电（健康度 ${esc(hStr)}）</span>
+                        <span class="cw-row-sub">${esc(remStr)} · ${esc(protStr)} · 查看容量循环与 BIOS 80% 限充引导</span>
+                      </div>
+                      <button id="btnGoBatteryCare" class="btn btn-sm" data-focusable="true">前往配置 ▸</button>
+                    </div>
+                  `;
+                })() : ""}
               `;
             })()}
             ${canManageTdpAndFan() ? `
@@ -8602,6 +8736,89 @@
       }
     });
 
+    const saveBatteryCarePatch = async (patch) => {
+      try {
+        const res = await rpc("setBatteryCareSettings", patch);
+        showToast(res?.message || "已保存电池养护设置", "success");
+      } catch (err) {
+        showToast(err.message || "保存电池养护设置失败", "error");
+      }
+    };
+
+    document.getElementById("swBatteryReminder")?.addEventListener("click", () => {
+      const cur = !!state.snapshot?.settings?.batteryChargeReminderEnabled;
+      saveBatteryCarePatch({ reminderEnabled: !cur });
+    });
+
+    viewRoot.querySelectorAll("[data-batt-reminder-pct]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const pct = Number(el.dataset.battReminderPct || 80);
+        saveBatteryCarePatch({ reminderEnabled: true, reminderPercent: pct });
+      });
+    });
+
+    document.getElementById("swBatteryPlayProtect")?.addEventListener("click", () => {
+      const cur = !!state.snapshot?.settings?.batteryPlayProtectEnabled;
+      saveBatteryCarePatch({ playProtectEnabled: !cur });
+    });
+
+    viewRoot.querySelectorAll("[data-batt-protect-temp]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const tempC = Number(el.dataset.battProtectTemp || 82);
+        saveBatteryCarePatch({ playProtectEnabled: true, playProtectMaxTempC: tempC });
+      });
+    });
+
+    document.getElementById("btnGoBatteryCare")?.addEventListener("click", () => {
+      state.tab = "monitor";
+      state.focusIndex = 0;
+      render();
+      setTimeout(() => {
+        document.querySelector(".battery-care-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 60);
+    });
+
+    document.getElementById("btnBatteryRebootBios")?.addEventListener("click", () => {
+      const modal = document.getElementById("modalBackdrop");
+      const title = document.getElementById("modalTitle");
+      const sub = document.getElementById("modalSubtitle");
+      const body = document.getElementById("modalBody");
+      if (!modal || !title || !sub || !body) return;
+
+      title.textContent = "重启进入 BIOS 设置 80% 硬件限充";
+      sub.textContent = "GPD Win 5 的硬件级充电截止上限与旁路直供由主板 BIOS 固件直接管理";
+      body.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="cw-group" style="padding:12px 14px;display:flex;flex-direction:column;gap:6px;font-size:12px;line-height:1.6;">
+            <strong>操作路径（进入 BIOS 后仅需 3 步）：</strong>
+            <span>1. 切换到顶部 <code>Main</code> 标签页</span>
+            <span>2. 找到 <code>Battery Full Charge Settings</code>（电池满充上限）并选择 <strong>80%</strong></span>
+            <span>3. 按 <code>F4</code> 保存退出并重启进入 Windows，此后插电充到 80% 自动切换硬件旁路直供</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);">⚠️ 请先保存所有未保存的游戏存档与文档再点击下方确认重启。</div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button id="btnBiosCancel" class="btn btn-sm" data-focusable="true">暂不重启</button>
+            <button id="btnBiosConfirmReboot" class="btn btn-sm btn-primary" data-focusable="true">确认重启进 BIOS</button>
+          </div>
+        </div>
+      `;
+      body.querySelector("#btnBiosCancel")?.addEventListener("click", () => {
+        modal.classList.add("hidden");
+        applySpatialFocus();
+      });
+      body.querySelector("#btnBiosConfirmReboot")?.addEventListener("click", async () => {
+        try {
+          const res = await rpc("rebootToBiosForChargeLimit", { confirmed: true });
+          showToast(res?.message || "正在重启进入 BIOS...", res?.ok ? "success" : "warn");
+          if (res?.ok) modal.classList.add("hidden");
+        } catch (err) {
+          showToast(err.message || "重启进入 BIOS 失败", "error");
+        }
+      });
+      localizeSubtree(modal);
+      modal.classList.remove("hidden");
+    });
+
     document.getElementById("btnApplyGameCompat")?.addEventListener("click", async () => {
       const active = getActiveGame();
       if (!active) return;
@@ -9720,6 +9937,14 @@
         state.gpdSaving = false;
         render();
       }
+    });
+    document.getElementById("btnUpgradeLegacyFnBackKeys")?.addEventListener("click", async () => {
+      if (state.gpdSaving) return;
+      if (state.gpdDraft.l4Key === 0x0069 && (!state.gpdDraft.l4Combo || state.gpdDraft.l4Combo.length === 0)) state.gpdDraft.l4Key = 0x006D;
+      if (state.gpdDraft.l4Key === 0x006A && (!state.gpdDraft.l4Combo || state.gpdDraft.l4Combo.length === 0)) state.gpdDraft.l4Key = 0x006E;
+      if (state.gpdDraft.r4Key === 0x0069 && (!state.gpdDraft.r4Combo || state.gpdDraft.r4Combo.length === 0)) state.gpdDraft.r4Key = 0x006D;
+      if (state.gpdDraft.r4Key === 0x006A && (!state.gpdDraft.r4Combo || state.gpdDraft.r4Combo.length === 0)) state.gpdDraft.r4Key = 0x006E;
+      document.getElementById("btnSaveGpd")?.click();
     });
     document.getElementById("btnSaveGpd")?.addEventListener("click", async () => {
       if (state.gpdSaving) return;

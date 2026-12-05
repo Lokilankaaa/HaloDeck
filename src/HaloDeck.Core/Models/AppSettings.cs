@@ -219,6 +219,12 @@ public sealed class AppSettings
     // Enable convenient desktop global hotkeys (Alt+X for 440px QAM sidebar & Ctrl+Alt+F for Game Fridge Pro)
     public bool EnableGameFridgeHotkey { get; set; } = true;
 
+    // Universal Battery Health & Smart Charging Care (Scheme 1 — zero-risk across all handhelds & laptops)
+    public bool BatteryChargeReminderEnabled { get; set; } = false;
+    public int BatteryChargeReminderPercent { get; set; } = 80;
+    public bool BatteryPlayProtectEnabled { get; set; } = false;
+    public int BatteryPlayProtectMaxTempC { get; set; } = 82;
+
     public bool InterceptPhysicalOskButton { get; set; } = true;
     // Short-press of GPD Win 5 physical GPD Tool / gamepad-mouse toggle key emits VK_F13 (0x7C).
     // Kept enabled by default and completely decoupled from L4/R4 back-button F14/F15 takeover.

@@ -519,6 +519,21 @@ public partial class App : System.Windows.Application
             });
         };
 
+        _bridge.BatteryCareNotificationRequested += (title, message) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                try
+                {
+                    _trayIcon?.ShowBalloonTip(4500, title, message, System.Windows.Forms.ToolTipIcon.Info);
+                }
+                catch
+                {
+                    // Ignore tray balloon failures on systems with disabled notifications
+                }
+            });
+        };
+
         _bridge.RequestHideQam += () =>
         {
             Dispatcher.InvokeAsync(async () =>

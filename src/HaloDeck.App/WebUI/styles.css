@@ -9166,6 +9166,48 @@ body[data-tone="light"] .footer-mode-tag.is-coexist {
   background: rgba(5, 150, 105, 0.10);
 }
 
+/* ---------------- Universal Battery Care & Smart Charging Center ---------------- */
+.battery-care-card {
+  margin-bottom: 10px;
+}
+
+.batt-care-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.batt-care-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-subtile);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.batt-care-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.batt-care-val.accent-teal {
+  color: #2dd4bf;
+}
+
+body[data-tone="light"] .batt-care-val.accent-teal {
+  color: #0d9488;
+}
+
+.batt-care-val.accent-blue {
+  color: var(--accent);
+}
+
 
 
 
