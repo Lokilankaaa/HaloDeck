@@ -188,6 +188,11 @@ public sealed class SystemControlService : IDisposable
     private string _cachedCpuBoostMode = "aggressive";
     private int _cachedCpuMaxFreqMhz;
 
+    private readonly object _powerStandbyLock = new();
+    private DateTime _lastPowerStandbyQueryUtc = DateTime.MinValue;
+    private string _cachedPowerButtonAction = "sleep";
+    private bool? _cachedStandbyNetworkEnabled;
+
     public HardwareServiceClient HardwareClient => _hwClient;
     public string DmiManufacturer => _dmiManufacturer;
     public string DmiProductName => _dmiProductName;
@@ -206,8 +211,16 @@ public sealed class SystemControlService : IDisposable
         return (sps.BatteryFlag & 128) == 0;
     }
 
-    public (string PowerButtonAction, bool? StandbyNetworkEnabled) GetPowerStandbyQuickSettings()
+    public (string PowerButtonAction, bool? StandbyNetworkEnabled) GetPowerStandbyQuickSettings(bool forceRefresh = false)
     {
+        lock (_powerStandbyLock)
+        {
+            if (!forceRefresh && (DateTime.UtcNow - _lastPowerStandbyQueryUtc) < TimeSpan.FromSeconds(5))
+            {
+                return (_cachedPowerButtonAction, _cachedStandbyNetworkEnabled);
+            }
+        }
+
         string powerButton = "sleep";
         bool? standbyNet = null;
         try
@@ -238,6 +251,13 @@ public sealed class SystemControlService : IDisposable
         }
         catch { }
 
+        lock (_powerStandbyLock)
+        {
+            _cachedPowerButtonAction = powerButton;
+            _cachedStandbyNetworkEnabled = standbyNet;
+            _lastPowerStandbyQueryUtc = DateTime.UtcNow;
+        }
+
         return (powerButton, standbyNet);
     }
 
@@ -259,6 +279,12 @@ public sealed class SystemControlService : IDisposable
         if (rcAc != 0 && rcDc != 0)
         {
             throw new InvalidOperationException($"修改电源键行为失败（错误码 AC={rcAc}, DC={rcDc}）。");
+        }
+
+        lock (_powerStandbyLock)
+        {
+            _cachedPowerButtonAction = hibernate ? "hibernate" : "sleep";
+            _lastPowerStandbyQueryUtc = DateTime.MinValue;
         }
 
         return hibernate
@@ -284,6 +310,12 @@ public sealed class SystemControlService : IDisposable
         if (rcAc != 0 && rcDc != 0)
         {
             throw new InvalidOperationException($"修改待机联网策略失败（错误码 AC={rcAc}, DC={rcDc}）。");
+        }
+
+        lock (_powerStandbyLock)
+        {
+            _cachedStandbyNetworkEnabled = enabled;
+            _lastPowerStandbyQueryUtc = DateTime.MinValue;
         }
 
         return enabled
@@ -682,6 +714,10 @@ public sealed class SystemControlService : IDisposable
     public void InvalidatePowerSchemeCache()
     {
         _lastCpuSchemeQueryUtc = DateTime.MinValue;
+        lock (_powerStandbyLock)
+        {
+            _lastPowerStandbyQueryUtc = DateTime.MinValue;
+        }
     }
 
     private int ReadCpuMaxFreqMhz(bool isAcOnline)

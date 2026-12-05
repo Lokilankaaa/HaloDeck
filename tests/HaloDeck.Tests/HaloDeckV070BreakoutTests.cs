@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using HaloDeck.Core.Components;
 using HaloDeck.Core.Config;
 using HaloDeck.Core.Injection;
@@ -340,6 +341,53 @@ public sealed class HaloDeckV070BreakoutTests
         {
             try { Directory.Delete(tempRoot, true); } catch { }
         }
+    }
+
+    [Fact]
+    public void WebUiAppJs_BodyDatasetAttributes_NeverCollideWithClickBindingSelectors()
+    {
+        string? repoRoot = FindRepoRootWithWebUi();
+        Assert.NotNull(repoRoot);
+
+        string appJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "app.js"));
+        string i18nJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "i18n", "i18n.js"));
+
+        var bodyAttrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string src in new[] { appJs, i18nJs })
+        {
+            foreach (Match m in Regex.Matches(src, @"document\.body\.dataset\.([A-Za-z0-9_]+)\s*="))
+            {
+                string camel = m.Groups[1].Value;
+                string kebab = Regex.Replace(camel, "([a-z0-9])([A-Z])", "$1-$2").ToLowerInvariant();
+                bodyAttrs.Add($"data-{kebab}");
+            }
+        }
+
+        Assert.NotEmpty(bodyAttrs);
+
+        // Extract bindViewEvents + bindPluginViewEvents querySelectorAll("[data-...]") attributes
+        foreach (Match m in Regex.Matches(appJs, @"document\.querySelectorAll\(\s*[""']\[(data-[a-z0-9-]+)\][""']\s*\)"))
+        {
+            string attr = m.Groups[1].Value;
+            Assert.DoesNotContain(attr, bodyAttrs);
+        }
+
+        Assert.Contains("viewRoot.querySelectorAll(\"[data-exp-mode]\")", appJs, StringComparison.Ordinal);
+        Assert.DoesNotContain("document.body.dataset.expMode", appJs, StringComparison.Ordinal);
+    }
+
+    private static string? FindRepoRootWithWebUi()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "HaloDeck.App", "WebUI", "app.js")))
+            {
+                return dir.FullName;
+            }
+            dir = dir.Parent;
+        }
+        return null;
     }
 
     private static string? FindRepoRootWithCompatJson()

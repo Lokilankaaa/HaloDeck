@@ -317,19 +317,6 @@ public static class AudioSessionMixerService
                     }
                 }
                 catch { }
-
-                if (string.IsNullOrWhiteSpace(display))
-                {
-                    try
-                    {
-                        string? desc = proc.MainModule?.FileVersionInfo?.FileDescription;
-                        if (!string.IsNullOrWhiteSpace(desc))
-                        {
-                            display = desc.Trim();
-                        }
-                    }
-                    catch { }
-                }
             }
         }
         catch { }

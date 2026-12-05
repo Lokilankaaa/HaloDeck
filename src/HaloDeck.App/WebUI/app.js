@@ -346,7 +346,7 @@
   function syncExperienceModeDom() {
     const hp = getHwProfile();
     const expKey = hp.experienceModeKey || "full";
-    document.body.dataset.expMode = expKey;
+    document.body.dataset.experienceMode = expKey;
 
     const devEl = document.getElementById("deviceTag");
     if (devEl) {
@@ -1635,11 +1635,25 @@
   function showToast(message, kind = "info") {
     const stack = document.getElementById("toastStack");
     if (!stack) return;
+    const text = tr(message);
+    if (!text) return;
+    const existing = Array.from(stack.children).find((node) => node.textContent === text);
+    if (existing) {
+      if (existing.__toastTimer) clearTimeout(existing.__toastTimer);
+      existing.className = `toast-item ${kind}`;
+      existing.__toastTimer = setTimeout(() => existing.remove(), 3400);
+      return;
+    }
+    while (stack.children.length >= 4) {
+      const oldest = stack.firstElementChild;
+      if (oldest?.__toastTimer) clearTimeout(oldest.__toastTimer);
+      oldest?.remove();
+    }
     const el = document.createElement("div");
     el.className = `toast-item ${kind}`;
-    el.textContent = tr(message);
+    el.textContent = text;
     stack.appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    el.__toastTimer = setTimeout(() => el.remove(), 3400);
   }
 
   // ---------------- Helpers ----------------
@@ -6192,6 +6206,11 @@
     const inspectTarget = state.tab === "opti" ? getActiveGame() : runningNow;
     const settings = state.snapshot?.settings || {};
     const inOptiTune = state.tab === "opti" && state.optiSubTab === "tune";
+    const footerHwSummary = canManageTdpAndFan()
+      ? `TDP 设定: ${settings.currentTdpWatts || 45}W · 风扇: ${esc(formatFanModeLabel(settings.fanMode))}`
+      : (isDesktopCompanionMode()
+        ? `桌面伴侣 · ${esc(getHwProfile().gpuTierLabel || getShortGpuName())}`
+        : `掌机共存 · ${esc(getDisplayModel())}`);
     legend.innerHTML = `
       <div class="legend-group">
         <span class="legend-item"><span class="gp-btn-glyph a">A</span>确认 / 选择</span>
@@ -6201,7 +6220,7 @@
         <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">LB/RB</span>切换分页</span>
       </div>
       <div class="legend-group" style="color:var(--text-muted);font-size:11px;">
-        <span>TDP 设定: ${settings.currentTdpWatts || 45}W · 风扇: ${esc(formatFanModeLabel(settings.fanMode))}</span>
+        <span>${footerHwSummary}</span>
         <span>${inspectTarget ? (runningNow ? `正在运行: ${esc(runningNow.title)}` : `超分目标: ${esc(inspectTarget.title)}`) : "状态: 桌面待命"}</span>
       </div>
     `;
@@ -7611,6 +7630,7 @@
   }
 
   function bindViewEvents() {
+    const viewRoot = document.getElementById("mainView") || document;
     const applySys = async (method, payload, okMsg = null) => {
       try {
         const updated = await rpc(method, payload);
@@ -7966,7 +7986,7 @@
       });
     });
 
-    document.querySelectorAll("[data-exp-mode]").forEach((el) => {
+    viewRoot.querySelectorAll("[data-exp-mode]").forEach((el) => {
       el.addEventListener("click", async () => {
         const mode = el.dataset.expMode || "auto";
         try {

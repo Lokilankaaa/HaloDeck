@@ -1606,6 +1606,8 @@
       [/^(.+) 推荐硬件 XMX XeSS 2\.0 超分$/, "Hardware XMX XeSS 2.0 recommended for $1"],
       [/^🖥️ 桌面伴侣模式（零驱动纯软件 · (.+)）— 不修改 CPU 功耗与风扇$/, "🖥️ Desktop Companion (Zero-Driver · $1) — Leaves CPU TDP & fans untouched"],
       [/^🎮 掌机原厂共存模式（(.+)）— 保留原厂温控与 TDP，专注超分 \/ 体感 \/ 冰箱 \/ 混音$/, "🎮 Handheld Coexist ($1) — Keeps OEM TDP/fans; focuses on Upscaling, Gyro, Fridge & Mixer"],
+      [/^桌面伴侣 · (.+)$/, "Desktop Companion · $1"],
+      [/^掌机共存 · (.+)$/, "Handheld Coexist · $1"],
 
       // Fallback fragments for compound labels
       [/^(.+)\s+▸$/, (_, s) => `${trSub(s)} ▸`],

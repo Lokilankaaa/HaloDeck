@@ -1177,9 +1177,9 @@ public sealed class WebUiBridge : IDisposable
                 "setAppExperienceMode" => SetAppExperienceMode(payload),
                 "setEnableGameFridgeHotkey" => SetEnableGameFridgeHotkey(payload),
                 "applyGameCompatPreset" => ApplyGameCompatPreset(payload),
-                "getAudioSessions" => GetAudioSessions(),
-                "setAudioSessionVolume" => SetAudioSessionVolume(payload),
-                "setAudioSessionMute" => SetAudioSessionMute(payload),
+                "getAudioSessions" => await GetAudioSessionsAsync(),
+                "setAudioSessionVolume" => await SetAudioSessionVolumeAsync(payload),
+                "setAudioSessionMute" => await SetAudioSessionMuteAsync(payload),
                 "setPowerButtonHibernate" => SetPowerButtonHibernate(payload),
                 "setStandbyNetworkEnabled" => SetStandbyNetworkEnabled(payload),
                 "startWindowDrag" => InvokeUiAction(() => RequestStartWindowDrag?.Invoke()),
@@ -2287,33 +2287,43 @@ public sealed class WebUiBridge : IDisposable
         };
     }
 
-    private object GetAudioSessions()
+    private Task<object> GetAudioSessionsAsync()
     {
-        var sessions = AudioSessionMixerService.GetAudioSessions(ResolveTargetRenderPid());
-        return new { ok = true, sessions };
+        int highlightPid = ResolveTargetRenderPid();
+        return Task.Run<object>(() =>
+        {
+            var sessions = AudioSessionMixerService.GetAudioSessions(highlightPid);
+            return new { ok = true, sessions };
+        });
     }
 
-    private object SetAudioSessionVolume(JsonElement payload)
+    private Task<object> SetAudioSessionVolumeAsync(JsonElement payload)
     {
         int pid = payload.GetProperty("pid").GetInt32();
         int volume = Math.Clamp(payload.GetProperty("volumePercent").GetInt32(), 0, 100);
-        bool ok = AudioSessionMixerService.SetProcessVolume(pid, volume);
-        return new { ok, pid, volumePercent = volume };
+        return Task.Run<object>(() =>
+        {
+            bool ok = AudioSessionMixerService.SetProcessVolume(pid, volume);
+            return new { ok, pid, volumePercent = volume };
+        });
     }
 
-    private object SetAudioSessionMute(JsonElement payload)
+    private Task<object> SetAudioSessionMuteAsync(JsonElement payload)
     {
         int pid = payload.GetProperty("pid").GetInt32();
         bool muted = payload.GetProperty("muted").GetBoolean();
-        bool ok = AudioSessionMixerService.SetProcessMuted(pid, muted);
-        return new { ok, pid, isMuted = muted };
+        return Task.Run<object>(() =>
+        {
+            bool ok = AudioSessionMixerService.SetProcessMuted(pid, muted);
+            return new { ok, pid, isMuted = muted };
+        });
     }
 
     private object SetPowerButtonHibernate(JsonElement payload)
     {
         bool hibernate = payload.GetProperty("hibernate").GetBoolean();
         string msg = _systemControl.SetPowerButtonHibernate(hibernate);
-        var (powerButtonAction, standbyNetworkEnabled) = _systemControl.GetPowerStandbyQuickSettings();
+        var (powerButtonAction, standbyNetworkEnabled) = _systemControl.GetPowerStandbyQuickSettings(forceRefresh: true);
         BroadcastStateSnapshot();
         return new
         {
@@ -2327,7 +2337,7 @@ public sealed class WebUiBridge : IDisposable
     {
         bool enabled = payload.GetProperty("enabled").GetBoolean();
         string msg = _systemControl.SetStandbyNetworkEnabled(enabled);
-        var (powerButtonAction, standbyNetworkEnabled) = _systemControl.GetPowerStandbyQuickSettings();
+        var (powerButtonAction, standbyNetworkEnabled) = _systemControl.GetPowerStandbyQuickSettings(forceRefresh: true);
         BroadcastStateSnapshot();
         return new
         {
