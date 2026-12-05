@@ -18,6 +18,12 @@ public readonly record struct GyroMouseOutput(
     double FilteredPitchDegPerSec,
     double FilteredRollDegPerSec);
 
+public readonly record struct GyroStickOutput(
+    short StickX,
+    short StickY,
+    double NormalizedX,
+    double NormalizedY);
+
 public readonly record struct GyroCalibrationUpdate(
     bool IsCalibrating,
     bool Completed,
@@ -45,6 +51,9 @@ public readonly record struct GyroMouseGateResult(
 public sealed class GyroSignalProcessor
 {
     public const double BasePixelsPerDegree = 14.0;
+    public const double BaseStickFullScaleDegPerSec = 120.0;
+    public const double MinSensitivity = 0.1;
+    public const double MaxSensitivity = 15.0;
 
     // XInput button bitmasks matching XInputButtons flags
     private const ushort XInputDPadUp = 0x0001;
@@ -129,9 +138,21 @@ public sealed class GyroSignalProcessor
         {
             "off" => "off",
             "mouse" => "mouse",
+            "right_stick" => "right_stick",
+            "left_stick" => "left_stick",
             "dsu" => "dsu",
             "both" => "both",
             _ => string.Empty
+        };
+    }
+
+    public static string NormalizeAimOutputTarget(string? target)
+    {
+        return (target ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "right_stick" or "rstick" or "rs" => "right_stick",
+            "left_stick" or "lstick" or "ls" => "left_stick",
+            _ => "mouse"
         };
     }
 
@@ -273,6 +294,7 @@ public sealed class GyroSignalProcessor
         ArgumentNullException.ThrowIfNull(settings);
 
         settings.Mode = NormalizeMode(settings.Mode);
+        settings.AimOutputTarget = NormalizeAimOutputTarget(settings.AimOutputTarget);
         settings.TriggerBehavior = NormalizeTriggerBehavior(settings.TriggerBehavior);
         if (string.Equals(settings.Activation?.Trim(), "lt_pause", StringComparison.OrdinalIgnoreCase))
         {
@@ -284,9 +306,10 @@ public sealed class GyroSignalProcessor
             settings.Activation = NormalizeActivation(settings.Activation);
         }
         settings.HorizontalAxis = NormalizeHorizontalAxis(settings.HorizontalAxis);
-        settings.SensitivityX = SanitizeClamped(settings.SensitivityX, 1.0, 0.1, 5.0);
-        settings.SensitivityY = SanitizeClamped(settings.SensitivityY, 1.0, 0.1, 5.0);
+        settings.SensitivityX = SanitizeClamped(settings.SensitivityX, 1.0, MinSensitivity, MaxSensitivity);
+        settings.SensitivityY = SanitizeClamped(settings.SensitivityY, 1.0, MinSensitivity, MaxSensitivity);
         settings.DeadzoneDegPerSec = SanitizeClamped(settings.DeadzoneDegPerSec, 0.8, 0.0, 5.0);
+        settings.StickAntiDeadzone = SanitizeClamped(settings.StickAntiDeadzone, 0.15, 0.0, 0.45);
         settings.Smoothing = SanitizeClamped(settings.Smoothing, 0.25, 0.0, 0.85);
         settings.DsuPort = Math.Clamp(settings.DsuPort <= 0 ? 26760 : settings.DsuPort, 1024, 65535);
         settings.BiasX = SanitizeClamped(settings.BiasX, 0.0, -50.0, 50.0);
@@ -301,12 +324,15 @@ public sealed class GyroSignalProcessor
         var resolved = new GyroSettings
         {
             Mode = global.Mode,
+            AimOutputTarget = global.AimOutputTarget,
             TriggerBehavior = global.TriggerBehavior,
             Activation = global.Activation,
             HorizontalAxis = global.HorizontalAxis,
             SensitivityX = global.SensitivityX,
             SensitivityY = global.SensitivityY,
             DeadzoneDegPerSec = global.DeadzoneDegPerSec,
+            StickAntiDeadzone = global.StickAntiDeadzone,
+            StickPassthrough = global.StickPassthrough,
             Smoothing = global.Smoothing,
             InvertX = global.InvertX,
             InvertY = global.InvertY,
@@ -323,14 +349,26 @@ public sealed class GyroSignalProcessor
             string modeOverride = NormalizeModeOverride(activeProfile.GyroModeOverride);
             if (!string.IsNullOrEmpty(modeOverride))
             {
-                resolved.Mode = modeOverride;
+                if (modeOverride is "right_stick" or "left_stick")
+                {
+                    resolved.Mode = ComposeMode(mouseEnabled: true, dsuEnabled: resolved.DsuEnabled);
+                    resolved.AimOutputTarget = modeOverride;
+                }
+                else
+                {
+                    resolved.Mode = modeOverride;
+                    if (modeOverride == "mouse")
+                    {
+                        resolved.AimOutputTarget = "mouse";
+                    }
+                }
             }
 
             double scale = (!double.IsFinite(activeProfile.GyroSensitivityScale) || activeProfile.GyroSensitivityScale <= 0.0)
                 ? 1.0
-                : Math.Clamp(activeProfile.GyroSensitivityScale, 0.3, 2.5);
-            resolved.SensitivityX = Math.Clamp(resolved.SensitivityX * scale, 0.1, 5.0);
-            resolved.SensitivityY = Math.Clamp(resolved.SensitivityY * scale, 0.1, 5.0);
+                : Math.Clamp(activeProfile.GyroSensitivityScale, 0.3, 3.0);
+            resolved.SensitivityX = Math.Clamp(resolved.SensitivityX * scale, MinSensitivity, MaxSensitivity);
+            resolved.SensitivityY = Math.Clamp(resolved.SensitivityY * scale, MinSensitivity, MaxSensitivity);
         }
 
         return resolved;
@@ -598,8 +636,8 @@ public sealed class GyroSignalProcessor
             return new GyroMouseOutput(0, 0, _filteredYaw, _filteredPitch, _filteredRoll);
         }
 
-        double sensX = Math.Clamp(settings.SensitivityX, 0.1, 5.0);
-        double sensY = Math.Clamp(settings.SensitivityY, 0.1, 5.0);
+        double sensX = Math.Clamp(settings.SensitivityX, MinSensitivity, MaxSensitivity);
+        double sensY = Math.Clamp(settings.SensitivityY, MinSensitivity, MaxSensitivity);
 
         _carryX += horizDegPerSec * dt * BasePixelsPerDegree * sensX;
         _carryY += vertDegPerSec * dt * BasePixelsPerDegree * sensY;
@@ -611,6 +649,55 @@ public sealed class GyroSignalProcessor
 
         return new GyroMouseOutput(dx, dy, _filteredYaw, _filteredPitch, _filteredRoll);
     }
+
+    /// <summary>
+    /// Converts the most recently filtered angular velocity into a circularly clamped Xbox 360
+    /// analog thumbstick deflection ([-32767, +32767]) with soft-knee radial anti-deadzone compensation.
+    /// XInput +Y is stick UP, which is opposite to screen-space mouse dy (where up is negative).
+    /// </summary>
+    public GyroStickOutput ComputeStickOutput(GyroSettings settings, bool stickOutputActive)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (!stickOutputActive)
+        {
+            return new GyroStickOutput(0, 0, 0.0, 0.0);
+        }
+
+        double horizDegPerSec = NormalizeHorizontalAxis(settings.HorizontalAxis) switch
+        {
+            "roll" => _filteredRoll,
+            "combined" => _filteredYaw + (_filteredRoll * 0.75),
+            _ => _filteredYaw
+        };
+        double vertDegPerSec = _filteredPitch;
+
+        if (settings.InvertX) horizDegPerSec = -horizDegPerSec;
+        if (settings.InvertY) vertDegPerSec = -vertDegPerSec;
+
+        double sensX = Math.Clamp(settings.SensitivityX, MinSensitivity, MaxSensitivity);
+        double sensY = Math.Clamp(settings.SensitivityY, MinSensitivity, MaxSensitivity);
+
+        double nx = (horizDegPerSec * sensX) / BaseStickFullScaleDegPerSec;
+        double ny = ((-vertDegPerSec) * sensY) / BaseStickFullScaleDegPerSec;
+        double r = Math.Sqrt(nx * nx + ny * ny);
+        if (r <= 1e-6 || !double.IsFinite(r))
+        {
+            return new GyroStickOutput(0, 0, 0.0, 0.0);
+        }
+
+        double antiDz = Math.Clamp(settings.StickAntiDeadzone, 0.0, 0.45);
+        double effAntiDz = antiDz * Math.Min(1.0, r / 0.04);
+        double rOut = Math.Clamp(effAntiDz + (1.0 - effAntiDz) * Math.Min(1.0, r), 0.0, 1.0);
+
+        double outX = (nx / r) * rOut;
+        double outY = (ny / r) * rOut;
+        short sx = (short)Math.Clamp((int)Math.Round(outX * 32767.0), -32767, 32767);
+        short sy = (short)Math.Clamp((int)Math.Round(outY * 32767.0), -32767, 32767);
+        return new GyroStickOutput(sx, sy, outX, outY);
+    }
+
+    public static short MergeStickAxis(short physical, short gyroDelta)
+        => (short)Math.Clamp((int)physical + (int)gyroDelta, -32767, 32767);
 
     private static double ApplyDeadzone(double value, double deadzone)
     {

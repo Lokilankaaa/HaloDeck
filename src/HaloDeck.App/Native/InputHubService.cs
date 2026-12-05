@@ -240,6 +240,61 @@ public sealed class InputHubService : IDisposable
 
     private volatile bool _suppressFirmwareGhostF14;
     private volatile bool _suppressFirmwareGhostF15;
+    private long _lastPaddleF14TriggerMs;
+    private long _lastPaddleF15TriggerMs;
+    private long _lastPaddleF16TriggerMs;
+
+    private bool IsAssignedBackButtonFn(ushort hidCode)
+    {
+        if (!_settings.EnableBackButtonHotkeys) return false;
+        var assigned = _assignedBackButtonFnHidCodes;
+        return assigned is null || assigned.Contains(hidCode);
+    }
+
+    private bool TryDispatchAssignedBackButtonFn(uint vkCode, long nowMs)
+    {
+        if (vkCode == 0x7D && IsAssignedBackButtonFn(0x0069))
+        {
+            if (TryClaimTimestampDebounce(ref _lastPaddleF14TriggerMs, nowMs, 280))
+            {
+                _ = Task.Run(() => CycleOsdRequested?.Invoke());
+            }
+            return true;
+        }
+        if (vkCode == 0x7E && IsAssignedBackButtonFn(0x006A))
+        {
+            if (TryClaimTimestampDebounce(ref _lastPaddleF15TriggerMs, nowMs, 280))
+            {
+                _ = Task.Run(() => SendInsertToGameRequested?.Invoke());
+            }
+            return true;
+        }
+        if (vkCode == 0x7F && IsAssignedBackButtonFn(0x006B))
+        {
+            if (TryClaimTimestampDebounce(ref _lastPaddleF16TriggerMs, nowMs, 280))
+            {
+                _ = Task.Run(() => ToggleConsoleRequested?.Invoke());
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryClaimTimestampDebounce(ref long lastMsField, long nowMs, long windowMs)
+    {
+        while (true)
+        {
+            long prev = Volatile.Read(ref lastMsField);
+            if (prev != 0 && nowMs - prev < windowMs)
+            {
+                return false;
+            }
+            if (Interlocked.CompareExchange(ref lastMsField, nowMs, prev) == prev)
+            {
+                return true;
+            }
+        }
+    }
 
     public void UpdateAssignedBackButtonFnCodes(IEnumerable<ushort>? hidCodes)
     {
@@ -860,6 +915,16 @@ public sealed class InputHubService : IDisposable
                 return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
             }
 
+            // Capture assigned F14 (OSD) / F15 (Insert) / F16 (Console) back-button hotkeys in WH_KEYBOARD_LL
+            // alongside RegisterHotKey + RawInput so fullscreen games that swallow WM_HOTKEY still respond cleanly.
+            if (isKeyDownHook && _activeDiagSession is null && kb.vkCode is 0x7D or 0x7E or 0x7F)
+            {
+                if (TryDispatchAssignedBackButtonFn(kb.vkCode, nowMs))
+                {
+                    return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
+                }
+            }
+
             // Suppress GPD Win 5 firmware's unconditional raw F14 (0x7D) / F15 (0x7E) duplicate keystrokes
             // when L4/R4 are mapped to other keys (or disabled) so games/apps only receive the programmed key.
             if (kb.vkCode == 0x7D && _suppressFirmwareGhostF14)
@@ -935,17 +1000,26 @@ public sealed class InputHubService : IDisposable
             }
             else if (id is HotkeyInsertId or HotkeyPaddleInsF15Id)
             {
-                SendInsertToGameRequested?.Invoke();
+                if (id != HotkeyPaddleInsF15Id || TryClaimTimestampDebounce(ref _lastPaddleF15TriggerMs, now, 280))
+                {
+                    SendInsertToGameRequested?.Invoke();
+                }
                 handled = true;
             }
             else if (id is HotkeyConsoleId or HotkeyPaddleConsoleF16Id)
             {
-                ToggleConsoleRequested?.Invoke();
+                if (id != HotkeyPaddleConsoleF16Id || TryClaimTimestampDebounce(ref _lastPaddleF16TriggerMs, now, 280))
+                {
+                    ToggleConsoleRequested?.Invoke();
+                }
                 handled = true;
             }
             else if (id is HotkeyOsdId or HotkeyPaddleOsdF14Id)
             {
-                CycleOsdRequested?.Invoke();
+                if (id != HotkeyPaddleOsdF14Id || TryClaimTimestampDebounce(ref _lastPaddleF14TriggerMs, now, 280))
+                {
+                    CycleOsdRequested?.Invoke();
+                }
                 handled = true;
             }
         }
@@ -1016,6 +1090,12 @@ public sealed class InputHubService : IDisposable
                 else if (_settings.InterceptPhysicalMenuButton && matches && _guideMenuGuard.TryClaimQamMenuToggle(now))
                 {
                     _ = Task.Run(() => ToggleQamRequested?.Invoke());
+                }
+                else if (rk.VKey is 0x7D or 0x7E or 0x7F)
+                {
+                    // RawInput fallback channel for assigned F14 (OSD) / F15 (Insert) / F16 (Console) back buttons
+                    // — catches hardware USB HID packets even inside exclusive fullscreen / DirectInput games.
+                    TryDispatchAssignedBackButtonFn(rk.VKey, now);
                 }
 
                 // Self-healing WH_KEYBOARD_LL dropout watchdog: if hardware RawInput sees keystrokes

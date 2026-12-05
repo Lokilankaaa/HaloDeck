@@ -69,7 +69,7 @@ public sealed class GyroTests : IDisposable
         Assert.Equal("both", loaded.Gyro.Mode);
         Assert.Equal("lt", loaded.Gyro.Activation);
         Assert.Equal("combined", loaded.Gyro.HorizontalAxis);
-        Assert.Equal(5.0, loaded.Gyro.SensitivityX);
+        Assert.Equal(15.0, loaded.Gyro.SensitivityX);
         Assert.Equal(0.1, loaded.Gyro.SensitivityY);
         Assert.Equal(5.0, loaded.Gyro.DeadzoneDegPerSec);
         Assert.Equal(0.85, loaded.Gyro.Smoothing);
@@ -80,7 +80,7 @@ public sealed class GyroTests : IDisposable
 
         Assert.True(loaded.PerGameProfiles.TryGetValue("steam:123", out var prof));
         Assert.Equal("mouse", prof!.GyroModeOverride);
-        Assert.Equal(2.5, prof.GyroSensitivityScale);
+        Assert.Equal(3.0, prof.GyroSensitivityScale);
     }
 
     [Fact]
@@ -503,6 +503,111 @@ public sealed class GyroTests : IDisposable
         Assert.Equal(0.0, nativeX.FilteredYawDegPerSec, 6);
         Assert.Equal(0, nativeX.Dx);
         Assert.NotEqual(0, nativeX.Dy);
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_StickOutput_MapsAxesAntiDeadzoneCircularClampAndHighSensitivity()
+    {
+        var proc = new GyroSignalProcessor();
+        var cfg = new GyroSettings
+        {
+            Mode = "mouse",
+            AimOutputTarget = "right_stick",
+            HorizontalAxis = "yaw",
+            SensitivityX = 1.0,
+            SensitivityY = 1.0,
+            DeadzoneDegPerSec = 0.0,
+            StickAntiDeadzone = 0.15,
+            Smoothing = 0.0,
+            SwapXY = false
+        };
+
+        // 1. Turn right (rawY = -60 => yaw = +60 deg/s) and tilt top away / look up (rawX = -60 => pitch = -60 deg/s)
+        //    In XInput: Right is +X, Up is +Y (opposite of screen-space mouse dy).
+        proc.ProcessSample(-60.0, -60.0, 0.0, 0.01, cfg, mouseOutputActive: false);
+        var active = proc.ComputeStickOutput(cfg, stickOutputActive: true);
+        Assert.True(active.StickX > 15000, $"Expected positive StickX for right turn, got {active.StickX}");
+        Assert.True(active.StickY > 15000, $"Expected positive StickY for look-up pitch, got {active.StickY}");
+        double radialMag = Math.Sqrt(active.NormalizedX * active.NormalizedX + active.NormalizedY * active.NormalizedY);
+        Assert.InRange(radialMag, 0.70, 1.0001);
+
+        // 2. Inactive gate returns exact neutral zero
+        var inactive = proc.ComputeStickOutput(cfg, stickOutputActive: false);
+        Assert.Equal(0, inactive.StickX);
+        Assert.Equal(0, inactive.StickY);
+
+        // 3. Diagonal extreme velocity with high sensitivity (10.0x) circularly clamps to unit disk (never > 32767)
+        cfg.SensitivityX = 10.0;
+        cfg.SensitivityY = 10.0;
+        proc.ResetFilterState();
+        proc.ProcessSample(-100.0, -100.0, 0.0, 0.01, cfg, mouseOutputActive: false);
+        var highSens = proc.ComputeStickOutput(cfg, stickOutputActive: true);
+        double highMag = Math.Sqrt(highSens.NormalizedX * highSens.NormalizedX + highSens.NormalizedY * highSens.NormalizedY);
+        Assert.InRange(highMag, 0.99, 1.0001);
+        Assert.InRange(highSens.StickX, 23000, 23300); // ~32767 / sqrt(2)
+        Assert.InRange(highSens.StickY, 23000, 23300);
+
+        // 4. Anti-deadzone lifts gentle micro-aiming above in-game stick deadzone
+        cfg.SensitivityX = 1.0;
+        cfg.SensitivityY = 1.0;
+        cfg.StickAntiDeadzone = 0.20;
+        proc.ResetFilterState();
+        proc.ProcessSample(0.0, -12.0, 0.0, 0.01, cfg, mouseOutputActive: false); // 12 deg/s => r = 0.10
+        var withAntiDz = proc.ComputeStickOutput(cfg, stickOutputActive: true);
+        cfg.StickAntiDeadzone = 0.0;
+        var noAntiDz = proc.ComputeStickOutput(cfg, stickOutputActive: true);
+        Assert.True(withAntiDz.StickX > noAntiDz.StickX + 5000,
+            $"Expected anti-deadzone boost: with={withAntiDz.StickX}, without={noAntiDz.StickX}");
+
+        // 5. Left Stick + Roll steering mode (clockwise roll => rawZ < 0 => StickX > 0)
+        cfg.AimOutputTarget = "left_stick";
+        cfg.HorizontalAxis = "roll";
+        proc.ResetFilterState();
+        proc.ProcessSample(0.0, 0.0, -60.0, 0.01, cfg, mouseOutputActive: false);
+        var steerRight = proc.ComputeStickOutput(cfg, stickOutputActive: true);
+        Assert.True(steerRight.StickX > 15000);
+        Assert.Equal(0, steerRight.StickY);
+
+        // 6. InvertX / InvertY flip signs cleanly
+        cfg.HorizontalAxis = "yaw";
+        cfg.InvertX = true;
+        cfg.InvertY = true;
+        proc.ResetFilterState();
+        proc.ProcessSample(-60.0, -60.0, 0.0, 0.01, cfg, mouseOutputActive: false);
+        var inv = proc.ComputeStickOutput(cfg, stickOutputActive: true);
+        Assert.True(inv.StickX < -15000);
+        Assert.True(inv.StickY < -15000);
+    }
+
+    [Fact]
+    public void GyroSignalProcessor_MergeStickAxisAndPerGameStickOverride_WorkSafely()
+    {
+        Assert.Equal(32767, GyroSignalProcessor.MergeStickAxis(25000, 15000));
+        Assert.Equal(-32767, GyroSignalProcessor.MergeStickAxis(-25000, -15000));
+        Assert.Equal(5000, GyroSignalProcessor.MergeStickAxis(15000, -10000));
+
+        var global = new GyroSettings
+        {
+            Mode = "dsu",
+            AimOutputTarget = "mouse",
+            SensitivityX = 6.0,
+            SensitivityY = 6.0
+        };
+        var prof = new GamePerformanceProfile
+        {
+            GameId = "steam:999",
+            GameName = "Forza Horizon",
+            Enabled = true,
+            GyroModeOverride = "left_stick",
+            GyroSensitivityScale = 2.0
+        };
+
+        var eff = GyroSignalProcessor.ResolveEffectiveSettings(global, prof);
+        Assert.Equal("both", eff.Mode); // preserves global DSU while enabling stick output
+        Assert.Equal("left_stick", eff.AimOutputTarget);
+        Assert.True(eff.StickEnabled);
+        Assert.Equal(12.0, eff.SensitivityX, 4);
+        Assert.Equal(12.0, eff.SensitivityY, 4);
     }
 
     private static byte[] BuildClientDataSubscriptionPacket(byte slot)

@@ -21,7 +21,9 @@ public sealed class GyroStatusSnapshot
     public string SensorName { get; set; } = string.Empty;
     public int SampleRateHz { get; set; }
     public string EffectiveMode { get; set; } = "off";
+    public string AimOutputTarget { get; set; } = "mouse";
     public bool MouseEnabled { get; set; }
+    public bool StickEnabled { get; set; }
     public bool DsuEnabled { get; set; }
     public bool ToggleLatched { get; set; }
     public bool HasGameProfileOverride { get; set; }
@@ -31,6 +33,11 @@ public sealed class GyroStatusSnapshot
     public int DsuPort { get; set; } = 26760;
     public int DsuClientCount { get; set; }
     public string DsuError { get; set; } = string.Empty;
+    public bool ViGEmInstalled { get; set; }
+    public bool ViGEmConnected { get; set; }
+    public int? ViGEmUserIndex { get; set; }
+    public string ViGEmError { get; set; } = string.Empty;
+    public bool HidHideInstalled { get; set; }
 }
 
 public sealed class GyroLiveReadingSnapshot
@@ -39,7 +46,9 @@ public sealed class GyroLiveReadingSnapshot
     public string SensorName { get; set; } = string.Empty;
     public int SampleRateHz { get; set; }
     public string EffectiveMode { get; set; } = "off";
+    public string AimOutputTarget { get; set; } = "mouse";
     public bool MouseEnabled { get; set; }
+    public bool StickEnabled { get; set; }
     public bool DsuEnabled { get; set; }
     public bool ToggleLatched { get; set; }
     public bool HasGameProfileOverride { get; set; }
@@ -49,12 +58,19 @@ public sealed class GyroLiveReadingSnapshot
     public int DsuPort { get; set; } = 26760;
     public int DsuClientCount { get; set; }
     public string DsuError { get; set; } = string.Empty;
+    public bool ViGEmInstalled { get; set; }
+    public bool ViGEmConnected { get; set; }
+    public int? ViGEmUserIndex { get; set; }
+    public string ViGEmError { get; set; } = string.Empty;
+    public bool HidHideInstalled { get; set; }
     public double YawDegPerSec { get; set; }
     public double PitchDegPerSec { get; set; }
     public double RollDegPerSec { get; set; }
     public double AccelX { get; set; }
     public double AccelY { get; set; }
     public double AccelZ { get; set; }
+    public short StickX { get; set; }
+    public short StickY { get; set; }
     public bool MouseOutputActive { get; set; }
     public bool ActivationHeld { get; set; }
     public bool PausedByUiFocus { get; set; }
@@ -90,9 +106,20 @@ public sealed class GyroMotionService : IDisposable
     private double _lastAccelX;
     private double _lastAccelY;
     private double _lastAccelZ = -1.0;
+    private short _lastStickX;
+    private short _lastStickY;
     private bool _lastMouseOutputActive;
     private bool _lastActivationHeld;
     private bool _lastPausedByUiFocus;
+
+    // Virtual Xbox 360 gamepad (ViGEmBus) for Gyro -> Left/Right Stick emulation
+    private readonly ViGEmVirtualGamepad _virtualGamepad = new();
+    private volatile bool _vigemInstalled;
+    private volatile bool _hidHideInstalled;
+    private long _lastVigemDriverProbeTick;
+    private long _lastVigemConnectAttemptTick;
+    private string _vigemError = string.Empty;
+    private bool _stickOverlaySentNonZero;
 
     private TaskCompletionSource<GyroCalibrationResult>? _calTcs;
     private Thread? _workerThread;
@@ -116,8 +143,23 @@ public sealed class GyroMotionService : IDisposable
 
         if (_enableHardware)
         {
+            RefreshVirtualGamepadDriverStatus();
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
         }
+    }
+
+    public void RefreshVirtualGamepadDriverStatus()
+    {
+        if (!_enableHardware) return;
+        _lastVigemDriverProbeTick = Environment.TickCount64;
+        _vigemInstalled = ViGEmVirtualGamepad.IsDriverInstalled();
+        _hidHideInstalled = ViGEmVirtualGamepad.IsHidHideInstalled();
+        if (_vigemInstalled)
+        {
+            _vigemError = string.Empty;
+            _lastVigemConnectAttemptTick = 0;
+        }
+        _wakeEvent.Set();
     }
 
     public void InitializeProbe()
@@ -135,12 +177,15 @@ public sealed class GyroMotionService : IDisposable
         var copy = new GyroSettings
         {
             Mode = effectiveSettings.Mode,
+            AimOutputTarget = effectiveSettings.AimOutputTarget,
             TriggerBehavior = effectiveSettings.TriggerBehavior,
             Activation = effectiveSettings.Activation,
             HorizontalAxis = effectiveSettings.HorizontalAxis,
             SensitivityX = effectiveSettings.SensitivityX,
             SensitivityY = effectiveSettings.SensitivityY,
             DeadzoneDegPerSec = effectiveSettings.DeadzoneDegPerSec,
+            StickAntiDeadzone = effectiveSettings.StickAntiDeadzone,
+            StickPassthrough = effectiveSettings.StickPassthrough,
             Smoothing = effectiveSettings.Smoothing,
             InvertX = effectiveSettings.InvertX,
             InvertY = effectiveSettings.InvertY,
@@ -156,7 +201,8 @@ public sealed class GyroMotionService : IDisposable
         bool resetTrigger;
         lock (_configLock)
         {
-            resetFilter = !string.Equals(_effectiveSettings.Mode, copy.Mode, StringComparison.Ordinal);
+            resetFilter = !string.Equals(_effectiveSettings.Mode, copy.Mode, StringComparison.Ordinal) ||
+                          !string.Equals(_effectiveSettings.AimOutputTarget, copy.AimOutputTarget, StringComparison.Ordinal);
             resetTrigger = resetFilter ||
                            !string.Equals(_effectiveSettings.Activation, copy.Activation, StringComparison.Ordinal) ||
                            !string.Equals(_effectiveSettings.TriggerBehavior, copy.TriggerBehavior, StringComparison.Ordinal);
@@ -171,6 +217,19 @@ public sealed class GyroMotionService : IDisposable
         if (resetTrigger)
         {
             _processor.ResetTriggerState();
+        }
+
+        if (!copy.StickEnabled)
+        {
+            _virtualGamepad.Disconnect();
+            _stickOverlaySentNonZero = false;
+            _vigemError = string.Empty;
+        }
+        else if (_enableHardware)
+        {
+            _vigemInstalled = ViGEmVirtualGamepad.IsDriverInstalled();
+            _hidHideInstalled = ViGEmVirtualGamepad.IsHidHideInstalled();
+            _lastVigemConnectAttemptTick = 0;
         }
 
         if (_enableHardware && !_disposed)
@@ -253,13 +312,22 @@ public sealed class GyroMotionService : IDisposable
             dsuError = _dsuError;
         }
 
+        if (_enableHardware && Environment.TickCount64 - _lastVigemDriverProbeTick >= 5000 && !_virtualGamepad.IsConnected)
+        {
+            _lastVigemDriverProbeTick = Environment.TickCount64;
+            _vigemInstalled = ViGEmVirtualGamepad.IsDriverInstalled();
+            _hidHideInstalled = ViGEmVirtualGamepad.IsHidHideInstalled();
+        }
+
         return new GyroStatusSnapshot
         {
             SensorAvailable = _sensorAvailable,
             SensorName = _sensorName,
             SampleRateHz = _sampleRateHz,
             EffectiveMode = cfg.Mode,
+            AimOutputTarget = cfg.AimOutputTarget,
             MouseEnabled = cfg.MouseEnabled,
+            StickEnabled = cfg.StickEnabled,
             DsuEnabled = cfg.DsuEnabled,
             ToggleLatched = _processor.IsToggleLatched,
             HasGameProfileOverride = hasOverride,
@@ -268,7 +336,12 @@ public sealed class GyroMotionService : IDisposable
             DsuListening = dsuListening,
             DsuPort = dsuPort,
             DsuClientCount = _dsuSubscribers.Count,
-            DsuError = dsuError
+            DsuError = dsuError,
+            ViGEmInstalled = _vigemInstalled,
+            ViGEmConnected = _virtualGamepad.IsConnected,
+            ViGEmUserIndex = _virtualGamepad.AssignedUserIndex,
+            ViGEmError = string.IsNullOrEmpty(_vigemError) ? _virtualGamepad.LastError : _vigemError,
+            HidHideInstalled = _hidHideInstalled
         };
     }
 
@@ -290,7 +363,9 @@ public sealed class GyroMotionService : IDisposable
                 SensorName = st.SensorName,
                 SampleRateHz = st.SampleRateHz,
                 EffectiveMode = st.EffectiveMode,
+                AimOutputTarget = st.AimOutputTarget,
                 MouseEnabled = st.MouseEnabled,
+                StickEnabled = st.StickEnabled,
                 DsuEnabled = st.DsuEnabled,
                 ToggleLatched = st.ToggleLatched,
                 HasGameProfileOverride = st.HasGameProfileOverride,
@@ -300,12 +375,19 @@ public sealed class GyroMotionService : IDisposable
                 DsuPort = st.DsuPort,
                 DsuClientCount = st.DsuClientCount,
                 DsuError = st.DsuError,
+                ViGEmInstalled = st.ViGEmInstalled,
+                ViGEmConnected = st.ViGEmConnected,
+                ViGEmUserIndex = st.ViGEmUserIndex,
+                ViGEmError = st.ViGEmError,
+                HidHideInstalled = st.HidHideInstalled,
                 YawDegPerSec = Math.Round(_lastYawDegPerSec, 2),
                 PitchDegPerSec = Math.Round(_lastPitchDegPerSec, 2),
                 RollDegPerSec = Math.Round(_lastRollDegPerSec, 2),
                 AccelX = Math.Round(_lastAccelX, 3),
                 AccelY = Math.Round(_lastAccelY, 3),
                 AccelZ = Math.Round(_lastAccelZ, 3),
+                StickX = _lastStickX,
+                StickY = _lastStickY,
                 MouseOutputActive = _lastMouseOutputActive,
                 ActivationHeld = _lastActivationHeld,
                 PausedByUiFocus = _lastPausedByUiFocus
@@ -382,6 +464,11 @@ public sealed class GyroMotionService : IDisposable
                     {
                         runtime.StopStreaming();
                     }
+                    if (_virtualGamepad.IsConnected)
+                    {
+                        _virtualGamepad.Disconnect();
+                        _stickOverlaySentNonZero = false;
+                    }
                     _sampleRateHz = 0;
                     _processor.ResetFilterState();
                     _processor.ResetTriggerState();
@@ -390,6 +477,8 @@ public sealed class GyroMotionService : IDisposable
                         _lastYawDegPerSec = 0;
                         _lastPitchDegPerSec = 0;
                         _lastRollDegPerSec = 0;
+                        _lastStickX = 0;
+                        _lastStickY = 0;
                         _lastMouseOutputActive = false;
                         _lastActivationHeld = false;
                         _lastPausedByUiFocus = false;
@@ -489,11 +578,86 @@ public sealed class GyroMotionService : IDisposable
                     cfg.TriggerBehavior);
                 bool mouseActive = gate.OutputMouse;
 
-                var output = _processor.ProcessSample(gx, gy, gz, dt, cfg, mouseActive);
+                var output = _processor.ProcessSample(gx, gy, gz, dt, cfg, mouseActive && !cfg.StickEnabled);
+                GyroStickOutput stickOut = default;
 
-                if (mouseActive && (output.Dx != 0 || output.Dy != 0))
+                if (cfg.StickEnabled)
                 {
-                    Win32Interop.SendMouseMove(output.Dx, output.Dy);
+                    if (!_virtualGamepad.IsConnected)
+                    {
+                        long nowTick = Environment.TickCount64;
+                        if (nowTick - _lastVigemConnectAttemptTick >= 3000)
+                        {
+                            _lastVigemConnectAttemptTick = nowTick;
+                            _vigemInstalled = ViGEmVirtualGamepad.IsDriverInstalled();
+                            _hidHideInstalled = ViGEmVirtualGamepad.IsHidHideInstalled();
+                            if (_vigemInstalled)
+                            {
+                                _vigemError = _virtualGamepad.TryConnect(out string connectErr)
+                                    ? string.Empty
+                                    : connectErr;
+                            }
+                            else
+                            {
+                                _vigemError = "未检测到 ViGEmBus 虚拟手柄驱动";
+                            }
+                        }
+                    }
+
+                    stickOut = _processor.ComputeStickOutput(cfg, mouseActive);
+
+                    if (_virtualGamepad.IsConnected)
+                    {
+                        bool isLeftStick = string.Equals(cfg.AimOutputTarget, "left_stick", StringComparison.Ordinal);
+                        if (cfg.StickPassthrough)
+                        {
+                            XInputInterop.TryGetCombinedGamepadState(out var phys, out _);
+                            var report = new ViGEmXusbReport
+                            {
+                                Buttons = phys.wButtons,
+                                LeftTrigger = phys.bLeftTrigger,
+                                RightTrigger = phys.bRightTrigger,
+                                ThumbLX = isLeftStick
+                                    ? GyroSignalProcessor.MergeStickAxis(phys.sThumbLX, stickOut.StickX)
+                                    : phys.sThumbLX,
+                                ThumbLY = isLeftStick
+                                    ? GyroSignalProcessor.MergeStickAxis(phys.sThumbLY, stickOut.StickY)
+                                    : phys.sThumbLY,
+                                ThumbRX = !isLeftStick
+                                    ? GyroSignalProcessor.MergeStickAxis(phys.sThumbRX, stickOut.StickX)
+                                    : phys.sThumbRX,
+                                ThumbRY = !isLeftStick
+                                    ? GyroSignalProcessor.MergeStickAxis(phys.sThumbRY, stickOut.StickY)
+                                    : phys.sThumbRY
+                            };
+                            _virtualGamepad.SubmitReport(report);
+                            _stickOverlaySentNonZero = true;
+                        }
+                        else if (mouseActive || _stickOverlaySentNonZero)
+                        {
+                            var report = new ViGEmXusbReport
+                            {
+                                ThumbLX = isLeftStick ? stickOut.StickX : (short)0,
+                                ThumbLY = isLeftStick ? stickOut.StickY : (short)0,
+                                ThumbRX = !isLeftStick ? stickOut.StickX : (short)0,
+                                ThumbRY = !isLeftStick ? stickOut.StickY : (short)0
+                            };
+                            _virtualGamepad.SubmitReport(report);
+                            _stickOverlaySentNonZero = stickOut.StickX != 0 || stickOut.StickY != 0;
+                        }
+                    }
+                }
+                else
+                {
+                    if (_virtualGamepad.IsConnected)
+                    {
+                        _virtualGamepad.Disconnect();
+                        _stickOverlaySentNonZero = false;
+                    }
+                    if (mouseActive && (output.Dx != 0 || output.Dy != 0))
+                    {
+                        Win32Interop.SendMouseMove(output.Dx, output.Dy);
+                    }
                 }
 
                 lock (_liveLock)
@@ -504,6 +668,8 @@ public sealed class GyroMotionService : IDisposable
                     _lastAccelX = cfg.SwapXY ? ay : ax;
                     _lastAccelY = cfg.SwapXY ? ax : ay;
                     _lastAccelZ = az;
+                    _lastStickX = stickOut.StickX;
+                    _lastStickY = stickOut.StickY;
                     _lastMouseOutputActive = mouseActive;
                     _lastActivationHeld = activationHeld;
                     _lastPausedByUiFocus = gate.PausedByUiFocus;
@@ -1079,6 +1245,7 @@ public sealed class GyroMotionService : IDisposable
         {
             StopDsuLocked();
         }
+        _virtualGamepad.Dispose();
         try { _cts.Cancel(); } catch { }
         _wakeEvent.Set();
         if (_workerThread is not null && _workerThread.IsAlive)

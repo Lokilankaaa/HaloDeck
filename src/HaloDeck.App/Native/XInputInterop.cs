@@ -73,10 +73,21 @@ internal static class XInputInterop
     private static bool _useFallback910;
     private static string _activeBackendName = "xinput1_4.dll (#100 Ex)";
     private static long _lastButtonOrTriggerTick64;
+    private static int _ignoredVirtualSlot = -1;
     private static readonly long[] DisconnectedRetryTick64 = new long[4];
     private const long DisconnectedBackoffMs = 1000;
 
     public static string ActiveBackendName => _activeBackendName;
+
+    /// <summary>
+    /// Excludes HaloDeck's own ViGEmBus virtual Xbox 360 controller slot from XInput polling
+    /// so gyro-to-stick output never feeds back into physical pad capture or QAM navigation.
+    /// </summary>
+    public static void SetIgnoredVirtualSlot(int? slotIndex)
+    {
+        int value = slotIndex is >= 0 and < 4 ? slotIndex.Value : -1;
+        Interlocked.Exchange(ref _ignoredVirtualSlot, value);
+    }
 
     public static bool TryGetCombinedGamepadState(out XInputGamepad combined, out int connectedCount)
     {
@@ -84,9 +95,15 @@ internal static class XInputInterop
         connectedCount = 0;
         bool any = false;
         long nowTick = Environment.TickCount64;
+        int ignoredSlot = Volatile.Read(ref _ignoredVirtualSlot);
 
         for (uint i = 0; i < 4; i++)
         {
+            if ((int)i == ignoredSlot)
+            {
+                continue;
+            }
+
             long retryAt = Interlocked.Read(ref DisconnectedRetryTick64[i]);
             if (retryAt > nowTick)
             {

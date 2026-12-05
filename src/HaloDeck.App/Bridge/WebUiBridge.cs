@@ -232,6 +232,20 @@ public sealed class WebUiBridge : IDisposable
         _xinputIsolator.RestoreAll();
     }
 
+    public void NotifySystemPowerSuspend(string source)
+    {
+        if (IsVerifyOrCaptureCliRun)
+        {
+            return;
+        }
+
+        try
+        {
+            _systemControl.HardwareClient.NotifyPowerState("suspend", source);
+        }
+        catch { }
+    }
+
     public void NotifySystemPowerResume(string source)
     {
         if (IsVerifyOrCaptureCliRun)
@@ -242,11 +256,23 @@ public sealed class WebUiBridge : IDisposable
         _tdpReconciler.NotifyPowerResume(DateTime.UtcNow, source);
         _systemControl.InvalidatePowerSchemeCache();
         _lastFanCurvePushUtc = DateTime.MinValue;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _systemControl.HardwareClient.NotifyPowerState("resume", source);
+            }
+            catch { }
+        });
     }
 
     private void OnSystemPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume)
+        if (e.Mode == PowerModes.Suspend)
+        {
+            NotifySystemPowerSuspend("SystemEvents.Suspend");
+        }
+        else if (e.Mode == PowerModes.Resume)
         {
             NotifySystemPowerResume("SystemEvents.Resume");
         }
@@ -511,15 +537,15 @@ public sealed class WebUiBridge : IDisposable
             if (_settings.FanMode is "curve" or "silent" or "balanced")
             {
                 bool modeMismatch = !string.Equals(sys.HardwareService.FanMode, "curve", StringComparison.OrdinalIgnoreCase);
-                if (peakTemp > 0 &&
-                    (modeMismatch ||
-                     (DateTime.UtcNow - _lastFanCurvePushUtc) >= TimeSpan.FromSeconds(3.5) ||
-                     Math.Abs(peakTemp - _lastFanCurveTempC) >= 2))
+                bool periodicDue = (DateTime.UtcNow - _lastFanCurvePushUtc) >= TimeSpan.FromSeconds(3.5);
+                bool tempChanged = peakTemp > 0 && Math.Abs(peakTemp - _lastFanCurveTempC) >= 2;
+                if (modeMismatch || periodicDue || tempChanged)
                 {
+                    int safeTemp = peakTemp > 0 ? peakTemp : (_lastFanCurveTempC > 0 ? _lastFanCurveTempC : 48);
                     var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
-                    _systemControl.HardwareClient.SetFan("curve", _settings.ManualFanPercent, peakTemp, activeCurve.Points);
+                    _systemControl.HardwareClient.SetFan("curve", _settings.ManualFanPercent, safeTemp, activeCurve.Points);
                     _lastFanCurvePushUtc = DateTime.UtcNow;
-                    _lastFanCurveTempC = peakTemp;
+                    _lastFanCurveTempC = safeTemp;
                 }
             }
             else if (_settings.FanMode == "manual")
@@ -1080,6 +1106,9 @@ public sealed class WebUiBridge : IDisposable
                 "getGyroLiveReading" => _gyroService.GetLiveReading(),
                 "beginRecordGyroTrigger" => BeginRecordGyroTrigger(),
                 "cancelRecordGyroTrigger" => CancelRecordGyroTrigger(),
+                "refreshViGEmStatus" => RefreshViGEmStatus(),
+                "installViGEmBus" => await InstallViGEmBusAsync().ConfigureAwait(false),
+                "openHidHideClient" => OpenHidHideClient(),
                 "installHardwareService" => await InstallHardwareServiceAsync(),
                 "toggleGpdService" => await ToggleGpdServiceAsync(payload),
                 "runToolboxAction" => await RunToolboxActionAsync(payload),
@@ -3386,6 +3415,8 @@ public sealed class WebUiBridge : IDisposable
 
         if (payload.TryGetProperty("triggerBehavior", out var tbProp) && tbProp.ValueKind == JsonValueKind.String)
             g.TriggerBehavior = tbProp.GetString() ?? g.TriggerBehavior;
+        if (payload.TryGetProperty("aimOutputTarget", out var aotProp) && aotProp.ValueKind == JsonValueKind.String)
+            g.AimOutputTarget = aotProp.GetString() ?? g.AimOutputTarget;
         if (payload.TryGetProperty("activation", out var actProp) && actProp.ValueKind == JsonValueKind.String)
             g.Activation = actProp.GetString() ?? g.Activation;
         if (payload.TryGetProperty("horizontalAxis", out var axisProp) && axisProp.ValueKind == JsonValueKind.String)
@@ -3396,6 +3427,10 @@ public sealed class WebUiBridge : IDisposable
             g.SensitivityY = syProp.GetDouble();
         if (payload.TryGetProperty("deadzoneDegPerSec", out var dzProp) && dzProp.ValueKind == JsonValueKind.Number)
             g.DeadzoneDegPerSec = dzProp.GetDouble();
+        if (payload.TryGetProperty("stickAntiDeadzone", out var adzProp) && adzProp.ValueKind == JsonValueKind.Number)
+            g.StickAntiDeadzone = adzProp.GetDouble();
+        if (payload.TryGetProperty("stickPassthrough", out var spProp) && spProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            g.StickPassthrough = spProp.GetBoolean();
         if (payload.TryGetProperty("smoothing", out var smProp) && smProp.ValueKind == JsonValueKind.Number)
             g.Smoothing = smProp.GetDouble();
         if (payload.TryGetProperty("invertX", out var ixProp) && ixProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -3451,6 +3486,105 @@ public sealed class WebUiBridge : IDisposable
             gyroStatus = _gyroService.GetStatus(),
             message = $"陀螺仪零漂校准完成（采样 {result.SampleCount} 帧 · 已持久化）"
         };
+    }
+
+    private object RefreshViGEmStatus()
+    {
+        _gyroService.RefreshVirtualGamepadDriverStatus();
+        BroadcastStateSnapshot();
+        var st = _gyroService.GetStatus();
+        return new
+        {
+            ok = true,
+            gyroStatus = st,
+            message = st.ViGEmInstalled
+                ? (st.ViGEmConnected ? "ViGEmBus 虚拟手柄已就绪并连接" : "已检测到 ViGEmBus 虚拟手柄驱动")
+                : "尚未检测到 ViGEmBus 驱动，请先完成安装"
+        };
+    }
+
+    private async Task<object> InstallViGEmBusAsync()
+    {
+        string cacheDir = AppUpdateService.ResolveUpdateCacheDirectory();
+        string installerPath = Path.Combine(cacheDir, "ViGEmBus_1.22.0_x64_x86_arm64.exe");
+        string tmpPath = installerPath + ".part";
+
+        bool haveLocal = File.Exists(installerPath) && new FileInfo(installerPath).Length > 1_000_000;
+        if (!haveLocal)
+        {
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.6.8");
+            var candidates = HaloDeck.Core.Plugins.PluginRegistryClient.BuildDownloadCandidateUrls(
+                ViGEmVirtualGamepad.OfficialViGEmBusInstallerUrl,
+                _settings.PluginDownloadMirrorPrefix);
+
+            Exception? lastErr = null;
+            bool downloaded = false;
+            foreach (string url in candidates)
+            {
+                try
+                {
+                    using var resp = await http.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                    resp.EnsureSuccessStatusCode();
+                    await using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    await using (var dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        await src.CopyToAsync(dst).ConfigureAwait(false);
+                    }
+                    if (new FileInfo(tmpPath).Length > 1_000_000)
+                    {
+                        File.Move(tmpPath, installerPath, overwrite: true);
+                        downloaded = true;
+                        break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lastErr = ex;
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
+            }
+
+            if (!downloaded)
+            {
+                throw new InvalidOperationException($"下载 ViGEmBus 官方安装包失败：{lastErr?.Message ?? "网络异常"}，请检查下载加速线路后重试");
+            }
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = installerPath,
+            UseShellExecute = true
+        });
+
+        return new
+        {
+            ok = true,
+            message = "已启动 ViGEmBus 官方安装向导，安装完成后点击「刷新驱动状态」即可使用虚拟摇杆"
+        };
+    }
+
+    private object OpenHidHideClient()
+    {
+        string[] candidates =
+        [
+            @"C:\Program Files\Nefarius Software Solutions\HidHide\x64\HidHideClient.exe",
+            @"C:\Program Files\Nefarius Software Solutions\HidHide\HidHideClient.exe"
+        ];
+
+        string? exe = candidates.FirstOrDefault(File.Exists);
+        if (!string.IsNullOrWhiteSpace(exe))
+        {
+            Process.Start(new ProcessStartInfo { FileName = exe, UseShellExecute = true });
+            return new { ok = true, message = "已打开 HidHide 配置工具：勾选隐藏实体手柄并在 Applications 放行 HaloDeck.exe" };
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = ViGEmVirtualGamepad.OfficialHidHideReleasesUrl,
+            UseShellExecute = true
+        });
+        return new { ok = true, message = "已打开 HidHide 官方下载页" };
     }
 
     private object BeginRecordGyroTrigger()
@@ -4070,6 +4204,7 @@ public sealed class WebUiBridge : IDisposable
                     mirrorPrefix: mirrorPrefix,
                     progress: progress).ConfigureAwait(false);
 
+                info.CachedPartialBytes = 0;
                 BroadcastEvent("appUpdateProgress", new { version = info.LatestVersion, percent = 100.0, status = "applying" });
 
                 string updaterScript = AppUpdateService.WritePortableUpdaterScript(staged, targetDir, Environment.ProcessId);
@@ -4105,7 +4240,15 @@ public sealed class WebUiBridge : IDisposable
             }
             catch
             {
-                BroadcastEvent("appUpdateProgress", new { version = "", percent = 0.0, status = "idle" });
+                long cachedBytes = _latestUpdateInfo is not null
+                    ? AppUpdateService.GetCachedPartialBytes(_latestUpdateInfo.LatestVersion)
+                    : 0;
+                if (_latestUpdateInfo is not null)
+                {
+                    _latestUpdateInfo.CachedPartialBytes = cachedBytes;
+                }
+                BroadcastEvent("appUpdateProgress", new { version = _latestUpdateInfo?.LatestVersion ?? "", percent = 0.0, status = "idle", cachedPartialBytes = cachedBytes });
+                BroadcastStateSnapshot();
                 throw;
             }
             finally

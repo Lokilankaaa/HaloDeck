@@ -621,13 +621,22 @@
       const modalBtn = document.getElementById("btnModalApplyAppUpdate");
       const modalProg = document.getElementById("appUpdateModalProg");
       if (data.status === "idle") {
-        const latestVer = state.snapshot?.latestUpdate?.latestVersion;
+        if (state.snapshot?.latestUpdate && typeof data.cachedPartialBytes === "number") {
+          state.snapshot.latestUpdate.cachedPartialBytes = data.cachedPartialBytes;
+        }
+        const upd = state.snapshot?.latestUpdate;
+        const latestVer = upd?.latestVersion;
+        const cachedMb = upd?.cachedPartialBytes > 0 ? (upd.cachedPartialBytes / 1048576).toFixed(1) : null;
         if (btn) {
-          btn.textContent = latestVer ? `一键更新 v${latestVer}` : "一键更新";
+          btn.textContent = latestVer
+            ? (cachedMb ? `继续更新 v${latestVer} (已缓存 ${cachedMb} MB)` : `一键更新 v${latestVer}`)
+            : "一键更新";
           btn.disabled = false;
         }
         if (modalBtn) {
-          modalBtn.textContent = latestVer ? `一键更新 v${latestVer}` : "一键更新";
+          modalBtn.textContent = latestVer
+            ? (cachedMb ? `继续下载并更新 v${latestVer} (已缓存 ${cachedMb} MB)` : `一键下载并更新 v${latestVer}`)
+            : "一键更新";
           modalBtn.disabled = false;
         }
         if (modalProg) {
@@ -1968,18 +1977,18 @@
 
     const daemonVer = hw.daemonVersion || 0;
     const hwDriverMissing = hw.serviceRunning && !hw.smuReady;
-    const showSvcAlert = !hw.serviceRunning || hwDriverMissing || daemonVer < 5;
+    const showSvcAlert = !hw.serviceRunning || hwDriverMissing || daemonVer < 7;
     const svcAlertText = !hw.serviceRunning
       ? "当前普通用户态运行（开启硬件服务可免 UAC 直控 8–120W 功耗与双风扇）"
       : hwDriverMissing
         ? (hw.lastError || "PawnIO 内核驱动未就绪，请先安装或启动官方 PawnIO 驱动后重试")
-        : "检测到新版 PawnIO 硬件协议 v5（支持休眠唤醒自动锁功耗），点击右侧可热升级";
+        : "检测到新版 PawnIO 硬件协议 v7（修复休眠/唤醒风扇曲线丢失与 EC 自恢复），点击右侧可热升级";
     const svcAlertHtml = !showSvcAlert ? "" : `
       <div class="bento-svc-strip">
         <span>${esc(svcAlertText)}</span>
         <div style="display:flex;gap:6px;flex-shrink:0;">
           ${hwDriverMissing ? `<button id="btnOpenPawnIo" class="btn btn-sm" data-focusable="true">下载 PawnIO</button>` : ""}
-          <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : "热升级 v5")}</button>
+          <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : "热升级 v7")}</button>
         </div>
       </div>
     `;
@@ -3125,11 +3134,17 @@
       activation = `vk:0x${hex.padStart(2, "0")}`;
     }
     if (!["hold", "hold_pause", "toggle"].includes(triggerBehavior)) triggerBehavior = "hold";
-    const sensX = Math.max(0.1, Math.min(5.0, Number(raw.sensitivityX ?? 1.0) || 1.0));
-    const sensY = Math.max(0.1, Math.min(5.0, Number(raw.sensitivityY ?? sensX) || sensX));
+    let aimOutputTarget = String(raw.aimOutputTarget || "mouse").toLowerCase();
+    if (!["mouse", "right_stick", "left_stick"].includes(aimOutputTarget)) aimOutputTarget = "mouse";
+    const sensX = Math.max(0.1, Math.min(15.0, Number(raw.sensitivityX ?? 1.0) || 1.0));
+    const sensY = Math.max(0.1, Math.min(15.0, Number(raw.sensitivityY ?? sensX) || sensX));
+    const mouseEnabled = mode === "mouse" || mode === "both";
+    const stickEnabled = mouseEnabled && (aimOutputTarget === "right_stick" || aimOutputTarget === "left_stick");
     return {
       mode,
-      mouseEnabled: mode === "mouse" || mode === "both",
+      aimOutputTarget,
+      mouseEnabled,
+      stickEnabled,
       dsuEnabled: mode === "dsu" || mode === "both",
       triggerBehavior,
       activation,
@@ -3137,6 +3152,8 @@
       sensitivityX: sensX,
       sensitivityY: sensY,
       deadzoneDegPerSec: Math.max(0, Math.min(5.0, Number(raw.deadzoneDegPerSec ?? 0.8) || 0)),
+      stickAntiDeadzone: Math.max(0, Math.min(0.45, Number(raw.stickAntiDeadzone ?? 0.15) || 0)),
+      stickPassthrough: raw.stickPassthrough !== false,
       smoothing: Math.max(0, Math.min(0.85, Number(raw.smoothing ?? 0.25) || 0)),
       invertX: !!raw.invertX,
       invertY: !!raw.invertY,
@@ -3146,6 +3163,12 @@
       biasY: Number(raw.biasY || 0),
       biasZ: Number(raw.biasZ || 0)
     };
+  }
+
+  function formatGyroTargetLabel(target) {
+    if (target === "right_stick") return "右摇杆";
+    if (target === "left_stick") return "左摇杆";
+    return "模拟鼠标";
   }
 
   function composeGyroMode(mouseEnabled, dsuEnabled) {
@@ -3221,10 +3244,19 @@
       const listening = !!(live?.dsuListening ?? st?.dsuListening);
       return { text: listening ? "DSU 广播中" : "DSU 待命", live: listening, warn: false };
     }
+    if (gyro.stickEnabled) {
+      const vigemOk = !!(live?.viGEmInstalled ?? st?.viGEmInstalled);
+      if (!vigemOk) {
+        return { text: "缺少 ViGEmBus 驱动", live: false, warn: true };
+      }
+    }
     if (live?.pausedByUiFocus) {
       return { text: "界面聚焦已暂停 · 切回游戏/桌面生效", live: false, warn: true };
     }
     if (live?.mouseOutputActive) {
+      if (gyro.stickEnabled) {
+        return { text: `${formatGyroTargetLabel(gyro.aimOutputTarget)}输出中`, live: true, warn: false };
+      }
       return { text: gyro.triggerBehavior === "toggle" ? "单按已激活" : "体感瞄准激活", live: true, warn: false };
     }
     if (gyro.activation === "always") return { text: "常开输出中", live: true, warn: false };
@@ -3238,9 +3270,15 @@
     const yawEl = document.getElementById("gyroLiveYaw");
     const pitchEl = document.getElementById("gyroLivePitch");
     const rollEl = document.getElementById("gyroLiveRoll");
+    const stickEl = document.getElementById("gyroLiveStick");
     if (yawEl) yawEl.textContent = formatSignedDegPerSec(live.yawDegPerSec);
     if (pitchEl) pitchEl.textContent = formatSignedDegPerSec(live.pitchDegPerSec);
     if (rollEl) rollEl.textContent = formatSignedDegPerSec(live.rollDegPerSec);
+    if (stickEl) {
+      const sxPct = Math.round(((Number(live.stickX) || 0) / 32767) * 100);
+      const syPct = Math.round(((Number(live.stickY) || 0) / 32767) * 100);
+      stickEl.textContent = `${sxPct >= 0 ? "+" : ""}${sxPct}% / ${syPct >= 0 ? "+" : ""}${syPct}%`;
+    }
 
     const gyro = getGyroSettings();
     const actBadge = document.getElementById("gyroLiveActBadge");
@@ -3307,20 +3345,30 @@
 
   function renderGyroConsoleCard(gyro, status, live, gpd, draft) {
     const mouseOn = gyro.mouseEnabled;
+    const stickOn = gyro.stickEnabled;
     const dsuOn = gyro.dsuEnabled;
     const anyOn = mouseOn || dsuOn;
     const sensorBadge = formatGyroSensorBadge(status);
     const ratioPct = Math.round(Math.max(0.4, Math.min(1.6, gyro.sensitivityY / Math.max(0.1, gyro.sensitivityX))) * 100);
     const smoothPct = Math.round(gyro.smoothing * 100);
+    const antiDzPct = Math.round(gyro.stickAntiDeadzone * 100);
     const liveData = live || {};
     const liveState = resolveGyroLiveSummary(gyro, liveData, status);
     const port = status?.dsuPort || gyro.dsuPort || 26760;
     const dsuListening = !!(liveData.dsuListening ?? status?.dsuListening);
     const dsuClients = liveData.dsuClientCount ?? status?.dsuClientCount ?? 0;
     const dsuErr = liveData.dsuError || status?.dsuError || "";
+    const vigemInstalled = !!(liveData.viGEmInstalled ?? status?.viGEmInstalled);
+    const vigemConnected = !!(liveData.viGEmConnected ?? status?.viGEmConnected);
+    const vigemUserIndex = liveData.viGEmUserIndex ?? status?.viGEmUserIndex;
+    const vigemErr = liveData.viGEmError || status?.viGEmError || "";
+    const hidHideInstalled = !!(liveData.hidHideInstalled ?? status?.hidHideInstalled);
     const f17Slot = detectBackButtonF17Slot(gpd, draft);
     const triggerLabel = formatGyroTriggerLabel(gyro.activation);
     const isAlways = gyro.activation === "always";
+    const sensSliderVal = Math.max(0.2, Math.min(10.0, gyro.sensitivityX));
+    const liveStickXPct = Math.round(((Number(liveData.stickX) || 0) / 32767) * 100);
+    const liveStickYPct = Math.round(((Number(liveData.stickY) || 0) / 32767) * 100);
 
     return `
       <div class="hh-card gyro-card ${!anyOn ? "is-off" : "is-on"}">
@@ -3329,14 +3377,14 @@
             <span class="hh-card-title">体感陀螺仪</span>
             <span class="hh-card-badge ${sensorBadge.live ? "live" : ""}">${esc(sensorBadge.text)}</span>
           </div>
-          ${anyOn ? `<span class="cw-row-sub">零驱动直读机身 IMU · 参数实时生效</span>` : ""}
+          ${anyOn ? `<span class="cw-row-sub">直读机身 IMU · 支持鼠标 / 左摇杆 / 右摇杆与 DSU</span>` : ""}
         </div>
 
         <div class="cw-group gyro-toggle-group">
           <div class="cw-row" style="min-height:42px;padding:8px 12px;">
             <div class="cw-row-copy">
-              <span class="cw-row-title">体感模拟鼠标</span>
-              <span class="cw-row-sub">给 PC 游戏用：转动掌机模拟鼠标微调准星，关闭时不占资源</span>
+              <span class="cw-row-title">体感模拟（鼠标 / 左右摇杆）</span>
+              <span class="cw-row-sub">给 PC 游戏用：转动掌机模拟鼠标微调准星，或模拟 Xbox 360 左/右摇杆，关闭时不占资源</span>
             </div>
             ${renderSwitch("swGyroMouse", mouseOn)}
           </div>
@@ -3353,6 +3401,58 @@
           <div class="gyro-expand-body">
             ${mouseOn ? `
               <div class="gyro-row-block">
+                <div class="gyro-target-row">
+                  <div class="gyro-axis-left">
+                    <span class="gyro-mini-label">输出目标</span>
+                    ${renderSegmented("data-gyro-target", [
+                      { value: "mouse", label: "模拟鼠标" },
+                      { value: "right_stick", label: "右摇杆 (视角)" },
+                      { value: "left_stick", label: "左摇杆 (方向)" }
+                    ], gyro.aimOutputTarget, "compact")}
+                  </div>
+                  ${stickOn ? `
+                    <div class="gyro-axis-right">
+                      <span class="hh-card-badge ${vigemConnected ? "live" : (vigemInstalled ? "" : "warn")}">${vigemConnected
+                        ? (vigemUserIndex != null ? `虚拟手柄 P${vigemUserIndex + 1}` : "虚拟手柄已连接")
+                        : (vigemInstalled ? "ViGEmBus 就绪" : "需安装 ViGEmBus")}</span>
+                    </div>
+                  ` : ""}
+                </div>
+
+                ${stickOn ? `
+                  <div class="gyro-stick-driver-box ${vigemInstalled ? "" : "is-warn"}">
+                    ${!vigemInstalled ? `
+                      <div class="gyro-stick-driver-top">
+                        <div>
+                          <span class="cw-row-title">摇杆模拟需要 ViGEmBus 虚拟手柄驱动</span>
+                          <span class="cw-row-sub" style="display:block;">安装官方签名驱动 v1.22.0 后，即可把体感直接映射为标准 Xbox 360 左/右摇杆（赛车方向盘推荐左摇杆 + 横滚 Roll）。</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                          <button id="btnInstallViGEmBus" class="btn btn-sm btn-primary" data-focusable="true" ${state.vigemInstalling ? "disabled" : ""}>${state.vigemInstalling ? "下载安装中..." : "一键下载安装 ViGEmBus"}</button>
+                          <button id="btnRefreshViGEm" class="btn btn-sm" data-focusable="true">刷新状态</button>
+                        </div>
+                      </div>
+                    ` : `
+                      <div class="gyro-stick-driver-top">
+                        <div style="min-width:0;">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="cw-row-title">虚拟手柄输出策略</span>
+                            <span class="hh-card-badge ${hidHideInstalled ? "live" : ""}">${hidHideInstalled ? "HidHide 已安装" : "HidHide 未安装"}</span>
+                            ${vigemErr ? `<span class="hh-card-badge warn">${esc(vigemErr)}</span>` : ""}
+                          </div>
+                          <span class="cw-row-sub" style="display:block;margin-top:2px;">${gyro.stickPassthrough
+                            ? "已融合实体按键与陀螺仪到虚拟 Xbox 360；单手柄游戏建议在 HidHide 隐藏实体手柄并放行 HaloDeck.exe 防双输入"
+                            : "轻量模式：虚拟手柄仅输出陀螺仪摇杆，不重复发送按键（免双按键冲突，适合支持多手柄合并的游戏）"}</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+                          <button id="btnGyroStickPassthrough" class="pill-btn small ${gyro.stickPassthrough ? "active" : ""}" data-focusable="true">融合实体按键</button>
+                          <button id="btnOpenHidHide" class="btn btn-sm" data-focusable="true">${hidHideInstalled ? "打开 HidHide" : "下载 HidHide ↗"}</button>
+                        </div>
+                      </div>
+                    `}
+                  </div>
+                ` : ""}
+
                 <div class="gyro-behavior-row">
                   <div class="gyro-axis-left">
                     <span class="gyro-mini-label">触发方式</span>
@@ -3399,7 +3499,7 @@
                     <span>灵敏度</span>
                     <strong id="gyroSensVal">${gyro.sensitivityX.toFixed(2)}×</strong>
                   </div>
-                  <input id="gyroSensRange" class="hh-range gyro-range" type="range" min="0.2" max="3.5" step="0.05" value="${gyro.sensitivityX.toFixed(2)}" style="--pct:${(((gyro.sensitivityX - 0.2) / 3.3) * 100).toFixed(1)}%;" aria-label="陀螺仪灵敏度" />
+                  <input id="gyroSensRange" class="hh-range gyro-range" type="range" min="0.2" max="10.0" step="0.1" value="${sensSliderVal.toFixed(2)}" style="--pct:${(((sensSliderVal - 0.2) / 9.8) * 100).toFixed(1)}%;" aria-label="陀螺仪灵敏度" />
                 </div>
                 <div class="gyro-slider-cell">
                   <div class="gyro-slider-label">
@@ -3422,6 +3522,15 @@
                   </div>
                   <input id="gyroDeadzoneRange" class="hh-range gyro-range" type="range" min="0" max="4.0" step="0.1" value="${gyro.deadzoneDegPerSec.toFixed(1)}" style="--pct:${((gyro.deadzoneDegPerSec / 4.0) * 100).toFixed(1)}%;" aria-label="陀螺仪防抖死区" />
                 </div>
+                ${stickOn ? `
+                  <div class="gyro-slider-cell gyro-slider-wide">
+                    <div class="gyro-slider-label">
+                      <span>摇杆抗死区（补偿游戏内默认摇杆死区）</span>
+                      <strong id="gyroAntiDzVal">${antiDzPct}%</strong>
+                    </div>
+                    <input id="gyroAntiDzRange" class="hh-range gyro-range" type="range" min="0" max="0.45" step="0.01" value="${gyro.stickAntiDeadzone.toFixed(2)}" style="--pct:${((gyro.stickAntiDeadzone / 0.45) * 100).toFixed(1)}%;" aria-label="摇杆抗死区" />
+                  </div>
+                ` : ""}
               </div>
 
               <div class="gyro-axis-row">
@@ -3465,6 +3574,7 @@
                   <span>偏航 <strong id="gyroLiveYaw">${formatSignedDegPerSec(liveData.yawDegPerSec)}</strong></span>
                   <span>俯仰 <strong id="gyroLivePitch">${formatSignedDegPerSec(liveData.pitchDegPerSec)}</strong></span>
                   <span>横滚 <strong id="gyroLiveRoll">${formatSignedDegPerSec(liveData.rollDegPerSec)}</strong></span>
+                  ${stickOn ? `<span>摇杆 <strong id="gyroLiveStick">${liveStickXPct >= 0 ? "+" : ""}${liveStickXPct}% / ${liveStickYPct >= 0 ? "+" : ""}${liveStickYPct}%</strong></span>` : ""}
                 </div>
               </div>
               <button id="btnGyroCalibrate" class="btn btn-sm btn-primary" data-focusable="true" ${!status?.sensorAvailable || state.gyroCalibrating ? "disabled" : ""}>${state.gyroCalibrating ? "校准中..." : "平放零漂校准"}</button>
@@ -4080,7 +4190,7 @@
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
               <button id="btnCheckAppUpdate" class="btn btn-sm ${hasUpd ? "" : "btn-primary"}" data-focusable="true" ${state.appUpdateChecking ? "disabled" : ""}>${state.appUpdateChecking ? "检查中..." : "立即检查更新"}</button>
-              ${hasUpd && upd.downloadUrl ? `<button id="btnApplyAppUpdate" class="btn btn-sm btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? (prog.status === "applying" ? "正在更新..." : `下载中 ${Math.round(prog.percent || 0)}%`) : `一键更新 v${esc(upd.latestVersion)}`}</button>` : ""}
+              ${hasUpd && upd.downloadUrl ? `<button id="btnApplyAppUpdate" class="btn btn-sm btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? (prog.status === "applying" ? "正在更新..." : `下载中 ${Math.round(prog.percent || 0)}%`) : (upd.cachedPartialBytes > 0 ? `继续更新 v${esc(upd.latestVersion)} (已缓存 ${(upd.cachedPartialBytes / 1048576).toFixed(1)} MB)` : `一键更新 v${esc(upd.latestVersion)}`)}</button>` : ""}
               ${hasUpd && upd.htmlUrl ? `<button id="btnOpenUpdateNotes" class="btn btn-sm" data-focusable="true">更新日志 ↗</button>` : ""}
             </div>
           </div>
@@ -4465,9 +4575,11 @@
                   ${renderSegmented("data-game-perf-gyro", [
                     { value: "", label: "跟随全局" },
                     { value: "off", label: "关闭" },
-                    { value: "mouse", label: "体感模拟鼠标" },
-                    { value: "dsu", label: "仅 DSU 服务" },
-                    { value: "both", label: "模拟鼠标 + DSU" }
+                    { value: "mouse", label: "模拟鼠标" },
+                    { value: "right_stick", label: "右摇杆" },
+                    { value: "left_stick", label: "左摇杆" },
+                    { value: "dsu", label: "仅 DSU" },
+                    { value: "both", label: "鼠标 + DSU" }
                   ], String(gamePerf.gyroModeOverride || ""), "compact")}
                 </div>
               </div>
@@ -5270,11 +5382,15 @@
               const gStatus = snap.gyroStatus || {};
               const gLive = state.gyroLive || {};
               const mouseOn = gyro.mouseEnabled;
+              const stickOn = gyro.stickEnabled;
               const dsuOn = gyro.dsuEnabled;
               const sensorBadge = formatGyroSensorBadge(gStatus);
               const qamDsuPort = gLive.dsuPort || gStatus.dsuPort || gyro.dsuPort || 26760;
               const qamDsuListen = !!(gLive.dsuListening ?? gStatus.dsuListening);
               const qamDsuClients = gLive.dsuClientCount ?? gStatus.dsuClientCount ?? 0;
+              const qamVigemOk = !!(gLive.viGEmInstalled ?? gStatus.viGEmInstalled);
+              const qamSensVal = Math.max(0.2, Math.min(10.0, gyro.sensitivityX));
+              const qamAntiDzPct = Math.round(gyro.stickAntiDeadzone * 100);
               const f17Slot = detectBackButtonF17Slot(gpd, draft);
               const qamTriggerLabel = formatGyroTriggerLabel(gyro.activation);
               const qamBehaviorLabel = formatGyroBehaviorLabel(gyro.triggerBehavior, true);
@@ -5288,16 +5404,37 @@
               return `
                 <div class="qam-gyro-block">
                   <div class="cw-row qam-compact-row">
-                    <span class="cw-row-title">体感模拟鼠标</span>
+                    <span class="cw-row-title">体感模拟 (鼠标/摇杆)</span>
                     ${renderSwitch("swQamGyroMouse", mouseOn)}
                   </div>
                   ${mouseOn ? `
                     <div class="qam-gyro-expand">
+                      ${renderSegmented("data-gyro-target", [
+                        { value: "mouse", label: "鼠标" },
+                        { value: "right_stick", label: "右摇杆" },
+                        { value: "left_stick", label: "左摇杆" }
+                      ], gyro.aimOutputTarget, "compact full")}
+                      ${stickOn && !qamVigemOk ? `
+                        <div class="qam-gyro-foot" style="margin-top:2px;">
+                          <span class="hh-card-badge warn">需 ViGEmBus 驱动</span>
+                          <div style="display:flex;gap:4px;">
+                            <button id="btnInstallViGEmBus" class="btn btn-sm btn-primary" data-focusable="true" ${state.vigemInstalling ? "disabled" : ""}>${state.vigemInstalling ? "安装中..." : "一键安装"}</button>
+                            <button id="btnRefreshViGEm" class="btn btn-sm" data-focusable="true">刷新</button>
+                          </div>
+                        </div>
+                      ` : ""}
                       <div class="qam-gyro-slider-row">
                         <span class="qam-gyro-label">灵敏度</span>
-                        <input id="gyroSensRange" class="hh-range gyro-range" type="range" min="0.2" max="3.5" step="0.05" value="${gyro.sensitivityX.toFixed(2)}" style="--pct:${(((gyro.sensitivityX - 0.2) / 3.3) * 100).toFixed(1)}%;flex:1;" aria-label="陀螺仪灵敏度" />
+                        <input id="gyroSensRange" class="hh-range gyro-range" type="range" min="0.2" max="10.0" step="0.1" value="${qamSensVal.toFixed(2)}" style="--pct:${(((qamSensVal - 0.2) / 9.8) * 100).toFixed(1)}%;flex:1;" aria-label="陀螺仪灵敏度" />
                         <strong id="gyroSensVal" class="qam-gyro-val">${gyro.sensitivityX.toFixed(2)}×</strong>
                       </div>
+                      ${stickOn ? `
+                        <div class="qam-gyro-slider-row">
+                          <span class="qam-gyro-label">抗死区</span>
+                          <input id="gyroAntiDzRange" class="hh-range gyro-range" type="range" min="0" max="0.45" step="0.01" value="${gyro.stickAntiDeadzone.toFixed(2)}" style="--pct:${((gyro.stickAntiDeadzone / 0.45) * 100).toFixed(1)}%;flex:1;" aria-label="摇杆抗死区" />
+                          <strong id="gyroAntiDzVal" class="qam-gyro-val">${qamAntiDzPct}%</strong>
+                        </div>
+                      ` : ""}
                       <div class="qam-gyro-trigger-meta">
                         <span class="qam-gyro-label">触发：<strong style="color:var(--text-primary);">${esc(qamTriggerLabel)}</strong></span>
                         <div style="display:flex;align-items:center;gap:4px;">
@@ -7751,7 +7888,8 @@
       const cur = getGyroSettings();
       const nextMouse = !cur.mouseEnabled;
       const mode = composeGyroMode(nextMouse, cur.dsuEnabled);
-      await commitGyroPatch({ mouseEnabled: nextMouse, mode }, false, nextMouse ? "已开启体感模拟鼠标" : "已关闭体感模拟鼠标");
+      const label = formatGyroTargetLabel(cur.aimOutputTarget);
+      await commitGyroPatch({ mouseEnabled: nextMouse, mode }, false, nextMouse ? `已开启体感模拟（${label}）` : "已关闭体感模拟");
       syncGyroLivePolling();
     };
     const toggleGyroDsu = async () => {
@@ -7765,6 +7903,50 @@
     document.getElementById("swQamGyroMouse")?.addEventListener("click", toggleGyroMouse);
     document.getElementById("swGyroDsu")?.addEventListener("click", toggleGyroDsu);
     document.getElementById("swQamGyroDsu")?.addEventListener("click", toggleGyroDsu);
+
+    document.querySelectorAll("[data-gyro-target]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const target = el.dataset.gyroTarget || "mouse";
+        commitGyroPatch({ aimOutputTarget: target }, false, `体感输出目标已切换为：${formatGyroTargetLabel(target)}`);
+      });
+    });
+    document.getElementById("btnGyroStickPassthrough")?.addEventListener("click", () => {
+      const next = !getGyroSettings().stickPassthrough;
+      commitGyroPatch({ stickPassthrough: next }, false, next ? "已开启虚拟手柄融合实体按键" : "已切换为轻量仅输出摇杆模式");
+    });
+    document.getElementById("btnInstallViGEmBus")?.addEventListener("click", async () => {
+      if (state.vigemInstalling) return;
+      state.vigemInstalling = true;
+      render();
+      showToast("正在下载官方 ViGEmBus v1.22.0 虚拟手柄驱动...", "info");
+      try {
+        const res = await rpc("installViGEmBus");
+        showToast(res?.message || "已启动 ViGEmBus 安装向导", "success");
+      } catch (err) {
+        showToast(err.message || "下载 ViGEmBus 驱动失败", "error");
+      } finally {
+        state.vigemInstalling = false;
+        render();
+      }
+    });
+    document.getElementById("btnRefreshViGEm")?.addEventListener("click", async () => {
+      try {
+        const res = await rpc("refreshViGEmStatus");
+        if (res?.gyroStatus && state.snapshot) state.snapshot.gyroStatus = res.gyroStatus;
+        showToast(res?.message || "已刷新驱动状态", res?.gyroStatus?.viGEmInstalled ? "success" : "warn");
+        render();
+      } catch (err) {
+        showToast(err.message || "刷新驱动状态失败", "error");
+      }
+    });
+    document.getElementById("btnOpenHidHide")?.addEventListener("click", async () => {
+      try {
+        const res = await rpc("openHidHideClient");
+        showToast(res?.message || "已打开 HidHide", "info");
+      } catch (err) {
+        showToast(err.message || "打开 HidHide 失败", "error");
+      }
+    });
 
     document.querySelectorAll("[data-gyro-behavior]").forEach((el) => {
       el.addEventListener("click", () => commitGyroPatch({ triggerBehavior: el.dataset.gyroBehavior || "hold" }, false));
@@ -7856,8 +8038,8 @@
       (v) => {
         const cur = getGyroSettings();
         const ratio = cur.sensitivityY / Math.max(0.1, cur.sensitivityX);
-        const sx = Math.max(0.2, Math.min(3.5, Math.round(v * 20) / 20));
-        const sy = Math.max(0.1, Math.min(5.0, Math.round(sx * ratio * 100) / 100));
+        const sx = Math.max(0.2, Math.min(10.0, Math.round(v * 20) / 20));
+        const sy = Math.max(0.1, Math.min(15.0, Math.round(sx * ratio * 100) / 100));
         return { sensitivityX: sx, sensitivityY: sy };
       },
       (v) => {
@@ -7870,7 +8052,7 @@
       (v) => {
         const cur = getGyroSettings();
         const ratio = Math.max(0.4, Math.min(1.6, v));
-        const sy = Math.max(0.1, Math.min(5.0, Math.round(cur.sensitivityX * ratio * 100) / 100));
+        const sy = Math.max(0.1, Math.min(15.0, Math.round(cur.sensitivityX * ratio * 100) / 100));
         return { sensitivityY: sy };
       },
       (v) => {
@@ -7892,6 +8074,14 @@
       (v) => {
         const valEl = document.getElementById("gyroDeadzoneVal");
         if (valEl) valEl.textContent = `${v.toFixed(1)} °/s`;
+      }
+    );
+    wireGyroRange(
+      "gyroAntiDzRange",
+      (v) => ({ stickAntiDeadzone: Math.max(0, Math.min(0.45, Math.round(v * 100) / 100)) }),
+      (v) => {
+        const valEl = document.getElementById("gyroAntiDzVal");
+        if (valEl) valEl.textContent = `${Math.round(v * 100)}%`;
       }
     );
 
@@ -9545,7 +9735,8 @@
     const includePre = !!state.appUpdateIncludePrerelease;
 
     title.textContent = "HaloDeck 在线检查与自我更新";
-    sub.textContent = `当前版本 v${curVer} · GitHub Releases 安全更新通道（支持镜像加速与 SHA-256 校验）`;
+    sub.textContent = `当前版本 v${curVer} · GitHub Releases 安全更新通道（支持断点续传、镜像加速与 SHA-256 校验）`;
+    const cachedMb = upd?.cachedPartialBytes > 0 ? (upd.cachedPartialBytes / 1048576).toFixed(1) : null;
 
     body.innerHTML = `
       <div class="update-modal-layout">
@@ -9572,7 +9763,7 @@
 
         <div class="update-modal-footer">
           <button id="btnModalCheckAppUpdate" class="btn" data-focusable="true" ${state.appUpdateChecking ? "disabled" : ""}>${state.appUpdateChecking ? "检查中..." : "立即检查更新"}</button>
-          ${hasUpd && upd.downloadUrl ? `<button id="btnModalApplyAppUpdate" class="btn btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? "更新中..." : `一键下载并更新 v${esc(upd.latestVersion)}`}</button>` : ""}
+          ${hasUpd && upd.downloadUrl ? `<button id="btnModalApplyAppUpdate" class="btn btn-primary" data-focusable="true" ${prog ? "disabled" : ""}>${prog ? "更新中..." : (cachedMb ? `继续下载并更新 v${esc(upd.latestVersion)} (已缓存 ${cachedMb} MB)` : `一键下载并更新 v${esc(upd.latestVersion)}`)}</button>` : ""}
           <button id="btnModalOpenReleases" class="btn" data-focusable="true">前往 Release 页面 ↗</button>
         </div>
       </div>

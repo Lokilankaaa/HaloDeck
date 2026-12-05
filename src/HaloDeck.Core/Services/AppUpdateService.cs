@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using HaloDeck.Core.Config;
 using HaloDeck.Core.Plugins;
 
 namespace HaloDeck.Core.Services;
@@ -20,6 +21,7 @@ public sealed class AppUpdateInfo
     public string DownloadUrl { get; set; } = string.Empty;
     public string Sha256Url { get; set; } = string.Empty;
     public long AssetSizeBytes { get; set; }
+    public long CachedPartialBytes { get; set; }
     public bool IsPrerelease { get; set; }
     public bool HasUpdate { get; set; }
     public string PublishedAt { get; set; } = string.Empty;
@@ -65,10 +67,55 @@ public sealed class AppUpdateService : IDisposable
         }
         else
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
-            string ver = typeof(AppUpdateService).Assembly.GetName().Version?.ToString(3) ?? "0.6.2";
+            // Never set a short total HttpClient.Timeout that kills large ~80 MB downloads on slow connections;
+            // metadata requests use a 25s linked CTS and streaming downloads use a per-read stall timeout.
+            _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+            string ver = typeof(AppUpdateService).Assembly.GetName().Version?.ToString(3) ?? "0.6.8";
             _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("HaloDeck", ver));
             _ownsHttp = true;
+        }
+    }
+
+    private static CancellationTokenSource CreateTimedCts(CancellationToken outer, int seconds)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(outer);
+        cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, seconds)));
+        return cts;
+    }
+
+    public static string ResolveUpdateCacheDirectory(string? customCacheDir = null)
+    {
+        string dir = string.IsNullOrWhiteSpace(customCacheDir)
+            ? Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "updates")
+            : customCacheDir;
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static string SanitizeVersionFileToken(string? version)
+    {
+        string norm = NormalizeVersionTag(version);
+        var sb = new StringBuilder(norm.Length);
+        foreach (char c in norm)
+        {
+            sb.Append(char.IsLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_');
+        }
+        return sb.Length > 0 ? sb.ToString() : "latest";
+    }
+
+    public static long GetCachedPartialBytes(string version, string? customCacheDir = null)
+    {
+        try
+        {
+            string dir = string.IsNullOrWhiteSpace(customCacheDir)
+                ? Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "updates")
+                : customCacheDir;
+            string partPath = Path.Combine(dir, $"HaloDeck-{SanitizeVersionFileToken(version)}.zip.part");
+            return File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+        }
+        catch
+        {
+            return 0;
         }
     }
 
@@ -87,14 +134,16 @@ public sealed class AppUpdateService : IDisposable
         {
             try
             {
-                string xml = await _http.GetStringAsync(atomUrl, ct).ConfigureAwait(false);
+                using var metaCts = CreateTimedCts(ct, 20);
+                string xml = await _http.GetStringAsync(atomUrl, metaCts.Token).ConfigureAwait(false);
                 var fromAtom = ParseReleasesAtomFeed(xml, normalizedCurrent, includePrerelease);
                 if (fromAtom is not null)
                 {
+                    fromAtom.CachedPartialBytes = GetCachedPartialBytes(fromAtom.LatestVersion);
                     return fromAtom;
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 errors.Add($"Atom({ex.Message})");
@@ -106,17 +155,20 @@ public sealed class AppUpdateService : IDisposable
         {
             try
             {
+                using var metaCts = CreateTimedCts(ct, 20);
                 using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseWebUrl);
-                using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, metaCts.Token).ConfigureAwait(false);
                 string finalUrl = resp.RequestMessage?.RequestUri?.AbsoluteUri ?? string.Empty;
                 var m = TagInUrlRegex.Match(finalUrl);
                 if (resp.IsSuccessStatusCode && m.Success)
                 {
                     string tag = Uri.UnescapeDataString(m.Groups["tag"].Value);
-                    return BuildInfoFromTag(normalizedCurrent, tag, $"HaloDeck {tag}", "", finalUrl, "", IsPrereleaseTag(tag));
+                    var info = BuildInfoFromTag(normalizedCurrent, tag, $"HaloDeck {tag}", "", finalUrl, "", IsPrereleaseTag(tag));
+                    info.CachedPartialBytes = GetCachedPartialBytes(info.LatestVersion);
+                    return info;
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 errors.Add($"Redirect({ex.Message})");
@@ -126,9 +178,12 @@ public sealed class AppUpdateService : IDisposable
         // 3. Final fallback: GitHub REST API (may be rate-limited 403 on shared exit IPs).
         try
         {
-            return await CheckViaGitHubRestApiAsync(normalizedCurrent, includePrerelease, ct).ConfigureAwait(false);
+            using var metaCts = CreateTimedCts(ct, 20);
+            var apiInfo = await CheckViaGitHubRestApiAsync(normalizedCurrent, includePrerelease, metaCts.Token).ConfigureAwait(false);
+            apiInfo.CachedPartialBytes = GetCachedPartialBytes(apiInfo.LatestVersion);
+            return apiInfo;
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             errors.Add($"API({ex.Message})");
@@ -345,11 +400,22 @@ public sealed class AppUpdateService : IDisposable
         };
     }
 
+    private sealed class UpdateDownloadMeta
+    {
+        public string Version { get; set; } = string.Empty;
+        public string ExpectedSha256 { get; set; } = string.Empty;
+        public long TotalBytes { get; set; }
+        public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    }
+
     public async Task<StagedAppUpdate> DownloadAndStageUpdateAsync(
         AppUpdateInfo info,
         string? mirrorPrefix = null,
         IProgress<double>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? downloadCacheDir = null,
+        int stallTimeoutSeconds = 20,
+        int maxRetriesPerUrl = 3)
     {
         if (info is null || !PluginRegistryClient.IsAllowedHttpsUrl(info.DownloadUrl))
         {
@@ -362,76 +428,258 @@ public sealed class AppUpdateService : IDisposable
             expectedSha256 = await TryFetchExpectedSha256Async(info.Sha256Url, mirrorPrefix, ct).ConfigureAwait(false);
         }
 
+        string cacheDir = ResolveUpdateCacheDirectory(downloadCacheDir);
+        string verToken = SanitizeVersionFileToken(info.LatestVersion);
+        string partPath = Path.Combine(cacheDir, $"HaloDeck-{verToken}.zip.part");
+        string metaPath = Path.Combine(cacheDir, $"HaloDeck-{verToken}.zip.meta.json");
+        CleanupOldPartialCaches(cacheDir, verToken);
+
+        // Invalidate existing .part if its recorded SHA-256 mismatches the newly fetched SHA-256
+        var existingMeta = TryReadDownloadMeta(metaPath);
+        if (!string.IsNullOrWhiteSpace(expectedSha256) &&
+            existingMeta is not null &&
+            !string.IsNullOrWhiteSpace(existingMeta.ExpectedSha256) &&
+            !string.Equals(existingMeta.ExpectedSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            TryDeleteFileQuiet(partPath);
+            TryDeleteFileQuiet(metaPath);
+            existingMeta = null;
+        }
+
         string stageRoot = Path.Combine(Path.GetTempPath(), $"HaloDeck_Update_{Guid.NewGuid():N}");
-        string zipPath = Path.Combine(stageRoot, "HaloDeck-win-x64-portable.zip");
         string payloadDir = Path.Combine(stageRoot, "payload");
         Directory.CreateDirectory(stageRoot);
 
         try
         {
-            var candidates = PluginRegistryClient.BuildDownloadCandidateUrls(info.DownloadUrl, mirrorPrefix);
-            Exception? lastErr = null;
             bool downloaded = false;
 
-            foreach (string url in candidates)
+            // Instant cache hit: if a completed .part already matches SHA-256, skip network entirely!
+            if (!string.IsNullOrWhiteSpace(expectedSha256) && File.Exists(partPath) && new FileInfo(partPath).Length > 0)
             {
                 try
                 {
-                    using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                    resp.EnsureSuccessStatusCode();
+                    PluginRegistryClient.VerifySha256(partPath, expectedSha256);
+                    progress?.Report(100.0);
+                    downloaded = true;
+                }
+                catch
+                {
+                    // Partial or incomplete file — keep .part for HTTP Range resume!
+                }
+            }
 
-                    long? contentLen = resp.Content.Headers.ContentLength;
-                    if (contentLen is > MaxUpdateZipBytes)
-                    {
-                        throw new InvalidOperationException("更新包体积超过安全上限");
-                    }
+            Exception? lastErr = null;
+            if (!downloaded)
+            {
+                var candidates = PluginRegistryClient.BuildDownloadCandidateUrls(info.DownloadUrl, mirrorPrefix);
+                int attemptsPerCandidate = Math.Clamp(maxRetriesPerUrl, 1, 5);
+                int readStallSec = Math.Clamp(stallTimeoutSeconds, 5, 120);
 
-                    await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-                    await using (var dst = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                foreach (string url in candidates)
+                {
+                    if (downloaded) break;
+
+                    for (int attempt = 1; attempt <= attemptsPerCandidate; attempt++)
                     {
-                        byte[] buf = new byte[81920];
-                        long total = 0;
-                        int read;
-                        while ((read = await src.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
+                        ct.ThrowIfCancellationRequested();
+                        try
                         {
-                            total += read;
-                            if (total > MaxUpdateZipBytes)
+                            long existingBytes = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+                            if (existingBytes > MaxUpdateZipBytes)
                             {
-                                throw new InvalidOperationException("更新包下载体积超过安全上限");
+                                TryDeleteFileQuiet(partPath);
+                                existingBytes = 0;
                             }
-                            await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
-                            if (contentLen is > 0)
+
+                            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                            if (existingBytes > 0)
                             {
-                                progress?.Report(Math.Clamp((double)total / contentLen.Value * 100.0, 0, 100));
+                                req.Headers.Range = new RangeHeaderValue(existingBytes, null);
+                            }
+
+                            using var headerCts = CreateTimedCts(ct, Math.Max(20, readStallSec));
+                            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token).ConfigureAwait(false);
+
+                            // Handle 416 Range Not Satisfiable (either already complete or stale/corrupt .part)
+                            if (resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                            {
+                                long? serverTotal = resp.Content.Headers.ContentRange?.Length;
+                                if (serverTotal is > 0 && existingBytes == serverTotal.Value)
+                                {
+                                    if (!string.IsNullOrWhiteSpace(expectedSha256))
+                                    {
+                                        try
+                                        {
+                                            PluginRegistryClient.VerifySha256(partPath, expectedSha256);
+                                        }
+                                        catch
+                                        {
+                                            TryDeleteFileQuiet(partPath);
+                                            TryDeleteFileQuiet(metaPath);
+                                            throw;
+                                        }
+                                    }
+                                    progress?.Report(100.0);
+                                    downloaded = true;
+                                    break;
+                                }
+
+                                // Oversized/invalid partial file — wipe and restart from 0
+                                TryDeleteFileQuiet(partPath);
+                                TryDeleteFileQuiet(metaPath);
+                                continue;
+                            }
+
+                            resp.EnsureSuccessStatusCode();
+
+                            bool resuming = resp.StatusCode == HttpStatusCode.PartialContent && existingBytes > 0;
+                            long startOffset = 0;
+                            long? totalExpected = null;
+
+                            if (resuming)
+                            {
+                                var cr = resp.Content.Headers.ContentRange;
+                                if (cr?.From is not null && cr.From.Value != existingBytes)
+                                {
+                                    // Server returned unexpected byte offset; restart cleanly from 0
+                                    resuming = false;
+                                }
+                                else
+                                {
+                                    startOffset = existingBytes;
+                                    totalExpected = cr?.Length ?? (resp.Content.Headers.ContentLength.HasValue
+                                        ? existingBytes + resp.Content.Headers.ContentLength.Value
+                                        : (existingMeta?.TotalBytes > 0 ? existingMeta.TotalBytes : null));
+                                }
+                            }
+
+                            if (!resuming)
+                            {
+                                startOffset = 0;
+                                totalExpected = resp.Content.Headers.ContentLength;
+                            }
+
+                            if (totalExpected is > MaxUpdateZipBytes)
+                            {
+                                throw new InvalidOperationException("更新包体积超过安全上限");
+                            }
+
+                            TryWriteDownloadMeta(metaPath, new UpdateDownloadMeta
+                            {
+                                Version = info.LatestVersion,
+                                ExpectedSha256 = expectedSha256 ?? string.Empty,
+                                TotalBytes = totalExpected ?? 0,
+                                UpdatedAtUtc = DateTimeOffset.UtcNow
+                            });
+
+                            if (startOffset > 0 && totalExpected is > 0)
+                            {
+                                progress?.Report(Math.Clamp((double)startOffset / totalExpected.Value * 100.0, 0, 99.9));
+                            }
+
+                            long total = startOffset;
+                            await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                            await using (var dst = new FileStream(
+                                partPath,
+                                resuming ? FileMode.Append : FileMode.Create,
+                                FileAccess.Write,
+                                FileShare.None,
+                                81920,
+                                useAsync: true))
+                            {
+                                byte[] buf = new byte[81920];
+                                long unflushed = 0;
+                                while (true)
+                                {
+                                    using var stallCts = CreateTimedCts(ct, readStallSec);
+                                    int read;
+                                    try
+                                    {
+                                        read = await src.ReadAsync(buf.AsMemory(0, buf.Length), stallCts.Token).ConfigureAwait(false);
+                                    }
+                                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                                    {
+                                        await dst.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                                        throw new TimeoutException($"下载流连续 {readStallSec} 秒无数据响应（已保存断点）");
+                                    }
+
+                                    if (read <= 0) break;
+
+                                    total += read;
+                                    unflushed += read;
+                                    if (total > MaxUpdateZipBytes)
+                                    {
+                                        throw new InvalidOperationException("更新包下载体积超过安全上限");
+                                    }
+
+                                    await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
+                                    if (unflushed >= 1024 * 1024)
+                                    {
+                                        await dst.FlushAsync(ct).ConfigureAwait(false);
+                                        unflushed = 0;
+                                    }
+
+                                    if (totalExpected is > 0)
+                                    {
+                                        progress?.Report(Math.Clamp((double)total / totalExpected.Value * 100.0, 0, 100));
+                                    }
+                                }
+                                await dst.FlushAsync(ct).ConfigureAwait(false);
+                            }
+
+                            if (totalExpected is > 0 && total < totalExpected.Value)
+                            {
+                                throw new IOException($"连接提前断开（已接收 {total}/{totalExpected.Value} 字节，准备断点续传）");
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(expectedSha256))
+                            {
+                                try
+                                {
+                                    PluginRegistryClient.VerifySha256(partPath, expectedSha256);
+                                }
+                                catch
+                                {
+                                    // Hash mismatch means corrupt/wrong payload — discard .part before trying next candidate
+                                    TryDeleteFileQuiet(partPath);
+                                    TryDeleteFileQuiet(metaPath);
+                                    throw;
+                                }
+                            }
+
+                            progress?.Report(100.0);
+                            downloaded = true;
+                            break;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            lastErr = ex;
+                            // Preserve .part on disk for instant HTTP Range resume on the next retry or mirror!
+                            if (attempt < attemptsPerCandidate)
+                            {
+                                int delayMs = attempt == 1 ? 650 : 1500;
+                                await Task.Delay(delayMs, ct).ConfigureAwait(false);
                             }
                         }
                     }
-
-                    if (!string.IsNullOrWhiteSpace(expectedSha256))
-                    {
-                        PluginRegistryClient.VerifySha256(zipPath, expectedSha256);
-                    }
-
-                    downloaded = true;
-                    break;
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    lastErr = ex;
-                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                 }
             }
 
             if (!downloaded)
             {
-                throw new InvalidOperationException($"更新包下载失败：{lastErr?.Message ?? "网络异常"}", lastErr);
+                long savedBytes = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+                string resumeHint = savedBytes > 0
+                    ? $"（已在本地保留 {savedBytes / (1024.0 * 1024.0):F1} MB 断点进度，再次点击更新将自动续传）"
+                    : string.Empty;
+                throw new InvalidOperationException($"更新包下载中断{resumeHint}：{lastErr?.Message ?? "网络异常"}", lastErr);
             }
 
-            ExtractZipSafely(zipPath, payloadDir);
+            ExtractZipSafely(partPath, payloadDir);
             string exePath = Path.Combine(payloadDir, "HaloDeck.exe");
             if (!File.Exists(exePath))
             {
@@ -452,7 +700,8 @@ public sealed class AppUpdateService : IDisposable
                 throw new InvalidOperationException("更新包结构异常：解压后未找到 HaloDeck.exe");
             }
 
-            try { File.Delete(zipPath); } catch { }
+            TryDeleteFileQuiet(partPath);
+            TryDeleteFileQuiet(metaPath);
             return new StagedAppUpdate
             {
                 StageRoot = stageRoot,
@@ -466,6 +715,50 @@ public sealed class AppUpdateService : IDisposable
             try { if (Directory.Exists(stageRoot)) Directory.Delete(stageRoot, true); } catch { }
             throw;
         }
+    }
+
+    private static void CleanupOldPartialCaches(string cacheDir, string keepVersionToken)
+    {
+        try
+        {
+            string keepPrefix = $"HaloDeck-{keepVersionToken}.zip.";
+            foreach (string f in Directory.EnumerateFiles(cacheDir, "HaloDeck-*.zip.*"))
+            {
+                string name = Path.GetFileName(f);
+                if (!name.StartsWith(keepPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFileQuiet(f);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static UpdateDownloadMeta? TryReadDownloadMeta(string metaPath)
+    {
+        try
+        {
+            if (!File.Exists(metaPath)) return null;
+            return JsonSerializer.Deserialize<UpdateDownloadMeta>(File.ReadAllText(metaPath, Encoding.UTF8));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void TryWriteDownloadMeta(string metaPath, UpdateDownloadMeta meta)
+    {
+        try
+        {
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta), Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    private static void TryDeleteFileQuiet(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 
     public static string WritePortableUpdaterScript(
@@ -778,7 +1071,8 @@ public sealed class AppUpdateService : IDisposable
         {
             try
             {
-                string text = await _http.GetStringAsync(url, ct).ConfigureAwait(false);
+                using var metaCts = CreateTimedCts(ct, 15);
+                string text = await _http.GetStringAsync(url, metaCts.Token).ConfigureAwait(false);
                 var m = Sha256HexRegex.Match(text);
                 if (m.Success) return m.Value.ToLowerInvariant();
             }

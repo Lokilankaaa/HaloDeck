@@ -28,12 +28,15 @@ public sealed class GamePerformanceProfile
 public sealed class GyroSettings
 {
     public string Mode { get; set; } = "off";               // "off" | "mouse" | "dsu" | "both"
+    public string AimOutputTarget { get; set; } = "mouse";  // "mouse" | "right_stick" | "left_stick"
     public string TriggerBehavior { get; set; } = "hold";   // "hold" | "hold_pause" | "toggle"
     public string Activation { get; set; } = "lt";          // "always" | XInput tokens ("lt","rt","lb","rb","ls","rs","a","b","x","y","start","back","dpad_*") | "vk:0xXX"
     public string HorizontalAxis { get; set; } = "yaw";     // "yaw" | "roll" | "combined"
-    public double SensitivityX { get; set; } = 1.0;         // 0.1 ~ 5.0
-    public double SensitivityY { get; set; } = 1.0;         // 0.1 ~ 5.0
+    public double SensitivityX { get; set; } = 1.0;         // 0.1 ~ 15.0
+    public double SensitivityY { get; set; } = 1.0;         // 0.1 ~ 15.0
     public double DeadzoneDegPerSec { get; set; } = 0.8;    // 0.0 ~ 5.0 °/s
+    public double StickAntiDeadzone { get; set; } = 0.15;   // 0.0 ~ 0.45 (lifts small gyro tilts past in-game stick deadzone)
+    public bool StickPassthrough { get; set; } = true;      // Mirror physical pad buttons/sticks + gyro offset on virtual Xbox 360
     public double Smoothing { get; set; } = 0.25;           // 0.0 ~ 0.85
     public bool InvertX { get; set; } = false;
     public bool InvertY { get; set; } = false;
@@ -45,6 +48,9 @@ public sealed class GyroSettings
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool MouseEnabled => Mode is "mouse" or "both";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool StickEnabled => MouseEnabled && AimOutputTarget is "right_stick" or "left_stick";
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool DsuEnabled => Mode is "dsu" or "both";
