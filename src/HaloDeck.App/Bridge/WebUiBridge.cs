@@ -232,6 +232,20 @@ public sealed class WebUiBridge : IDisposable
         _xinputIsolator.RestoreAll();
     }
 
+    public void NotifySystemPowerSuspend(string source)
+    {
+        if (IsVerifyOrCaptureCliRun)
+        {
+            return;
+        }
+
+        try
+        {
+            _systemControl.HardwareClient.NotifyPowerState("suspend", source);
+        }
+        catch { }
+    }
+
     public void NotifySystemPowerResume(string source)
     {
         if (IsVerifyOrCaptureCliRun)
@@ -242,11 +256,23 @@ public sealed class WebUiBridge : IDisposable
         _tdpReconciler.NotifyPowerResume(DateTime.UtcNow, source);
         _systemControl.InvalidatePowerSchemeCache();
         _lastFanCurvePushUtc = DateTime.MinValue;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _systemControl.HardwareClient.NotifyPowerState("resume", source);
+            }
+            catch { }
+        });
     }
 
     private void OnSystemPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume)
+        if (e.Mode == PowerModes.Suspend)
+        {
+            NotifySystemPowerSuspend("SystemEvents.Suspend");
+        }
+        else if (e.Mode == PowerModes.Resume)
         {
             NotifySystemPowerResume("SystemEvents.Resume");
         }
@@ -511,15 +537,15 @@ public sealed class WebUiBridge : IDisposable
             if (_settings.FanMode is "curve" or "silent" or "balanced")
             {
                 bool modeMismatch = !string.Equals(sys.HardwareService.FanMode, "curve", StringComparison.OrdinalIgnoreCase);
-                if (peakTemp > 0 &&
-                    (modeMismatch ||
-                     (DateTime.UtcNow - _lastFanCurvePushUtc) >= TimeSpan.FromSeconds(3.5) ||
-                     Math.Abs(peakTemp - _lastFanCurveTempC) >= 2))
+                bool periodicDue = (DateTime.UtcNow - _lastFanCurvePushUtc) >= TimeSpan.FromSeconds(3.5);
+                bool tempChanged = peakTemp > 0 && Math.Abs(peakTemp - _lastFanCurveTempC) >= 2;
+                if (modeMismatch || periodicDue || tempChanged)
                 {
+                    int safeTemp = peakTemp > 0 ? peakTemp : (_lastFanCurveTempC > 0 ? _lastFanCurveTempC : 48);
                     var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
-                    _systemControl.HardwareClient.SetFan("curve", _settings.ManualFanPercent, peakTemp, activeCurve.Points);
+                    _systemControl.HardwareClient.SetFan("curve", _settings.ManualFanPercent, safeTemp, activeCurve.Points);
                     _lastFanCurvePushUtc = DateTime.UtcNow;
-                    _lastFanCurveTempC = peakTemp;
+                    _lastFanCurveTempC = safeTemp;
                 }
             }
             else if (_settings.FanMode == "manual")

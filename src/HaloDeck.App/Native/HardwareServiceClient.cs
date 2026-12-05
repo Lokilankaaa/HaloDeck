@@ -134,6 +134,17 @@ public sealed class HardwareServiceClient
         return (res.Ok, res.Error, _cachedStatus);
     }
 
+    public bool NotifyPowerState(string state, string source)
+    {
+        if (!_cachedStatus.ServiceRunning) return false;
+        var res = SendPipeRequest(new { op = "power_event", state, source });
+        if (res.Status is not null)
+        {
+            ApplyControlStatus(res.Status);
+        }
+        return res.Ok;
+    }
+
     public HardwareEcProbeSnapshot ProbeReadOnlyEc(GpdBoardEcSpec? expectedSpec)
     {
         var fallback = new HardwareEcProbeSnapshot

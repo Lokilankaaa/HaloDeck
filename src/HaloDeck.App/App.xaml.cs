@@ -1193,6 +1193,7 @@ public partial class App : System.Windows.Application
         uint wp = unchecked((uint)wParam.ToInt64());
         if (wp == Win32Interop.PBT_APMSUSPEND)
         {
+            _bridge?.NotifySystemPowerSuspend("WM_POWERBROADCAST:PBT_APMSUSPEND");
             if (ShouldSuppressLegacyOsk())
             {
                 HandheldToolboxService.ClearLegacyOskPersistenceState();

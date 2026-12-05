@@ -50,7 +50,7 @@ public sealed class HardwareDaemonStatus
 /// </summary>
 public sealed class PawnIoHardwareDaemon : ServiceBase
 {
-    public const int CurrentDaemonVersion = 6;
+    public const int CurrentDaemonVersion = 7;
     public const string WindowsServiceName = "HaloDeckHardwareSvc";
     public const string PipeName = "HaloDeck.Hardware.v1";
 
@@ -103,6 +103,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
     private bool _cachedGpdSvcRunning;
     private readonly ulong[] _pmTableBuf = new ulong[1024];
     private readonly TdpLockReconciler _tdpReconciler = new();
+    private readonly FanSleepResumeController _fanController = new();
     private nint _suspendResumeNotifyHandle;
     private DeviceNotifyCallbackRoutine? _suspendResumeCallback;
 
@@ -184,7 +185,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
     protected override bool OnPowerEvent(PowerBroadcastStatus powerStatus)
     {
-        if (powerStatus is PowerBroadcastStatus.ResumeAutomatic
+        if (powerStatus == PowerBroadcastStatus.Suspend)
+        {
+            HandlePowerSuspendSignal($"ServicePowerEvent:{powerStatus}");
+        }
+        else if (powerStatus is PowerBroadcastStatus.ResumeAutomatic
             or PowerBroadcastStatus.ResumeSuspend
             or PowerBroadcastStatus.ResumeCritical)
         {
@@ -216,7 +221,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
     private uint OnPowerSuspendResumeNotification(nint context, uint type, nint setting)
     {
-        if (type is Win32Interop.PBT_APMRESUMESUSPEND
+        if (type == Win32Interop.PBT_APMSUSPEND)
+        {
+            HandlePowerSuspendSignal($"PowerNotify:0x{type:X}");
+        }
+        else if (type is Win32Interop.PBT_APMRESUMESUSPEND
             or Win32Interop.PBT_APMRESUMEAUTOMATIC
             or Win32Interop.PBT_APMRESUMECRITICAL)
         {
@@ -225,15 +234,40 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         return 0;
     }
 
+    private void HandlePowerSuspendSignal(string source)
+    {
+        lock (_hwLock)
+        {
+            var dec = _fanController.NotifySuspend(DateTime.UtcNow);
+            if (dec.Action == FanWatchdogActionKind.ReleaseToBiosAutoForSuspend && _ecReady && _ecHandle != 0)
+            {
+                try
+                {
+                    WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
+                    {
+                        _appliedFanPwm = 0;
+                        EcWriteByte(0x047A, 0);
+                        EcWriteByte(0x047B, 0);
+                        _lastEcPwmWriteUtc = DateTime.UtcNow;
+                    });
+                }
+                catch { }
+            }
+        }
+    }
+
     private void HandlePowerResumeSignal(string source)
     {
+        DateTime nowUtc = DateTime.UtcNow;
         lock (_hwLock)
         {
             _resetPmOnNextRead = true;
             _lastPmReadUtc = DateTime.MinValue;
             _pmResolveFailures = 0;
+            _lastFanHeartbeatUtc = nowUtc;
+            _fanController.NotifyResume(nowUtc);
         }
-        _tdpReconciler.NotifyPowerResume(DateTime.UtcNow, source);
+        _tdpReconciler.NotifyPowerResume(nowUtc, source);
     }
 
     private void RestoreAutoFanAndCleanup()
@@ -532,7 +566,8 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         {
             try
             {
-                await Task.Delay(2000, ct).ConfigureAwait(false);
+                int delayMs = _fanController.HasPendingResumeBurst ? 500 : 2000;
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
                 DateTime nowUtc = DateTime.UtcNow;
                 if (TdpLockPolicy.IsSleepTimeGap(lastLoopUtc, nowUtc))
                 {
@@ -542,35 +577,75 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
                 lock (_hwLock)
                 {
+                    if (_fanController.IsSuspended)
+                    {
+                        continue;
+                    }
+
+                    // Sample live SMU Tctl temperature directly in Session-0 so fan curves continue
+                    // autonomously even when HaloDeck.App is paused (lock screen / background throttle).
+                    int liveSmuTemp = ReadSmuCpuTempLocked();
+                    if (liveSmuTemp > 0)
+                    {
+                        _lastSmuCpuTempC = liveSmuTemp;
+                    }
+
                     if (_ecReady && _ecHandle != 0)
                     {
-                        WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
+                        var fanDecision = _fanController.EvaluateWatchdogTick(nowUtc, _lastSmuCpuTempC);
+                        if (fanDecision.ReinitEcBeforeWrite)
                         {
-                            _lastFanRpm = ReadFanRpmInternal();
+                            ReinitializeEcHandleLocked();
+                        }
 
-                            if (string.Equals(_fanMode, "auto", StringComparison.OrdinalIgnoreCase))
+                        if (_ecReady && _ecHandle != 0)
+                        {
+                            bool ecWriteFailed = false;
+                            WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
                             {
-                                return;
-                            }
+                                _lastFanRpm = ReadFanRpmInternal();
 
-                            // If curve mode hasn't received client temperature heartbeat in 15s, hand control back to BIOS auto
-                            if ((_fanMode is "curve" or "silent" or "balanced") &&
-                                (DateTime.UtcNow - _lastFanHeartbeatUtc) > TimeSpan.FromSeconds(15))
+                                switch (fanDecision.Action)
+                                {
+                                    case FanWatchdogActionKind.ApplyDesiredMode:
+                                        _lastTempC = fanDecision.EffectiveTempC;
+                                        ecWriteFailed = !ApplyFanModeLocked(
+                                            fanDecision.EffectiveMode,
+                                            _manualFanPercent,
+                                            fanDecision.EffectiveTempC,
+                                            forceWrite: fanDecision.ForceWrite);
+                                        break;
+
+                                    case FanWatchdogActionKind.TemporaryThermalFallbackToAuto:
+                                        // Release EC to BIOS auto temporarily without erasing _fanMode/_fanController.DesiredMode
+                                        if (_appliedFanPwm != 0 || EcReadByte(0x047A) != 0 || EcReadByte(0x047B) != 0)
+                                        {
+                                            _appliedFanPwm = 0;
+                                            EcWriteByte(0x047A, 0);
+                                            EcWriteByte(0x047B, 0);
+                                            _lastEcPwmWriteUtc = DateTime.UtcNow;
+                                        }
+                                        break;
+                                }
+                            });
+
+                            if (ecWriteFailed)
                             {
-                                _fanMode = "auto";
-                                _appliedFanPwm = 0;
-                                EcWriteByte(0x047A, 0);
-                                EcWriteByte(0x047B, 0);
-                                return;
+                                ReinitializeEcHandleLocked();
+                                if (_ecReady && _ecHandle != 0 && fanDecision.Action == FanWatchdogActionKind.ApplyDesiredMode)
+                                {
+                                    WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
+                                    {
+                                        ApplyFanModeLocked(
+                                            fanDecision.EffectiveMode,
+                                            _manualFanPercent,
+                                            fanDecision.EffectiveTempC,
+                                            forceWrite: true);
+                                        _lastFanRpm = ReadFanRpmInternal();
+                                    });
+                                }
                             }
-
-                            if (_fanMode == "manual" && _lastSmuCpuTempC > 0)
-                            {
-                                _lastTempC = _lastSmuCpuTempC;
-                            }
-
-                            ApplyFanModeLocked(_fanMode, _manualFanPercent, _lastTempC, forceWrite: false);
-                        });
+                        }
                     }
 
                     if (_tdpLockActive)
@@ -615,6 +690,21 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 // Ignore transient cycle errors
             }
         }
+    }
+
+    private int ReadSmuCpuTempLocked()
+    {
+        if (!_smuReady || _smuHandle == 0 || _pawnExecute is null) return 0;
+        int temp = 0;
+        WithNamedMutex(@"Global\Access_PCI", () =>
+        {
+            if (ReadSmuReg(0x00059800, out uint rawThm))
+            {
+                int t = ZenThermalDecoder.DecodeTctlTempC(rawThm);
+                if (t > 0) temp = t;
+            }
+        });
+        return temp;
     }
 
     private object HandlePipeCommand(string jsonLine)
@@ -700,6 +790,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     TryEnsurePawnIoReadyLocked();
                     _lastTempC = tempC;
                     _lastFanHeartbeatUtc = DateTime.UtcNow;
+                    _fanController.RecordClientSetFan(mode, tempC, _lastFanHeartbeatUtc);
                     if (parsedCurve is { Count: > 0 })
                     {
                         _activeCurvePoints = FanCurveEvaluator.NormalizePoints(parsedCurve);
@@ -714,11 +805,43 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                         return new { ok = false, error = ecMsg, status = BuildStatusSnapshotLocked(fpsSample.Fps, fpsSample.FrameTimeMs, fpsSample.SourcePid) };
                     }
 
+                    bool writeOk = false;
                     WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
                     {
-                        ApplyFanModeLocked(mode, pct, tempC, forceWrite: true);
+                        writeOk = ApplyFanModeLocked(mode, pct, tempC, forceWrite: true);
                         _lastFanRpm = ReadFanRpmInternal();
                     });
+                    if (!writeOk)
+                    {
+                        ReinitializeEcHandleLocked();
+                        if (_ecReady && _ecHandle != 0)
+                        {
+                            WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
+                            {
+                                writeOk = ApplyFanModeLocked(mode, pct, tempC, forceWrite: true);
+                                _lastFanRpm = ReadFanRpmInternal();
+                            });
+                        }
+                    }
+                    return new { ok = writeOk, error = writeOk ? string.Empty : "EC 风扇寄存器写入校验失败", status = BuildStatusSnapshotLocked(fpsSample.Fps, fpsSample.FrameTimeMs, fpsSample.SourcePid) };
+                }
+            }
+
+            case "power_event":
+            {
+                string state = (root.TryGetProperty("state", out var stProp) ? stProp.GetString() : "") ?? "";
+                string src = (root.TryGetProperty("source", out var srcProp) ? srcProp.GetString() : "PipeClient") ?? "PipeClient";
+                if (string.Equals(state, "suspend", StringComparison.OrdinalIgnoreCase))
+                {
+                    HandlePowerSuspendSignal(src);
+                }
+                else if (string.Equals(state, "resume", StringComparison.OrdinalIgnoreCase))
+                {
+                    HandlePowerResumeSignal(src);
+                }
+                var fpsSample = _fpsTracker?.GetCurrentFps(_lastTargetPid) ?? (0, 0.0, 0);
+                lock (_hwLock)
+                {
                     return new { ok = true, error = string.Empty, status = BuildStatusSnapshotLocked(fpsSample.Fps, fpsSample.FrameTimeMs, fpsSample.SourcePid) };
                 }
             }
@@ -1016,9 +1139,20 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         return hr >= 0;
     }
 
+    private void ReinitializeEcHandleLocked()
+    {
+        if (_pawnClose is not null && _ecHandle != 0)
+        {
+            try { _pawnClose(_ecHandle); } catch { }
+        }
+        _ecHandle = 0;
+        _ecReady = false;
+        InitializePawnIoLocked();
+    }
+
     private DateTime _lastEcPwmWriteUtc = DateTime.MinValue;
 
-    private void ApplyFanModeLocked(string mode, int manualPct, int tempC, bool forceWrite = false)
+    private bool ApplyFanModeLocked(string mode, int manualPct, int tempC, bool forceWrite = false)
     {
         string normalized = mode.Trim().ToLowerInvariant();
         string prevMode = _fanMode;
@@ -1038,11 +1172,12 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             if (forceWrite || prevMode != "auto" || _appliedFanPwm != 0)
             {
                 _appliedFanPwm = 0;
-                EcWriteByte(0x047A, 0);
-                EcWriteByte(0x047B, 0);
+                bool okA = EcWriteByte(0x047A, 0);
+                bool okB = EcWriteByte(0x047B, 0);
                 _lastEcPwmWriteUtc = DateTime.UtcNow;
+                return okA && okB;
             }
-            return;
+            return true;
         }
 
         int pct = _fanMode == "manual"
@@ -1053,11 +1188,18 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         bool regDrifted = !forceWrite && (EcReadByte(0x047A) != pwm || EcReadByte(0x047B) != pwm);
         if (forceWrite || regDrifted || prevMode != _fanMode || _appliedFanPwm != pwm || (DateTime.UtcNow - _lastEcPwmWriteUtc) >= TimeSpan.FromSeconds(8))
         {
+            bool okA = EcWriteByte(0x047A, pwm);
+            bool okB = EcWriteByte(0x047B, pwm);
+            byte rbA = EcReadByte(0x047A);
+            byte rbB = EcReadByte(0x047B);
+            if (!okA || !okB || rbA != pwm || rbB != pwm)
+            {
+                return false;
+            }
             _appliedFanPwm = pwm;
-            EcWriteByte(0x047A, pwm);
-            EcWriteByte(0x047B, pwm);
             _lastEcPwmWriteUtc = DateTime.UtcNow;
         }
+        return true;
     }
 
     private int ReadFanRpmInternal()
@@ -1079,22 +1221,23 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         return SuperIoIn(0x2F);
     }
 
-    private void EcWriteByte(ushort offset, byte value)
+    private bool EcWriteByte(ushort offset, byte value)
     {
-        if (_pawnExecute is null || _ecHandle == 0) return;
-        SuperIoOut(0x2E, 0x11);
-        SuperIoOut(0x2F, (byte)(offset >> 8));
-        SuperIoOut(0x2E, 0x10);
-        SuperIoOut(0x2F, (byte)(offset & 0xFF));
-        SuperIoOut(0x2E, 0x12);
-        SuperIoOut(0x2F, value);
+        if (_pawnExecute is null || _ecHandle == 0) return false;
+        return SuperIoOut(0x2E, 0x11) &&
+               SuperIoOut(0x2F, (byte)(offset >> 8)) &&
+               SuperIoOut(0x2E, 0x10) &&
+               SuperIoOut(0x2F, (byte)(offset & 0xFF)) &&
+               SuperIoOut(0x2E, 0x12) &&
+               SuperIoOut(0x2F, value);
     }
 
-    private void SuperIoOut(byte reg, byte val)
+    private bool SuperIoOut(byte reg, byte val)
     {
-        if (_pawnExecute is null || _ecHandle == 0) return;
+        if (_pawnExecute is null || _ecHandle == 0) return false;
         var inBuf = new ulong[] { reg, val };
-        _pawnExecute(_ecHandle, "ioctl_superio_outb", inBuf, 2, Array.Empty<ulong>(), 0, out _);
+        int hr = _pawnExecute(_ecHandle, "ioctl_superio_outb", inBuf, 2, Array.Empty<ulong>(), 0, out _);
+        return hr >= 0;
     }
 
     private byte SuperIoIn(byte reg) => SuperIoInFromHandle(_ecHandle, reg);
