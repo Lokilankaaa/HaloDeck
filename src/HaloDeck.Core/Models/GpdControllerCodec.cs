@@ -82,9 +82,13 @@ public static class GpdV2PacketCodec
     {
         [0x0000] = "无 / 未映射",
         [0x0068] = "F13（HaloDeck 侧边栏）",
-        [0x0069] = "F14（HaloDeck 性能 OSD）",
-        [0x006A] = "F15（OptiScaler Insert）",
+        [0x0069] = "F14（HaloDeck 性能 OSD · 旧）",
+        [0x006A] = "F15（OptiScaler Insert · 旧）",
+        [0x006B] = "F16（HaloDeck 主界面）",
         [0x006C] = "F17（体感触发）",
+        [0x006D] = "F18（HaloDeck 帧率窗 · 零冲突）",
+        [0x006E] = "F19（OptiScaler 菜单 · 零冲突）",
+        [0x006F] = "F20（HaloDeck 主界面 · 零冲突）",
         [0x0049] = "Insert（呼出插件菜单）",
         [0x0046] = "PrintScreen（截图）",
         [0x0029] = "Esc",
@@ -152,10 +156,13 @@ public static class GpdV2PacketCodec
         [0x004B] = "PageUp", [0x004C] = "Delete", [0x004D] = "End", [0x004E] = "PageDown",
         [0x004F] = "→", [0x0050] = "←", [0x0051] = "↓", [0x0052] = "↑",
         [0x0068] = "F13 (HaloDeck 侧栏)",
-        [0x0069] = "F14 (HaloDeck OSD)",
-        [0x006A] = "F15 (OptiScaler 菜单)",
+        [0x0069] = "F14 (HaloDeck OSD · 旧)",
+        [0x006A] = "F15 (OptiScaler 菜单 · 旧)",
         [0x006B] = "F16 (HaloDeck 主界面)",
         [0x006C] = "F17 (体感触发)",
+        [0x006D] = "F18 (帧率窗 · 零冲突)",
+        [0x006E] = "F19 (超分菜单 · 零冲突)",
+        [0x006F] = "F20 (主界面 · 零冲突)",
         [0x00E0] = "LCtrl",
         [0x00E1] = "LShift (冲刺)",
         [0x00E2] = "LAlt",
@@ -176,6 +183,7 @@ public static class GpdV2PacketCodec
         [0x0008] = "E", [0x0009] = "F", [0x0010] = "M", [0x0015] = "R", [0x0019] = "V",
         [0x002C] = "Space", [0x0049] = "Insert",
         [0x0068] = "F13", [0x0069] = "F14", [0x006A] = "F15", [0x006B] = "F16", [0x006C] = "F17",
+        [0x006D] = "F18", [0x006E] = "F19", [0x006F] = "F20",
         [0x00E0] = "Ctrl", [0x00E1] = "Shift", [0x00E2] = "Alt", [0x00E3] = "Win",
         [0x00E4] = "RCtrl", [0x00E5] = "RShift", [0x00E6] = "RAlt", [0x00E7] = "RWin"
     };
@@ -245,7 +253,7 @@ public static class GpdV2PacketCodec
             0x25 => 0x0050, // Left
             0x28 => 0x0051, // Down
             0x26 => 0x0052, // Up
-            >= 0x7C and <= 0x80 => (ushort)(0x0068 + (vkCode - 0x7C)), // F13..F17
+            >= 0x7C and <= 0x87 => (ushort)(0x0068 + (vkCode - 0x7C)), // F13..F24
             0xA2 => 0x00E0, // Left Ctrl
             0xA0 => 0x00E1, // Left Shift
             0xA4 => 0x00E2, // Left Alt
@@ -378,10 +386,35 @@ public static class GpdV2PacketCodec
     }
 
     /// <summary>
-    /// GPD Win 5 firmware (e.g. X3.06 / K1.08) always emits raw HID F14 (0x0069) for L4 and F15 (0x006A) for R4
-    /// alongside any programmed Mode-2 key/macro. Suppress those ghost keys unless the user explicitly mapped
-    /// L4 to F14 or R4 to F15.
+    /// Computes both hardware ghost suppression and cross-slot companion disambiguation for GPD Win 5
+    /// firmware (which unconditionally emits ghost F14 on L4 and ghost F15 on R4 alongside Mode-2 macros).
     /// </summary>
+    public static (bool SuppressGhostF14, bool SuppressGhostF15, bool RequireCompanionF15ForF14, bool RequireCompanionF14ForF15) ComputeGhostPaddlePolicy(GpdControllerConfig? cfg)
+    {
+        if (cfg is not { Connected: true })
+        {
+            return (false, false, false, false);
+        }
+
+        bool l4UsesF14 = (cfg.L4Slots > 0 && cfg.L4KeyCode == 0x0069) ||
+                         (cfg.L4ComboCodes is { Count: > 0 } && cfg.L4ComboCodes.Contains((ushort)0x0069));
+        bool r4UsesF14 = (cfg.R4Slots > 0 && cfg.R4KeyCode == 0x0069) ||
+                         (cfg.R4ComboCodes is { Count: > 0 } && cfg.R4ComboCodes.Contains((ushort)0x0069));
+        bool l4UsesF15 = (cfg.L4Slots > 0 && cfg.L4KeyCode == 0x006A) ||
+                         (cfg.L4ComboCodes is { Count: > 0 } && cfg.L4ComboCodes.Contains((ushort)0x006A));
+        bool r4UsesF15 = (cfg.R4Slots > 0 && cfg.R4KeyCode == 0x006A) ||
+                         (cfg.R4ComboCodes is { Count: > 0 } && cfg.R4ComboCodes.Contains((ushort)0x006A));
+
+        bool crossSlotF14OnR4 = r4UsesF14 && !l4UsesF14;
+        bool crossSlotF15OnL4 = l4UsesF15 && !r4UsesF15;
+
+        // When F14 is mapped ONLY on R4 (e.g. L4=Alt+F4, R4=F14), swallow raw F14 so L4's hardware ghost F14
+        // never leaks into games or triggers OSD, and require R4's companion ghost F15 within ~65ms to fire OSD.
+        bool suppressF14 = !l4UsesF14;
+        bool suppressF15 = !r4UsesF15;
+        return (suppressF14, suppressF15, crossSlotF14OnR4, crossSlotF15OnL4);
+    }
+
     public static (bool SuppressGhostF14, bool SuppressGhostF15) ComputeGhostPaddleSuppression(GpdControllerConfig? cfg)
     {
         if (cfg is not { Connected: true })

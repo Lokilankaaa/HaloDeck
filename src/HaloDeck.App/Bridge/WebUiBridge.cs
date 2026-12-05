@@ -90,6 +90,8 @@ public sealed class WebUiBridge : IDisposable
     private readonly SemaphoreSlim _brightFastGate = new(1, 1);
     private readonly SemaphoreSlim _volFastGate = new(1, 1);
     private readonly TdpLockReconciler _tdpReconciler = new();
+    private readonly BatteryCareEvaluator _batteryCare = new();
+    private readonly object _batteryCareLock = new();
     private bool _wasHardwareServiceReady;
     private DateTime _lastPollTickUtc = DateTime.MinValue;
     private readonly object _saveLock = new();
@@ -112,6 +114,7 @@ public sealed class WebUiBridge : IDisposable
     public event Action<string>? LanguageChanged;
     public event Action<WindowBackdropMode, bool>? WindowBackdropChanged;
     public event Action<string>? WindowTitleChanged;
+    public event Action<string, string>? BatteryCareNotificationRequested;
 
     public bool AllowUnsupportedFullModeForVerify { get; set; }
 
@@ -437,13 +440,15 @@ public sealed class WebUiBridge : IDisposable
     private void SyncInputHubWithGpdConfig(GpdControllerConfig cfg)
     {
         var assigned = CollectAssignedBackButtonFnCodes(cfg);
-        _inputHub.UpdateAssignedBackButtonFnCodes(assigned);
-        var (suppressF14, suppressF15) = GpdV2PacketCodec.ComputeGhostPaddleSuppression(cfg);
+        var (suppressF14, suppressF15, reqF15ForF14, reqF14ForF15) = GpdV2PacketCodec.ComputeGhostPaddlePolicy(cfg);
         // If user explicitly turned on EnableBackButtonHotkeys with no F-key assigned, don't block F14/F15.
         bool manualRawFallback = _settings.EnableBackButtonHotkeys && assigned.Count == 0;
         _inputHub.UpdateFirmwareGhostKeySuppression(
             suppressF14 && !manualRawFallback,
-            suppressF15 && !manualRawFallback);
+            suppressF15 && !manualRawFallback,
+            requireCompanionF15ForF14: reqF15ForF14 && !manualRawFallback,
+            requireCompanionF14ForF15: reqF14ForF15 && !manualRawFallback);
+        _inputHub.UpdateAssignedBackButtonFnCodes(assigned);
     }
 
     public async Task AttachWebViewAsync(WebView2 webView, string mode)
@@ -948,6 +953,80 @@ public sealed class WebUiBridge : IDisposable
                 }
             }
         }
+
+        // 3. Universal Battery Care & Smart Charging evaluation (target reminder + plugged-in play protect)
+        EvaluateBatteryCareTick(sys);
+    }
+
+    private void EvaluateBatteryCareTick(SystemControlState sys)
+    {
+        if (!sys.HasBattery) return;
+
+        var profile = DetectCurrentDeviceProfile(sys);
+        BatteryCareTickResult result;
+        lock (_batteryCareLock)
+        {
+            result = _batteryCare.EvaluateTick(new BatteryCareTickInput(
+                HasBattery: sys.HasBattery,
+                IsAcOnline: sys.IsAcOnline,
+                IsCharging: sys.IsCharging,
+                IsBatteryDischarging: sys.IsBatteryDischarging,
+                IsBypassPower: sys.IsBypassPower,
+                PowerRuntimeMode: sys.PowerRuntimeMode,
+                BatteryPercent: sys.BatteryPercent,
+                BatteryDesignWh: sys.BatteryDesignWh,
+                BatteryFullWh: sys.BatteryFullWh,
+                ChargeWatts: sys.IsCharging ? (sys.BatteryPowerWatts ?? 0) : 0,
+                DischargeWatts: sys.BatteryDischargeWatts,
+                ChargeEtaMinutes: sys.ChargeEtaMinutes,
+                BatteryEtaMinutes: sys.BatteryEtaMinutes,
+                CpuTempC: sys.CpuTempC,
+                GpuTempC: sys.GpuTempC,
+                ReminderEnabled: _settings.BatteryChargeReminderEnabled,
+                ReminderPercent: _settings.BatteryChargeReminderPercent,
+                PlayProtectEnabled: _settings.BatteryPlayProtectEnabled,
+                PlayProtectMaxTempC: _settings.BatteryPlayProtectMaxTempC,
+                CanManageTdp: profile.ShouldManageTdpAndFan && sys.HardwareService.ServiceRunning && sys.HardwareService.SmuReady,
+                CurrentTdpWatts: _settings.CurrentTdpWatts));
+        }
+
+        if (result.ShouldTriggerChargeReminder && !string.IsNullOrWhiteSpace(result.ChargeReminderMessage))
+        {
+            BroadcastEvent("toast", new { kind = "success", message = result.ChargeReminderMessage });
+            BatteryCareNotificationRequested?.Invoke("HaloDeck 电池养护提醒", result.ChargeReminderMessage);
+        }
+
+        if (result.PlayProtectTransition != BatteryPlayProtectTransition.None)
+        {
+            if (result.RecommendedTdpWatts.HasValue && profile.ShouldManageTdpAndFan)
+            {
+                int nextW = Math.Clamp(result.RecommendedTdpWatts.Value, 8, 120);
+                _settings.CurrentTdpWatts = nextW;
+                _settingsStore.Save(_settings);
+                if (sys.HardwareService.ServiceRunning)
+                {
+                    var target = TdpLockPolicy.ComputeStageLimits(
+                        nextW,
+                        _settings.FlatPowerLock,
+                        _settings.UnlockThreeStagePower,
+                        _settings.SlowPptWatts,
+                        _settings.FastPptWatts);
+                    var (ok, _, _) = _systemControl.HardwareClient.SetTdp(target.StapmWatts, target.SlowWatts, target.FastWatts);
+                    if (ok)
+                    {
+                        _tdpReconciler.RecordApplied(DateTime.UtcNow, target);
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.PlayProtectMessage))
+            {
+                string kind = result.PlayProtectTransition == BatteryPlayProtectTransition.Recovered ? "info" : "warn";
+                BroadcastEvent("toast", new { kind, message = result.PlayProtectMessage });
+                BatteryCareNotificationRequested?.Invoke("HaloDeck 护电池联动", result.PlayProtectMessage);
+            }
+            BroadcastStateSnapshot();
+        }
     }
 
     private void ReconcileHardwareTdpLock(SystemControlState sys, GameEntry? running, DateTime nowUtc)
@@ -1225,6 +1304,8 @@ public sealed class WebUiBridge : IDisposable
                 "setAudioSessionMute" => await SetAudioSessionMuteAsync(payload),
                 "setPowerButtonHibernate" => SetPowerButtonHibernate(payload),
                 "setStandbyNetworkEnabled" => SetStandbyNetworkEnabled(payload),
+            "setBatteryCareSettings" => SetBatteryCareSettings(payload),
+            "rebootToBiosForChargeLimit" => RebootToBiosForChargeLimit(payload),
                 "startWindowDrag" => InvokeUiAction(() => RequestStartWindowDrag?.Invoke()),
                 "openPawnIoDownload" => OpenPawnIoDownloadPage(),
                 "relaunchAsAdmin" => RelaunchAsAdmin(payload),
@@ -1343,6 +1424,7 @@ public sealed class WebUiBridge : IDisposable
                 powerButtonAction,
                 standbyNetworkEnabled = standbyNetEnabled
             },
+            batteryCare = BuildBatteryCareSnapshot(sysState, profile),
             components = _componentManager.GetComponents(),
             customExtensions = _componentManager.GetCustomExtensions(_settings.DisabledCustomDlls),
             settings = _settings,
@@ -2494,6 +2576,108 @@ public sealed class WebUiBridge : IDisposable
             message = msg,
             powerStandbySettings = new { powerButtonAction, standbyNetworkEnabled }
         };
+    }
+
+    private object BuildBatteryCareSnapshot(SystemControlState sys, DeviceCapabilityProfile profile)
+    {
+        double healthPct = BatteryCareEvaluator.ComputeHealthPercent(sys.BatteryDesignWh, sys.BatteryFullWh);
+        string healthGrade = BatteryCareEvaluator.ClassifyHealthGrade(healthPct);
+        string statusLabel = BatteryCareEvaluator.DescribeChargingStatus(
+            sys.HasBattery,
+            sys.IsAcOnline,
+            sys.IsCharging,
+            sys.IsBatteryDischarging,
+            sys.IsBypassPower,
+            sys.PowerRuntimeMode,
+            sys.BatteryPercent,
+            sys.IsCharging ? (sys.BatteryPowerWatts ?? 0) : 0,
+            sys.BatteryDischargeWatts,
+            sys.ChargeEtaMinutes,
+            sys.BatteryEtaMinutes);
+
+        bool playProtectActive;
+        string playProtectReason;
+        int? savedTdp;
+        bool reminderNotified;
+        lock (_batteryCareLock)
+        {
+            playProtectActive = _batteryCare.IsPlayProtectActive;
+            playProtectReason = _batteryCare.PlayProtectReason;
+            savedTdp = _batteryCare.SavedPreProtectTdpWatts;
+            reminderNotified = _batteryCare.IsReminderNotifiedThisCycle;
+        }
+
+        return new
+        {
+            hasBattery = sys.HasBattery,
+            designWh = sys.BatteryDesignWh,
+            fullWh = sys.BatteryFullWh,
+            remainingWh = sys.BatteryRemainingWh,
+            healthPercent = healthPct,
+            healthGrade,
+            cycleCount = sys.BatteryCycleCount,
+            voltageVolts = sys.VoltageVolts,
+            chemistry = string.IsNullOrWhiteSpace(sys.BatteryChemistry) ? "Li-Ion" : sys.BatteryChemistry,
+            chargingStatusLabel = statusLabel,
+            reminderEnabled = _settings.BatteryChargeReminderEnabled,
+            reminderPercent = _settings.BatteryChargeReminderPercent,
+            reminderNotified,
+            playProtectEnabled = _settings.BatteryPlayProtectEnabled,
+            playProtectMaxTempC = _settings.BatteryPlayProtectMaxTempC,
+            playProtectActive,
+            playProtectReason,
+            playProtectSavedTdpWatts = savedTdp,
+            canThrottleTdpOnProtect = profile.ShouldManageTdpAndFan,
+            isGpdBiosChargeCap = profile.IsGpdWin5 || profile.DisplayModel.Contains("GPD", StringComparison.OrdinalIgnoreCase)
+        };
+    }
+
+    private object SetBatteryCareSettings(JsonElement payload)
+    {
+        if (payload.TryGetProperty("reminderEnabled", out var re) && re.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            _settings.BatteryChargeReminderEnabled = re.GetBoolean();
+            lock (_batteryCareLock) _batteryCare.ResetReminderState();
+        }
+        if (payload.TryGetProperty("reminderPercent", out var rp) && rp.ValueKind == JsonValueKind.Number)
+        {
+            _settings.BatteryChargeReminderPercent = Math.Clamp(rp.GetInt32(), 60, 95);
+            lock (_batteryCareLock) _batteryCare.ResetReminderState();
+        }
+        if (payload.TryGetProperty("playProtectEnabled", out var pe) && pe.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            _settings.BatteryPlayProtectEnabled = pe.GetBoolean();
+        }
+        if (payload.TryGetProperty("playProtectMaxTempC", out var pt) && pt.ValueKind == JsonValueKind.Number)
+        {
+            _settings.BatteryPlayProtectMaxTempC = Math.Clamp(pt.GetInt32(), 75, 92);
+        }
+
+        _settingsStore.Save(_settings);
+        if (_latestSystemState is { } latest)
+        {
+            EvaluateBatteryCareTick(latest);
+        }
+        BroadcastStateSnapshot();
+
+        string msg = _settings.BatteryChargeReminderEnabled || _settings.BatteryPlayProtectEnabled
+            ? $"已更新电池养护设置（提醒 {_settings.BatteryChargeReminderPercent}% · 温控 {_settings.BatteryPlayProtectMaxTempC}°C）"
+            : "已保存电池养护设置";
+        return new { ok = true, message = msg };
+    }
+
+    private object RebootToBiosForChargeLimit(JsonElement payload)
+    {
+        bool confirmed = payload.ValueKind == JsonValueKind.Object &&
+                         payload.TryGetProperty("confirmed", out var c) &&
+                         c.ValueKind == JsonValueKind.True;
+        if (!confirmed)
+        {
+            return new { ok = false, message = "需要确认后才能重启进入 BIOS" };
+        }
+
+        var (ok, msg) = _systemControl.RebootToUefiFirmware();
+        return new { ok, message = msg };
     }
 
     private object SetStandbyNetworkEnabled(JsonElement payload)
@@ -3656,7 +3840,8 @@ public sealed class WebUiBridge : IDisposable
 
         static void AddIfFn(HashSet<ushort> dst, ushort code)
         {
-            if (code is >= 0x0068 and <= 0x006B) dst.Add(code);
+            // F13..F16 (legacy/QAM/Console) and F18..F20 (zero-ghost OSD / Insert / Console); F17 (0x006C) is dedicated to Gyro.
+            if ((code is >= 0x0068 and <= 0x006B) || (code is >= 0x006D and <= 0x006F)) dst.Add(code);
         }
 
         if (cfg.L4ComboCodes is { Count: >= 2 })

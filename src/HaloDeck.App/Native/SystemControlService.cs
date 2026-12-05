@@ -5,6 +5,7 @@ using System.Windows.Forms;
 using HaloDeck.Core.Injection;
 using HaloDeck.Core.Services;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace HaloDeck.App.Native;
 
@@ -44,6 +45,10 @@ public sealed class SystemControlState
     public double BatteryDischargeWatts { get; set; }
     public double BatteryRemainingWh { get; set; }
     public double BatteryFullWh { get; set; }
+    public double BatteryDesignWh { get; set; }
+    public double BatteryHealthPercent { get; set; }
+    public int BatteryCycleCount { get; set; }
+    public string BatteryChemistry { get; set; } = string.Empty;
     public double VoltageVolts { get; set; }
     public double? EstimatedChargerWatts { get; set; }
     public double SystemDrawWatts { get; set; }
@@ -182,6 +187,10 @@ public sealed class SystemControlService : IDisposable
     private double? _cachedBatteryWatts;
     private double _cachedRemainingWh;
     private double _cachedFullWh;
+    private double _cachedDesignWh;
+    private int _cachedCycleCount;
+    private string _cachedBatteryChemistry = string.Empty;
+    private DateTime _batteryHealthCachedAtUtc = DateTime.MinValue;
     private double _cachedVoltageVolts;
     private double _emaSystemDrawWatts;
     private double _slowApuWatts = -1;
@@ -1500,6 +1509,10 @@ public sealed class SystemControlService : IDisposable
             state.BatteryPowerWatts = _cachedBatteryWatts;
             state.BatteryRemainingWh = _cachedRemainingWh;
             state.BatteryFullWh = _cachedFullWh;
+            state.BatteryDesignWh = _cachedDesignWh;
+            state.BatteryHealthPercent = BatteryCareEvaluator.ComputeHealthPercent(_cachedDesignWh, _cachedFullWh);
+            state.BatteryCycleCount = _cachedCycleCount;
+            state.BatteryChemistry = _cachedBatteryChemistry;
             state.VoltageVolts = _cachedVoltageVolts;
         }
     }
@@ -1644,6 +1657,12 @@ public sealed class SystemControlService : IDisposable
             {
                 _brightnessProbedUnsupported = true;
             }
+        }
+
+        if (hasBattery && ((DateTime.UtcNow - _batteryHealthCachedAtUtc) > TimeSpan.FromSeconds(60) || _cachedDesignWh <= 0))
+        {
+            TryReadNativeBatteryHealthLocked();
+            _batteryHealthCachedAtUtc = DateTime.UtcNow;
         }
 
         if (hasBattery && ((DateTime.UtcNow - _fullCapCachedAtUtc) > TimeSpan.FromSeconds(30) || _cachedFullWh <= 0))
@@ -2146,6 +2165,180 @@ public sealed class SystemControlService : IDisposable
         [PreserveSig]
         int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
     }
+
+    public (bool Ok, string Message) RebootToUefiFirmware()
+    {
+        try
+        {
+            bool elevated = Win32Interop.IsCurrentProcessElevated();
+            var psi = new ProcessStartInfo("shutdown.exe", "/r /fw /t 0")
+            {
+                UseShellExecute = !elevated,
+                CreateNoWindow = elevated,
+                Verb = elevated ? string.Empty : "runas"
+            };
+            Process.Start(psi);
+            return (true, "正在重启进入 BIOS（请在 Main → Battery Full Charge Settings 设置 80% 限充）");
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            return (false, "已取消重启进入 BIOS");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"无法调用 UEFI 重启：{ex.Message}");
+        }
+    }
+
+    private void TryReadNativeBatteryHealthLocked()
+    {
+        try
+        {
+            Guid battGuid = new("72631e54-78a4-11d0-bcf7-00aa00b7b32a");
+            nint devInfo = SetupDiGetClassDevsBatt(ref battGuid, 0, 0, 0x12u);
+            if (devInfo == 0 || devInfo == -1) return;
+
+            try
+            {
+                double totalDesignWh = 0;
+                double totalFullWh = 0;
+                int maxCycles = 0;
+                string chemistry = string.Empty;
+
+                var ifData = new SP_DEVICE_INTERFACE_DATA_BATT { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA_BATT>() };
+                for (uint idx = 0; SetupDiEnumDeviceInterfacesBatt(devInfo, 0, ref battGuid, idx, ref ifData); idx++)
+                {
+                    SetupDiGetDeviceInterfaceDetailBatt(devInfo, ref ifData, 0, 0, out uint reqSize, 0);
+                    if (reqSize == 0) continue;
+
+                    nint detailBuf = Marshal.AllocHGlobal((int)reqSize);
+                    try
+                    {
+                        Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                        if (!SetupDiGetDeviceInterfaceDetailBatt(devInfo, ref ifData, detailBuf, reqSize, out _, 0)) continue;
+                        string? devPath = Marshal.PtrToStringUni(detailBuf + 4);
+                        if (string.IsNullOrWhiteSpace(devPath)) continue;
+
+                        using var fh = CreateFileBatt(devPath, 0xC0000000u, 0x00000003u, 0, 3u, 0, 0);
+                        if (fh.IsInvalid) continue;
+
+                        uint wait = 0;
+                        if (!DeviceIoControlBattTag(fh, 0x294040u, ref wait, 4u, out uint tag, 4u, out _, 0) || tag == 0) continue;
+
+                        var query = new BATTERY_QUERY_INFORMATION { BatteryTag = tag, InformationLevel = 0 };
+                        if (!DeviceIoControlBattInfo(
+                                fh,
+                                0x294044u,
+                                ref query,
+                                (uint)Marshal.SizeOf<BATTERY_QUERY_INFORMATION>(),
+                                out BATTERY_INFORMATION info,
+                                (uint)Marshal.SizeOf<BATTERY_INFORMATION>(),
+                                out _,
+                                0))
+                        {
+                            continue;
+                        }
+
+                        if (info.DesignedCapacity is > 1000 and < 500000)
+                        {
+                            totalDesignWh += info.DesignedCapacity / 1000.0;
+                        }
+                        if (info.FullChargedCapacity is > 1000 and < 500000)
+                        {
+                            totalFullWh += info.FullChargedCapacity / 1000.0;
+                        }
+                        if (info.CycleCount < 100000 && (int)info.CycleCount > maxCycles)
+                        {
+                            maxCycles = (int)info.CycleCount;
+                        }
+                        if (string.IsNullOrEmpty(chemistry) && info.Chemistry != 0)
+                        {
+                            byte[] ch = BitConverter.GetBytes(info.Chemistry);
+                            string rawChem = System.Text.Encoding.ASCII.GetString(ch).Trim('\0', ' ');
+                            if (!string.IsNullOrWhiteSpace(rawChem))
+                            {
+                                chemistry = rawChem.Equals("LION", StringComparison.OrdinalIgnoreCase) ? "Li-Ion"
+                                    : rawChem.Equals("LiP", StringComparison.OrdinalIgnoreCase) ? "Li-Po"
+                                    : rawChem;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(detailBuf);
+                    }
+                }
+
+                if (totalDesignWh > 0) _cachedDesignWh = Math.Round(totalDesignWh, 1);
+                if (totalFullWh > 0) _cachedFullWh = Math.Round(totalFullWh, 1);
+                _cachedCycleCount = maxCycles;
+                if (!string.IsNullOrEmpty(chemistry)) _cachedBatteryChemistry = chemistry;
+            }
+            finally
+            {
+                SetupDiDestroyDeviceInfoListBatt(devInfo);
+            }
+        }
+        catch
+        {
+            // Ignore IOCTL battery health read failures on desktops/VMs
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SP_DEVICE_INTERFACE_DATA_BATT
+    {
+        public uint cbSize;
+        public Guid InterfaceClassGuid;
+        public uint Flags;
+        public nint Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BATTERY_QUERY_INFORMATION
+    {
+        public uint BatteryTag;
+        public int InformationLevel;
+        public uint AtRate;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BATTERY_INFORMATION
+    {
+        public uint Capabilities;
+        public byte Technology;
+        public byte Reserved0;
+        public byte Reserved1;
+        public byte Reserved2;
+        public uint Chemistry;
+        public uint DesignedCapacity;
+        public uint FullChargedCapacity;
+        public uint DefaultAlert1;
+        public uint DefaultAlert2;
+        public uint CriticalBias;
+        public uint CycleCount;
+    }
+
+    [DllImport("setupapi.dll", EntryPoint = "SetupDiGetClassDevsW", SetLastError = true)]
+    private static extern nint SetupDiGetClassDevsBatt(ref Guid classGuid, nint enumerator, nint hwndParent, uint flags);
+
+    [DllImport("setupapi.dll", EntryPoint = "SetupDiEnumDeviceInterfaces", SetLastError = true)]
+    private static extern bool SetupDiEnumDeviceInterfacesBatt(nint deviceInfoSet, nint deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SP_DEVICE_INTERFACE_DATA_BATT deviceInterfaceData);
+
+    [DllImport("setupapi.dll", EntryPoint = "SetupDiGetDeviceInterfaceDetailW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceInterfaceDetailBatt(nint deviceInfoSet, ref SP_DEVICE_INTERFACE_DATA_BATT deviceInterfaceData, nint detailBuf, uint detailBufSize, out uint requiredSize, nint deviceInfoData);
+
+    [DllImport("setupapi.dll", EntryPoint = "SetupDiDestroyDeviceInfoList", SetLastError = true)]
+    private static extern bool SetupDiDestroyDeviceInfoListBatt(nint deviceInfoSet);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileBatt(string fileName, uint desiredAccess, uint shareMode, nint securityAttributes, uint creationDisposition, uint flagsAndAttributes, nint templateFile);
+
+    [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    private static extern bool DeviceIoControlBattTag(SafeFileHandle hDevice, uint ioControlCode, ref uint inBuf, uint inSize, out uint outBuf, uint outSize, out uint bytesReturned, nint overlapped);
+
+    [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    private static extern bool DeviceIoControlBattInfo(SafeFileHandle hDevice, uint ioControlCode, ref BATTERY_QUERY_INFORMATION inBuf, uint inSize, out BATTERY_INFORMATION outBuf, uint outSize, out uint bytesReturned, nint overlapped);
 
     #endregion
 }

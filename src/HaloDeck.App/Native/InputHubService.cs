@@ -32,6 +32,9 @@ public sealed class InputHubService : IDisposable
     public const int HotkeyPaddleOsdF14Id = 0x5112;
     public const int HotkeyPaddleInsF15Id = 0x5113;
     public const int HotkeyPaddleConsoleF16Id = 0x5114;
+    public const int HotkeyPaddleOsdF18Id = 0x5115;
+    public const int HotkeyPaddleInsF19Id = 0x5116;
+    public const int HotkeyPaddleConsoleF20Id = 0x5117;
 
     private const short StickThreshold = 18000;
     private const short MouseStickDeadzone = 7849;
@@ -242,6 +245,7 @@ public sealed class InputHubService : IDisposable
 
     private volatile bool _suppressFirmwareGhostF14;
     private volatile bool _suppressFirmwareGhostF15;
+    private readonly GpdBackButtonGhostFilter _ghostBackFilter = new();
     private long _lastPaddleF14TriggerMs;
     private long _lastPaddleF15TriggerMs;
     private long _lastPaddleF16TriggerMs;
@@ -255,7 +259,17 @@ public sealed class InputHubService : IDisposable
 
     private bool TryDispatchAssignedBackButtonFn(uint vkCode, long nowMs)
     {
-        if (vkCode == 0x7D && IsAssignedBackButtonFn(0x0069))
+        var action = _ghostBackFilter.ProcessFnKeyDown(
+            vkCode,
+            nowMs,
+            f14Assigned: IsAssignedBackButtonFn(0x0069),
+            f15Assigned: IsAssignedBackButtonFn(0x006A),
+            f16Assigned: IsAssignedBackButtonFn(0x006B),
+            f18Assigned: IsAssignedBackButtonFn(0x006D),
+            f19Assigned: IsAssignedBackButtonFn(0x006E),
+            f20Assigned: IsAssignedBackButtonFn(0x006F));
+
+        if (action == BackButtonFnDispatchAction.CycleOsd)
         {
             if (TryClaimTimestampDebounce(ref _lastPaddleF14TriggerMs, nowMs, 280))
             {
@@ -263,7 +277,7 @@ public sealed class InputHubService : IDisposable
             }
             return true;
         }
-        if (vkCode == 0x7E && IsAssignedBackButtonFn(0x006A))
+        if (action == BackButtonFnDispatchAction.SendInsert)
         {
             if (TryClaimTimestampDebounce(ref _lastPaddleF15TriggerMs, nowMs, 280))
             {
@@ -271,7 +285,7 @@ public sealed class InputHubService : IDisposable
             }
             return true;
         }
-        if (vkCode == 0x7F && IsAssignedBackButtonFn(0x006B))
+        if (action == BackButtonFnDispatchAction.ToggleConsole)
         {
             if (TryClaimTimestampDebounce(ref _lastPaddleF16TriggerMs, nowMs, 280))
             {
@@ -311,10 +325,15 @@ public sealed class InputHubService : IDisposable
         }
     }
 
-    public void UpdateFirmwareGhostKeySuppression(bool suppressF14, bool suppressF15)
+    public void UpdateFirmwareGhostKeySuppression(
+        bool suppressF14,
+        bool suppressF15,
+        bool requireCompanionF15ForF14 = false,
+        bool requireCompanionF14ForF15 = false)
     {
         _suppressFirmwareGhostF14 = suppressF14;
         _suppressFirmwareGhostF15 = suppressF15;
+        _ghostBackFilter.UpdateCrossSlotPolicy(requireCompanionF15ForF14, requireCompanionF14ForF15);
     }
 
     public void AttachHotkeyWindow(nint hwnd)
@@ -561,19 +580,26 @@ public sealed class InputHubService : IDisposable
             LastRegisterF13Error = 0;
         }
 
-        // Bare paddle bindings for GPD Win 5 L4/R4 (HID 0x69..0x6B -> VK_F14..VK_F16).
-        // Off by default so GPD Win 5 firmware's native F14/F15 virtual keyboard output is never hijacked.
-        // When enabled AND the GPD controller mapping is known, only register the specific F14..F16 keys
-        // actually assigned to L4/R4 so an unmapped/game-bound paddle never misfires firmware F14/F15.
+        // Bare paddle bindings for GPD Win 5 L4/R4:
+        // - Zero-conflict dedicated keys: F18 (0x6D -> OSD), F19 (0x6E -> Insert), F20 (0x6F -> Console), F16 (0x6B -> Console).
+        // - Legacy F14/F15: only register RegisterHotKey when NOT cross-slotted onto the opposite paddle;
+        //   cross-slot legacy bindings (e.g. R4=F14 while L4=Alt+F4) are handled by WH_KEYBOARD_LL + RawInput
+        //   via GpdBackButtonGhostFilter so L4's unconditional ghost F14 never triggers OSD!
         if (_settings.EnableBackButtonHotkeys)
         {
-            bool allowF14 = !filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x0069);
-            bool allowF15 = !filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x006A);
+            bool allowF14 = (!filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x0069)) && !_ghostBackFilter.RequireCompanionF15ForF14;
+            bool allowF15 = (!filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x006A)) && !_ghostBackFilter.RequireCompanionF14ForF15;
             bool allowF16 = !filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x006B);
+            bool allowF18 = !filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x006D);
+            bool allowF19 = !filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x006E);
+            bool allowF20 = !filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x006F);
 
             if (allowF14) Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleOsdF14Id, Win32Interop.MOD_NOREPEAT, 0x7D);
             if (allowF15) Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleInsF15Id, Win32Interop.MOD_NOREPEAT, 0x7E);
             if (allowF16) Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleConsoleF16Id, Win32Interop.MOD_NOREPEAT, 0x7F);
+            if (allowF18) Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleOsdF18Id, Win32Interop.MOD_NOREPEAT, 0x81);
+            if (allowF19) Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleInsF19Id, Win32Interop.MOD_NOREPEAT, 0x82);
+            if (allowF20) Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleConsoleF20Id, Win32Interop.MOD_NOREPEAT, 0x83);
         }
     }
 
@@ -921,18 +947,27 @@ public sealed class InputHubService : IDisposable
                 return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
             }
 
-            // Capture assigned F14 (OSD) / F15 (Insert) / F16 (Console) back-button hotkeys in WH_KEYBOARD_LL
+            // Capture assigned F14..F16 (legacy) and F18..F20 (zero-conflict) back-button hotkeys in WH_KEYBOARD_LL
             // alongside RegisterHotKey + RawInput so fullscreen games that swallow WM_HOTKEY still respond cleanly.
-            if (isKeyDownHook && _activeDiagSession is null && kb.vkCode is 0x7D or 0x7E or 0x7F)
+            if (isKeyDownHook && _activeDiagSession is null && kb.vkCode is 0x7D or 0x7E or 0x7F or 0x81 or 0x82 or 0x83)
             {
-                if (TryDispatchAssignedBackButtonFn(kb.vkCode, nowMs))
+                bool dispatched = TryDispatchAssignedBackButtonFn(kb.vkCode, nowMs);
+                if (dispatched && kb.vkCode is 0x81 or 0x82 or 0x83)
                 {
-                    return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
+                    return 1;
                 }
             }
 
+            if (isKeyUpHook && _activeDiagSession is null &&
+                ((kb.vkCode == 0x81 && IsAssignedBackButtonFn(0x006D)) ||
+                 (kb.vkCode == 0x82 && IsAssignedBackButtonFn(0x006E)) ||
+                 (kb.vkCode == 0x83 && IsAssignedBackButtonFn(0x006F))))
+            {
+                return 1;
+            }
+
             // Suppress GPD Win 5 firmware's unconditional raw F14 (0x7D) / F15 (0x7E) duplicate keystrokes
-            // when L4/R4 are mapped to other keys (or disabled) so games/apps only receive the programmed key.
+            // when L4/R4 are mapped to other keys (or cross-slotted) so games/apps only receive the programmed key.
             if (kb.vkCode == 0x7D && _suppressFirmwareGhostF14)
             {
                 return 1;
@@ -963,6 +998,9 @@ public sealed class InputHubService : IDisposable
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleOsdF14Id);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleInsF15Id);
         Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleConsoleF16Id);
+        Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleOsdF18Id);
+        Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleInsF19Id);
+        Win32Interop.UnregisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleConsoleF20Id);
     }
 
     private readonly Dictionary<int, long> _lastHotkeyTickMs = new();
@@ -1005,25 +1043,25 @@ public sealed class InputHubService : IDisposable
                 }
                 handled = true;
             }
-            else if (id is HotkeyInsertId or HotkeyPaddleInsF15Id)
+            else if (id is HotkeyInsertId or HotkeyPaddleInsF15Id or HotkeyPaddleInsF19Id)
             {
-                if (id != HotkeyPaddleInsF15Id || TryClaimTimestampDebounce(ref _lastPaddleF15TriggerMs, now, 280))
+                if (id == HotkeyInsertId || TryClaimTimestampDebounce(ref _lastPaddleF15TriggerMs, now, 280))
                 {
                     SendInsertToGameRequested?.Invoke();
                 }
                 handled = true;
             }
-            else if (id is HotkeyConsoleId or HotkeyPaddleConsoleF16Id)
+            else if (id is HotkeyConsoleId or HotkeyPaddleConsoleF16Id or HotkeyPaddleConsoleF20Id)
             {
-                if (id != HotkeyPaddleConsoleF16Id || TryClaimTimestampDebounce(ref _lastPaddleF16TriggerMs, now, 280))
+                if (id == HotkeyConsoleId || TryClaimTimestampDebounce(ref _lastPaddleF16TriggerMs, now, 280))
                 {
                     ToggleConsoleRequested?.Invoke();
                 }
                 handled = true;
             }
-            else if (id is HotkeyOsdId or HotkeyPaddleOsdF14Id)
+            else if (id is HotkeyOsdId or HotkeyPaddleOsdF14Id or HotkeyPaddleOsdF18Id)
             {
-                if (id != HotkeyPaddleOsdF14Id || TryClaimTimestampDebounce(ref _lastPaddleF14TriggerMs, now, 280))
+                if (id == HotkeyOsdId || TryClaimTimestampDebounce(ref _lastPaddleF14TriggerMs, now, 280))
                 {
                     CycleOsdRequested?.Invoke();
                 }
@@ -1103,9 +1141,9 @@ public sealed class InputHubService : IDisposable
                 {
                     _ = Task.Run(() => ToggleQamRequested?.Invoke());
                 }
-                else if (rk.VKey is 0x7D or 0x7E or 0x7F)
+                else if (rk.VKey is 0x7D or 0x7E or 0x7F or 0x81 or 0x82 or 0x83)
                 {
-                    // RawInput fallback channel for assigned F14 (OSD) / F15 (Insert) / F16 (Console) back buttons
+                    // RawInput fallback channel for assigned F14..F16 (legacy) and F18..F20 (zero-conflict) back buttons
                     // — catches hardware USB HID packets even inside exclusive fullscreen / DirectInput games.
                     TryDispatchAssignedBackButtonFn(rk.VKey, now);
                 }
