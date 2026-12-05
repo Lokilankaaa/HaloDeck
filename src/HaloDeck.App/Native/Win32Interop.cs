@@ -63,6 +63,7 @@ internal static class Win32Interop
     public const int WM_NCLBUTTONDOWN = 0x00A1;
     public const nint HTCAPTION = 2;
     public const uint GW_HWNDPREV = 3;
+    public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
 
     public const uint SWP_NOSIZE = 0x0001;

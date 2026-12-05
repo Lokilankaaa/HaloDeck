@@ -63,5 +63,8 @@ public sealed class InjectionPreset
     public string Subtitle { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string RecommendedFor { get; set; } = string.Empty;
+    public string[] TargetVendors { get; set; } = Array.Empty<string>();
+    public string[] TargetTiers { get; set; } = Array.Empty<string>();
+    public string Badge { get; set; } = string.Empty;
     public OptiScalerConfig Config { get; set; } = new();
 }

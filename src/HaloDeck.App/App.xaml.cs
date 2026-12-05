@@ -435,6 +435,11 @@ public partial class App : System.Windows.Application
             Dispatcher.InvokeAsync(() => _bridge.CycleOverlayHud());
         };
 
+        _inputHub.ToggleGameFridgeRequested += () =>
+        {
+            Dispatcher.InvokeAsync(() => _bridge.TriggerGameFridgeShortcut());
+        };
+
         _inputHub.ToggleMouseModeRequested += () =>
         {
             Dispatcher.InvokeAsync(() => _bridge.ToggleGamepadMouseMode());

@@ -18,6 +18,7 @@ public sealed class InjectionManifest
     public bool HasOptiPatcher { get; set; }
     public bool HasFakenvapi { get; set; }
     public bool HasMfgUnlocker { get; set; }
+    public bool HasNukemDlssg { get; set; }
     public DateTimeOffset InjectedAtUtc { get; set; }
     public List<string> CreatedFiles { get; set; } = new();
     public List<BackedUpOriginalFile> BackedUpFiles { get; set; } = new();

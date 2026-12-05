@@ -6,7 +6,8 @@ public enum ComponentSlot
     OptiScalerNightly,
     OptiPatcher,
     Fakenvapi,
-    MfgUnlocker
+    MfgUnlocker,
+    NukemDlssgToFsr3
 }
 
 public sealed class ComponentReleaseAsset

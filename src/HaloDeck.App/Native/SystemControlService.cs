@@ -1,6 +1,7 @@
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using HaloDeck.Core.Injection;
 using HaloDeck.Core.Services;
 using Microsoft.Win32;
 
@@ -117,6 +118,10 @@ public sealed class SystemControlService : IDisposable
     private static readonly Guid PerfBoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
     private static readonly Guid ProcFreqMax = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
     private static readonly Guid ProcFreqMax1 = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
+    private static readonly Guid SubButtons = new("4f971e89-eebd-4455-a8de-9e59040e7347");
+    private static readonly Guid PowerButtonActionGuid = new("7648efa3-dd9c-4e3e-b566-50f929386280");
+    private static readonly Guid SubSleep = new("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+    private static readonly Guid StandbyConnectivityGuid = new("f15576e8-98b7-4186-b944-eafa664402d9");
 
     private static readonly (int Width, int Height)[] StandardResolutions =
     {
@@ -129,6 +134,7 @@ public sealed class SystemControlService : IDisposable
     private readonly string _dmiManufacturer;
     private readonly string _dmiProductName;
     private readonly string _dmiBaseboardProduct;
+    private readonly GpuAdapterProfile? _primaryGpu;
     private readonly PowerPeripheralOptimizer? _powerOptimizer;
     private readonly AmdGpuTelemetryService _telemetry = new();
     private readonly HardwareServiceClient _hwClient = new();
@@ -182,17 +188,147 @@ public sealed class SystemControlService : IDisposable
     private string _cachedCpuBoostMode = "aggressive";
     private int _cachedCpuMaxFreqMhz;
 
+    private readonly object _powerStandbyLock = new();
+    private DateTime _lastPowerStandbyQueryUtc = DateTime.MinValue;
+    private string _cachedPowerButtonAction = "sleep";
+    private bool? _cachedStandbyNetworkEnabled;
+
     public HardwareServiceClient HardwareClient => _hwClient;
     public string DmiManufacturer => _dmiManufacturer;
     public string DmiProductName => _dmiProductName;
     public string DmiBaseboardProduct => _dmiBaseboardProduct;
-    public string GpuAdapterName => _telemetry.AdapterLabel;
+    public string GpuAdapterName => !string.IsNullOrWhiteSpace(_telemetry.AdapterLabel)
+        ? _telemetry.AdapterLabel
+        : (_primaryGpu?.Description ?? string.Empty);
+    public GpuAdapterProfile? PrimaryGpu => _primaryGpu;
+
+    public bool HasSystemBatteryNow()
+    {
+        if (!GetSystemPowerStatus(out var sps))
+        {
+            return true;
+        }
+        return (sps.BatteryFlag & 128) == 0;
+    }
+
+    public (string PowerButtonAction, bool? StandbyNetworkEnabled) GetPowerStandbyQuickSettings(bool forceRefresh = false)
+    {
+        lock (_powerStandbyLock)
+        {
+            if (!forceRefresh && (DateTime.UtcNow - _lastPowerStandbyQueryUtc) < TimeSpan.FromSeconds(5))
+            {
+                return (_cachedPowerButtonAction, _cachedStandbyNetworkEnabled);
+            }
+        }
+
+        string powerButton = "sleep";
+        bool? standbyNet = null;
+        try
+        {
+            Guid scheme = GetActivePowerSchemeGuid();
+            var subBtn = SubButtons;
+            var btnSetting = PowerButtonActionGuid;
+            if (PowerReadDCValueIndex(0, ref scheme, ref subBtn, ref btnSetting, out uint btnIdx) != 0)
+            {
+                _ = PowerReadACValueIndex(0, ref scheme, ref subBtn, ref btnSetting, out btnIdx);
+            }
+            powerButton = btnIdx switch
+            {
+                0 => "nothing",
+                1 => "sleep",
+                2 => "hibernate",
+                3 => "shutdown",
+                _ => "sleep"
+            };
+
+            var subSlp = SubSleep;
+            var connSetting = StandbyConnectivityGuid;
+            if (PowerReadDCValueIndex(0, ref scheme, ref subSlp, ref connSetting, out uint connIdx) == 0 ||
+                PowerReadACValueIndex(0, ref scheme, ref subSlp, ref connSetting, out connIdx) == 0)
+            {
+                standbyNet = connIdx != 0;
+            }
+        }
+        catch { }
+
+        lock (_powerStandbyLock)
+        {
+            _cachedPowerButtonAction = powerButton;
+            _cachedStandbyNetworkEnabled = standbyNet;
+            _lastPowerStandbyQueryUtc = DateTime.UtcNow;
+        }
+
+        return (powerButton, standbyNet);
+    }
+
+    public string SetPowerButtonHibernate(bool hibernate)
+    {
+        Guid scheme = GetActivePowerSchemeGuid();
+        var subBtn = SubButtons;
+        var btnSetting = PowerButtonActionGuid;
+        uint val = hibernate ? 2u : 1u; // 2 = Hibernate, 1 = Sleep
+
+        uint rcAc = PowerWriteACValueIndex(0, ref scheme, ref subBtn, ref btnSetting, val);
+        uint rcDc = PowerWriteDCValueIndex(0, ref scheme, ref subBtn, ref btnSetting, val);
+        uint rcAct = PowerSetActiveScheme(0, ref scheme);
+
+        if (rcAc == 5 || rcDc == 5 || rcAct == 5)
+        {
+            throw new InvalidOperationException("修改系统电源键行为需要管理员权限，请先在「设置 → 系统权限」开启以管理员身份重启。");
+        }
+        if (rcAc != 0 && rcDc != 0)
+        {
+            throw new InvalidOperationException($"修改电源键行为失败（错误码 AC={rcAc}, DC={rcDc}）。");
+        }
+
+        lock (_powerStandbyLock)
+        {
+            _cachedPowerButtonAction = hibernate ? "hibernate" : "sleep";
+            _lastPowerStandbyQueryUtc = DateTime.MinValue;
+        }
+
+        return hibernate
+            ? "已将「按电源键」设为深度休眠 (Hibernate) —— 彻底断电防包内闷烧、风扇零乱转！"
+            : "已将「按电源键」恢复为标准睡眠 (Sleep)。";
+    }
+
+    public string SetStandbyNetworkEnabled(bool enabled)
+    {
+        Guid scheme = GetActivePowerSchemeGuid();
+        var subSlp = SubSleep;
+        var connSetting = StandbyConnectivityGuid;
+        uint val = enabled ? 1u : 0u; // 0 = Disabled, 1 = Enabled
+
+        uint rcAc = PowerWriteACValueIndex(0, ref scheme, ref subSlp, ref connSetting, val);
+        uint rcDc = PowerWriteDCValueIndex(0, ref scheme, ref subSlp, ref connSetting, val);
+        uint rcAct = PowerSetActiveScheme(0, ref scheme);
+
+        if (rcAc == 5 || rcDc == 5 || rcAct == 5)
+        {
+            throw new InvalidOperationException("修改待机联网策略需要管理员权限，请先以管理员身份运行 HaloDeck。");
+        }
+        if (rcAc != 0 && rcDc != 0)
+        {
+            throw new InvalidOperationException($"修改待机联网策略失败（错误码 AC={rcAc}, DC={rcDc}）。");
+        }
+
+        lock (_powerStandbyLock)
+        {
+            _cachedStandbyNetworkEnabled = enabled;
+            _lastPowerStandbyQueryUtc = DateTime.MinValue;
+        }
+
+        return enabled
+            ? "已开启现代待机联网（Windows 更新与消息可在待机时唤醒）。"
+            : "已关闭现代待机联网 —— 显著降低睡眠掉电与无故唤醒风险。";
+    }
 
     public SystemControlService(PowerPeripheralOptimizer? powerOptimizer = null)
     {
         _powerOptimizer = powerOptimizer;
         _cpuName = ReadCpuNameFromRegistry();
         (_dmiManufacturer, _dmiProductName, _dmiBaseboardProduct) = ReadDmiIdentityFromRegistry();
+        _primaryGpu = DxgiVramDetector.TryDetectPrimaryGpu();
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
         // Seed initial GetSystemTimes baseline so the next GetState call yields a valid delta
         SampleCpuUsagePercent();
@@ -237,7 +373,9 @@ public sealed class SystemControlService : IDisposable
         state.CpuMaxFreqMhz = ReadCpuMaxFreqMhz(state.IsAcOnline);
 
         state.AdlAvailable = amd.Available;
-        state.GpuName = amd.AdapterLabel;
+        state.GpuName = !string.IsNullOrWhiteSpace(amd.AdapterLabel)
+            ? amd.AdapterLabel
+            : (_primaryGpu?.Description ?? string.Empty);
         state.ApuPowerWatts = amd.ApuPowerWatts;
         state.GpuUsagePercent = amd.GpuUsagePercent;
         state.GfxClockMhz = amd.GfxClockMhz;
@@ -576,6 +714,10 @@ public sealed class SystemControlService : IDisposable
     public void InvalidatePowerSchemeCache()
     {
         _lastCpuSchemeQueryUtc = DateTime.MinValue;
+        lock (_powerStandbyLock)
+        {
+            _lastPowerStandbyQueryUtc = DateTime.MinValue;
+        }
     }
 
     private int ReadCpuMaxFreqMhz(bool isAcOnline)
