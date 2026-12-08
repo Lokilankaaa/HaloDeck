@@ -4,8 +4,8 @@
 
 [简体中文](README.md) | **English**
 
-**All-in-One Control Center, 440px In-Game Quick Access Menu (QAM), Zero-Driver Gyroscope, OptiScaler Manager & Decky-Style C# Plugin Platform for AMD Windows Handhelds**
-*Flagship deep integration for GPD Win 5 (Strix Halo / Radeon 8060S) · Broad AMD Handheld compatibility · Live Bilingual ZH/EN*
+**All-in-One Control Center, 440px Liquid Glass In-Game Quick Access Menu (QAM), 700+ Game OptiScaler Manager, Battery Care & Decky-Style C# Plugin Platform for Windows Handhelds & PCs**
+*Full native SMU/EC/Back-Button integration for GPD Win 5 (Strix Halo / Radeon 8060S) · Zero-Driver Coexist Mode for ROG Ally / Legion Go / other handhelds & Desktop PCs (NVIDIA / AMD / Intel) · Live Bilingual EN/ZH*
 
 [![Release](https://img.shields.io/github/v/release/Lokilankaaa/HaloDeck?display_name=tag&style=flat-square&color=0A84FF)](https://github.com/Lokilankaaa/HaloDeck/releases)
 [![License](https://img.shields.io/github/license/Lokilankaaa/HaloDeck?style=flat-square&color=30D158)](LICENSE)
@@ -16,13 +16,13 @@
 
 </div>
 
-HaloDeck unifies **open TDP / Steady Eco / dual-fan EC control**, **zero-driver BMI160/BMI260 gyroscope aiming & Cemuhook DSU**, **hook-free ETW performance overlay**, **OptiScaler (FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X multi-frame generation)**, a **Decky-style plugin ecosystem powered by a built-in zero-dependency `.NET 8` C# worker host (`--plugin-worker`)**, and **atomic SHA-256 self-updates** into one native Windows handheld app. Both the **1200×640 Console** and **440px QAM Sidebar** are engineered from the ground up for gamepad (`D-Pad / A / B / X / Y / LB / RB`) and touch navigation.
+HaloDeck unifies **native GPD Win 5 open TDP / dual-fan EC curves / zero-ghost back buttons**, **zero-driver BMI160/BMI260 gyroscope aiming & Cemuhook DSU**, **Battery Health & Smart Charging Care**, **hook-free ETW / NVML / RTSS performance HUD**, **1-click OptiScaler management (700+ official Wiki compat catalog · FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X / RTX 40/50 native DLSS-G)**, **automatic cover scraping for custom & non-Steam games**, **Game Fridge instant process freeze**, a **Decky-style plugin ecosystem (`--plugin-worker`)**, and **atomic resumable SHA-256 self-updates**. On non-GPD handhelds (ROG Ally, Legion Go, etc.) and desktop/laptop PCs, HaloDeck automatically runs in **Zero-Driver Coexist / Desktop Mode** without conflicting with OEM thermal utilities.
 
 ---
 
 ## Visual Showcase
 
-> Includes **Bento / Cockpit** dual console layouts, **Aurora Dark / Frost Light** dual themes, and lossless live **English / Simplified Chinese / Auto** language switching.
+> Includes **Bento / Cockpit** dual console layouts, **Aurora Dark / Frost Light / Liquid Glass Dark / Liquid Crystal Light** themes, and lossless live **English / Simplified Chinese / Auto** language switching.
 
 ### Handheld Console (`HaloDeck Console`)
 

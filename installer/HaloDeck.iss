@@ -3,7 +3,7 @@
 ; resumable self-updates always retain write permissions without UAC prompts.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.7.0-rc.2"
+  #define MyAppVersion "0.7.0"
 #endif
 
 #ifndef MyAppVersionNumeric
