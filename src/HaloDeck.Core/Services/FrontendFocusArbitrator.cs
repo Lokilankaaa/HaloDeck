@@ -31,14 +31,16 @@ public static class FrontendFocusArbitrator
         bool mainActiveOrForeground,
         bool desktopHasNoForeground,
         bool qamFocusBlockedByElevation = false,
-        bool tabTipVisible = false)
+        bool tabTipVisible = false,
+        bool qamEverFocusedSinceShow = true)
     {
         if (tabTipVisible)
         {
             return null;
         }
 
-        if (qamInteractiveVisible && (qamActiveOrForeground || desktopHasNoForeground || qamFocusBlockedByElevation))
+        if (qamInteractiveVisible &&
+            (qamActiveOrForeground || desktopHasNoForeground || qamFocusBlockedByElevation || !qamEverFocusedSinceShow))
         {
             return "qam";
         }
@@ -73,9 +75,17 @@ public static class FrontendFocusArbitrator
         uint selfPid,
         bool tabTipVisible,
         bool externalForegroundIsElevated = false,
-        bool selfIsElevated = false)
+        bool selfIsElevated = false,
+        bool qamWebViewInitialized = true,
+        bool qamEverFocusedSinceShow = true)
     {
         if (!qamInteractiveVisible || foregroundHwnd == 0 || tabTipVisible)
+        {
+            return false;
+        }
+
+        // Never auto-dismiss QAM while WebView2 is still cold-starting on first summon.
+        if (!qamWebViewInitialized)
         {
             return false;
         }
@@ -85,10 +95,18 @@ public static class FrontendFocusArbitrator
             return false;
         }
 
-        // When a non-elevated HaloDeck opens QAM over an admin-elevated game (e.g. Endfield / NTE),
+        // When a non-elevated HaloDeck opens QAM over an admin-elevated game (e.g. Wuthering Waves / Endfield / NTE),
         // Windows UIPI prevents SetForegroundWindow from taking focus away from the game.
         // Never auto-dismiss QAM solely because UIPI kept foreground on the elevated game.
         if (externalForegroundIsElevated && !selfIsElevated)
+        {
+            return false;
+        }
+
+        // If QAM has NEVER acquired foreground focus since ShowOverlayAsync (e.g., ACE anti-cheat or
+        // DX11/DX12 fullscreen focus-steal resistance), keep QAM open instead of silently killing it at 450ms;
+        // the user can still close it cleanly with B / Esc / QAM toggle.
+        if (!qamEverFocusedSinceShow)
         {
             return false;
         }

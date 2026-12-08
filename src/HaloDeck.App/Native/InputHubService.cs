@@ -96,6 +96,11 @@ public sealed class InputHubService : IDisposable
     private readonly GuideMenuTriggerGuard _guideMenuGuard = new();
     private readonly GpdVendorHidMenuListener _vendorHidListener = new();
     private readonly GpdVendorHidMenuParser _rawHidParser = new();
+    private readonly RawInputModifierTracker _rawModifierTracker = new();
+    private long _lastRawConsoleTriggerMs;
+    private long _lastRawOsdTriggerMs;
+    private long _lastRawInsertTriggerMs;
+    private long _lastRawFridgeTriggerMs;
     private bool _rawInputRegistered;
     private volatile bool _prevAsyncF13Down;
     private volatile KeyCaptureDiagnosticSession? _activeDiagSession;
@@ -520,9 +525,11 @@ public sealed class InputHubService : IDisposable
         return mods;
     }
 
-    private bool MatchesCustomQamHotkey(uint vk, uint mods)
+    private uint ReadEffectiveModifiers(long nowMs) =>
+        ReadCurrentAsyncModifiers() | _rawModifierTracker.GetActiveModifiers(nowMs);
+
+    private static bool MatchesBinding(HotkeyBinding? hk, uint vk, uint mods)
     {
-        var hk = _settings.QamHotkey;
         if (hk is null || hk.VirtualKey == 0)
         {
             return false;
@@ -530,6 +537,8 @@ public sealed class InputHubService : IDisposable
         return vk == hk.VirtualKey &&
                (mods & QamKeyLearnValidator.ValidModifierMask) == (hk.Modifiers & QamKeyLearnValidator.ValidModifierMask);
     }
+
+    private bool MatchesCustomQamHotkey(uint vk, uint mods) => MatchesBinding(_settings.QamHotkey, vk, mods);
 
     private bool TryEmitLearnedQamKey(uint vk, long nowMs)
     {
@@ -678,6 +687,7 @@ public sealed class InputHubService : IDisposable
         if (e.Mode == PowerModes.Resume)
         {
             _prevAsyncF13Down = false;
+            _rawModifierTracker.Reset();
             ReinstallKeyboardHook();
             if (_uiDispatcher is not null && !_uiDispatcher.CheckAccess())
             {
@@ -851,7 +861,7 @@ public sealed class InputHubService : IDisposable
             }
 
             // Capture user-learned custom QAM hotkey (supports bare function/vendor keys & combos even if RegisterHotKey is contended)
-            if (isKeyDownHook && _activeDiagSession is null && MatchesCustomQamHotkey(kb.vkCode, ReadCurrentAsyncModifiers()))
+            if (isKeyDownHook && _activeDiagSession is null && MatchesCustomQamHotkey(kb.vkCode, ReadEffectiveModifiers(nowMs)))
             {
                 if (_guideMenuGuard.TryClaimQamMenuToggle(nowMs))
                 {
@@ -1110,13 +1120,15 @@ public sealed class InputHubService : IDisposable
                 }
 
                 var rk = Marshal.PtrToStructure<Win32Interop.RAWKEYBOARD>(buf + (int)headerSize);
-                if ((rk.Flags & Win32Interop.RI_KEY_BREAK) != 0)
+                long now = Environment.TickCount64;
+                bool isBreak = (rk.Flags & Win32Interop.RI_KEY_BREAK) != 0;
+                _rawModifierTracker.UpdateKey(rk.VKey, isBreak, now);
+                if (isBreak)
                 {
                     return;
                 }
 
                 bool matches = RawKeyboardMenuMatcher.IsF13KeyDown(rk.VKey, rk.MakeCode, rk.Flags);
-                long now = Environment.TickCount64;
                 if (_learningQamKey)
                 {
                     TryEmitLearnedQamKey(rk.VKey, now);
@@ -1133,13 +1145,35 @@ public sealed class InputHubService : IDisposable
                     return;
                 }
 
-                if (MatchesCustomQamHotkey(rk.VKey, ReadCurrentAsyncModifiers()) && _guideMenuGuard.TryClaimQamMenuToggle(now))
+                uint effectiveMods = ReadEffectiveModifiers(now);
+                if (MatchesCustomQamHotkey(rk.VKey, effectiveMods) && _guideMenuGuard.TryClaimQamMenuToggle(now))
                 {
                     _ = Task.Run(() => ToggleQamRequested?.Invoke());
                 }
                 else if (_settings.InterceptPhysicalMenuButton && matches && _guideMenuGuard.TryClaimQamMenuToggle(now))
                 {
                     _ = Task.Run(() => ToggleQamRequested?.Invoke());
+                }
+                else if (MatchesBinding(_settings.ConsoleHotkey, rk.VKey, effectiveMods) &&
+                         TryClaimTimestampDebounce(ref _lastRawConsoleTriggerMs, now, 320))
+                {
+                    _ = Task.Run(() => ToggleConsoleRequested?.Invoke());
+                }
+                else if (MatchesBinding(_settings.OsdHotkey, rk.VKey, effectiveMods) &&
+                         TryClaimTimestampDebounce(ref _lastRawOsdTriggerMs, now, 320))
+                {
+                    _ = Task.Run(() => CycleOsdRequested?.Invoke());
+                }
+                else if (MatchesBinding(_settings.InsertHotkey, rk.VKey, effectiveMods) &&
+                         TryClaimTimestampDebounce(ref _lastRawInsertTriggerMs, now, 320))
+                {
+                    _ = Task.Run(() => SendInsertToGameRequested?.Invoke());
+                }
+                else if (_settings.EnableGameFridgeHotkey &&
+                         MatchesBinding(_settings.GameFridgeHotkey, rk.VKey, effectiveMods) &&
+                         TryClaimTimestampDebounce(ref _lastRawFridgeTriggerMs, now, 320))
+                {
+                    _ = Task.Run(() => ToggleGameFridgeRequested?.Invoke());
                 }
                 else if (rk.VKey is 0x7D or 0x7E or 0x7F or 0x81 or 0x82 or 0x83)
                 {

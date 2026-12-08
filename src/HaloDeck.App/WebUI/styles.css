@@ -9208,6 +9208,183 @@ body[data-tone="light"] .batt-care-val.accent-teal {
   color: var(--accent);
 }
 
+/* ==================== Custom Game Delete & Cover Management ==================== */
+.poster-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 3;
+}
+
+.poster-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 18, 28, 0.78);
+  color: #e2e8f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.poster-icon-btn:hover {
+  background: rgba(56, 189, 248, 0.34);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #ffffff;
+  transform: scale(1.06);
+}
+
+.poster-icon-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.42);
+  border-color: rgba(248, 113, 113, 0.8);
+  color: #ffffff;
+}
+
+.lib-row-act-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-subtile);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.lib-row-act-btn:hover {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.lib-row-act-btn.is-danger {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.34);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.lib-row-act-btn.is-danger:hover {
+  border-color: rgba(248, 113, 113, 0.72);
+  background: rgba(239, 68, 68, 0.2);
+}
+
+body[data-tone="light"] .lib-row-act-btn.is-danger {
+  color: #dc2626;
+}
+
+.qam-del-custom-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  font-size: 11px;
+  line-height: 1;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.qam-del-custom-btn:hover {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: rgba(248, 113, 113, 0.78);
+  color: #ffffff;
+}
+
+body[data-tone="light"] .qam-del-custom-btn {
+  color: #dc2626;
+}
+
+.cover-modal-grid {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.cover-modal-preview {
+  position: relative;
+  width: 120px;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-subtile);
+}
+
+.cover-modal-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cover-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cover-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cover-field label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.cover-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cover-input-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtile);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.cover-input-row input:focus {
+  border-color: var(--accent);
+}
+
+.cover-modal-status {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.cover-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
 
 
 

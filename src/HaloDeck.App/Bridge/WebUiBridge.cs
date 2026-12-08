@@ -341,6 +341,7 @@ public sealed class WebUiBridge : IDisposable
         }
         _toolbox.Dispose();
         _systemControl.Dispose();
+        _libraryService.ArtworkScraper.Dispose();
     }
 
     public async Task InitializeAsync()
@@ -359,6 +360,10 @@ public sealed class WebUiBridge : IDisposable
         _ = RefreshComponentsCatalogSilentAsync();
         _ = SyncBackButtonHardwareSilentAsync();
         _ = CheckAppUpdateSilentOnStartupAsync();
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            _ = BackfillMissingCustomCoversSilentAsync();
+        }
         if (!IsVerifyOrCaptureCliRun && _compatCatalog.WikiCount == 0)
         {
             _ = SyncCompatCatalogSilentAsync();
@@ -451,18 +456,24 @@ public sealed class WebUiBridge : IDisposable
         _inputHub.UpdateAssignedBackButtonFnCodes(assigned);
     }
 
-    public async Task AttachWebViewAsync(WebView2 webView, string mode)
+    public async Task AttachWebViewAsync(
+        WebView2 webView,
+        string mode,
+        Action<bool>? onProcessFailed = null,
+        Action? onNavigationCompleted = null)
     {
-        if (webView.CoreWebView2 is null)
+        bool newlyAttached = webView.CoreWebView2 is null;
+        if (newlyAttached)
         {
-            var userDataFolder = Path.Combine(
-                HaloDeckPaths.ResolveAppDataRoot(),
-                "WebView2");
+            var userDataFolder = IsVerifyOrCaptureCliRun
+                ? Path.Combine(Path.GetTempPath(), $"HaloDeck_Verify_WV2_{Environment.ProcessId}")
+                : Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "WebView2");
             Directory.CreateDirectory(userDataFolder);
 
-            _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, userDataFolder);
-            var env = await _sharedEnvTask;
-            await webView.EnsureCoreWebView2Async(env);
+            // Disable GPU shader disk cache to avoid corrupt/raced shader cache black tiles on cold Windows autostart.
+            // If an existing msedgewebview2 process still holds userDataFolder with different options (0x800700AA ERROR_BUSY),
+            // gracefully fall back to default options (or an alternate folder) so QAM never fails to render.
+            await EnsureWebViewWithFallbackAsync(webView, userDataFolder);
         }
 
         var core = webView.CoreWebView2!;
@@ -476,6 +487,13 @@ public sealed class WebUiBridge : IDisposable
         core.SetVirtualHostNameToFolderMapping(
             PluginStoreService.PluginVirtualHost,
             _pluginStore.PluginsRoot,
+            CoreWebView2HostResourceAccessKind.Allow);
+
+        var coversCacheDir = Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "GameCovers");
+        Directory.CreateDirectory(coversCacheDir);
+        core.SetVirtualHostNameToFolderMapping(
+            "covers.halodeck.local",
+            coversCacheDir,
             CoreWebView2HostResourceAccessKind.Allow);
 
         var steamLibraryCache = SteamLibraryScanner.ResolveSteamLibraryCacheDir();
@@ -499,12 +517,112 @@ public sealed class WebUiBridge : IDisposable
             }
         }
 
-        core.WebMessageReceived += async (_, args) =>
+        if (newlyAttached)
         {
-            await HandleWebMessageAsync(webView, args.WebMessageAsJson);
-        };
+            core.WebMessageReceived += async (_, args) =>
+            {
+                await HandleWebMessageAsync(webView, args.WebMessageAsJson);
+            };
+
+            int coldNavRetries = 0;
+            core.NavigationCompleted += (_, args) =>
+            {
+                if (!args.IsSuccess && coldNavRetries < 2)
+                {
+                    coldNavRetries++;
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(350).ConfigureAwait(false);
+                        try
+                        {
+                            await _dispatcher.InvokeAsync(() =>
+                            {
+                                webView.CoreWebView2?.Navigate($"https://app.halodeck.local/index.html?mode={mode}");
+                            });
+                        }
+                        catch { }
+                    });
+                    return;
+                }
+
+                if (args.IsSuccess)
+                {
+                    coldNavRetries = 0;
+                    onNavigationCompleted?.Invoke();
+                }
+            };
+
+            core.ProcessFailed += (_, args) =>
+            {
+                bool browserExited = args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
+                if (browserExited)
+                {
+                    _sharedEnvTask = null;
+                }
+
+                if (browserExited ||
+                    args.ProcessFailedKind is CoreWebView2ProcessFailedKind.GpuProcessExited
+                        or CoreWebView2ProcessFailedKind.RenderProcessExited
+                        or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                {
+                    onProcessFailed?.Invoke(browserExited);
+                }
+            };
+        }
 
         core.Navigate($"https://app.halodeck.local/index.html?mode={mode}");
+    }
+
+    private async Task EnsureWebViewWithFallbackAsync(WebView2 webView, string userDataFolder)
+    {
+        const int HrErrorBusy = unchecked((int)0x800700AA);
+
+        var envOptions = new CoreWebView2EnvironmentOptions("--disable-gpu-shader-disk-cache");
+        var envTask = _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, userDataFolder, envOptions);
+        try
+        {
+            var env = await envTask;
+            await webView.EnsureCoreWebView2Async(env);
+            return;
+        }
+        catch (COMException comEx) when (comEx.ErrorCode == HrErrorBusy)
+        {
+            if (ReferenceEquals(_sharedEnvTask, envTask))
+            {
+                _sharedEnvTask = null;
+            }
+        }
+        catch
+        {
+            if (ReferenceEquals(_sharedEnvTask, envTask))
+            {
+                _sharedEnvTask = null;
+            }
+            throw;
+        }
+
+        // Fallback 1: attach using default environment options (compatible with existing WebView2 browser process on same UDF)
+        var defaultEnvTask = _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, userDataFolder);
+        try
+        {
+            var env = await defaultEnvTask;
+            await webView.EnsureCoreWebView2Async(env);
+            return;
+        }
+        catch (COMException comEx) when (comEx.ErrorCode == HrErrorBusy)
+        {
+            if (ReferenceEquals(_sharedEnvTask, defaultEnvTask))
+            {
+                _sharedEnvTask = null;
+            }
+        }
+
+        // Fallback 2: isolated recovery UDF so a stuck legacy process lock never leaves QAM blank
+        string recoveryFolder = userDataFolder + "_recovery";
+        Directory.CreateDirectory(recoveryFolder);
+        var recEnvTask = _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, recoveryFolder, envOptions);
+        var recEnv = await recEnvTask;
+        await webView.EnsureCoreWebView2Async(recEnv);
     }
 
     private GameEntry? ResolveInspectGame()
@@ -1227,6 +1345,9 @@ public sealed class WebUiBridge : IDisposable
                 "addCustomGameByBrowse" => await AddCustomGameByBrowseAsync(payload),
                 "addCustomGamePath" => AddCustomGamePath(payload),
                 "removeCustomGame" => RemoveCustomGame(payload),
+                "scrapeGameCover" => await ScrapeGameCoverAsync(payload),
+                "pickGameCoverFile" => await PickGameCoverFileAsync(payload),
+                "renameCustomGame" => await RenameCustomGameAsync(payload),
                 "readGameConfigAndLog" => ReadGameConfigAndLog(payload),
                 "refreshComponents" => await _componentManager.RefreshCatalogAsync(_settings.PluginDownloadMirrorPrefix),
                 "installComponent" => await InstallComponentAsync(payload),
@@ -1746,7 +1867,9 @@ public sealed class WebUiBridge : IDisposable
         }
 
         var entry = _libraryService.AddCustomGame(selectedPath);
+        _selectedInspectGameId = entry.Id;
         await ScanGamesAsync().ConfigureAwait(false);
+        _ = ScrapeAndApplyArtworkBackgroundAsync(entry, notifyToast: true);
         return entry;
     }
 
@@ -1755,8 +1878,10 @@ public sealed class WebUiBridge : IDisposable
         var path = payload.GetProperty("path").GetString() ?? "";
         var title = payload.TryGetProperty("title", out var t) ? t.GetString() : null;
         var entry = _libraryService.AddCustomGame(path, title);
+        _selectedInspectGameId = entry.Id;
         _cachedGames = _libraryService.ScanAllAsync(_settings.ExcludedGameIds).GetAwaiter().GetResult();
         BroadcastStateSnapshot();
+        _ = ScrapeAndApplyArtworkBackgroundAsync(entry, notifyToast: true);
         return entry;
     }
 
@@ -1764,9 +1889,232 @@ public sealed class WebUiBridge : IDisposable
     {
         var gameId = payload.GetProperty("gameId").GetString() ?? "";
         _libraryService.RemoveCustomGame(gameId);
+        if (string.Equals(_selectedInspectGameId, gameId, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedInspectGameId = null;
+        }
+        if (_runningGame is not null &&
+            string.Equals(_runningGame.Id, gameId, StringComparison.OrdinalIgnoreCase) &&
+            !_runningGame.IsCurrentlyRunning)
+        {
+            _runningGame = null;
+        }
         _cachedGames = _libraryService.ScanAllAsync(_settings.ExcludedGameIds).GetAwaiter().GetResult();
         BroadcastStateSnapshot();
-        return new { removed = true };
+        return new { removed = true, gameId };
+    }
+
+    private async Task<ScrapedGameArtwork> ScrapeGameCoverAsync(JsonElement payload)
+    {
+        var gameId = payload.GetProperty("gameId").GetString() ?? "";
+        var query = payload.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : null;
+        var game = FindGameById(gameId) ?? throw new InvalidOperationException("未找到目标游戏");
+
+        var art = await _libraryService.ArtworkScraper
+            .ScrapeArtworkAsync(game, query, TryExtractExeIconCardPng)
+            .ConfigureAwait(false);
+
+        if (art.Found)
+        {
+            ApplyArtworkToGame(game, art);
+            BroadcastStateSnapshot();
+        }
+        return art;
+    }
+
+    private async Task<ScrapedGameArtwork?> PickGameCoverFileAsync(JsonElement payload)
+    {
+        var gameId = payload.GetProperty("gameId").GetString() ?? "";
+        var game = FindGameById(gameId) ?? throw new InvalidOperationException("未找到目标游戏");
+        string? selectedImg = null;
+
+        await _dispatcher.InvokeAsync(() =>
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = $"选择「{game.Title}」的自定义封面图片",
+                Filter = "图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp|所有文件 (*.*)|*.*"
+            };
+            if (dlg.ShowDialog() == true)
+            {
+                selectedImg = dlg.FileName;
+            }
+        });
+
+        if (string.IsNullOrWhiteSpace(selectedImg))
+        {
+            return null;
+        }
+
+        var art = _libraryService.ArtworkScraper.ImportLocalCoverFile(game.Id, selectedImg);
+        if (art.Found)
+        {
+            ApplyArtworkToGame(game, art);
+            BroadcastStateSnapshot();
+        }
+        return art;
+    }
+
+    private async Task<object> RenameCustomGameAsync(JsonElement payload)
+    {
+        var gameId = payload.GetProperty("gameId").GetString() ?? "";
+        var newTitle = (payload.TryGetProperty("title", out var t) ? t.GetString() : null)?.Trim();
+        var rescrape = payload.TryGetProperty("rescrape", out var rs) && rs.ValueKind == JsonValueKind.True;
+
+        if (string.IsNullOrWhiteSpace(newTitle))
+        {
+            throw new InvalidOperationException("游戏名称不能为空");
+        }
+
+        bool updated = _libraryService.UpdateCustomGameMetadata(gameId, newTitle: newTitle);
+        if (!updated)
+        {
+            throw new InvalidOperationException("仅支持重命名自定义添加的游戏");
+        }
+
+        _cachedGames = await _libraryService.ScanAllAsync(_settings.ExcludedGameIds).ConfigureAwait(false);
+        var target = FindGameById(gameId);
+        ScrapedGameArtwork? scraped = null;
+        if (rescrape && target is not null)
+        {
+            scraped = await _libraryService.ArtworkScraper
+                .ScrapeArtworkAsync(target, newTitle, TryExtractExeIconCardPng)
+                .ConfigureAwait(false);
+            if (scraped.Found)
+            {
+                ApplyArtworkToGame(target, scraped);
+            }
+        }
+
+        BroadcastStateSnapshot();
+        return new { ok = true, title = newTitle, scraped };
+    }
+
+    private void ApplyArtworkToGame(GameEntry game, ScrapedGameArtwork art)
+    {
+        if (!string.IsNullOrWhiteSpace(art.CoverImageUrl))
+        {
+            game.CoverImageUrl = art.CoverImageUrl;
+        }
+        if (!string.IsNullOrWhiteSpace(art.HeroImageUrl))
+        {
+            game.HeroImageUrl = art.HeroImageUrl;
+            game.HeroBlurImageUrl = art.HeroImageUrl;
+        }
+
+        if (game.Platform == GamePlatform.Custom)
+        {
+            _libraryService.UpdateCustomGameMetadata(
+                game.Id,
+                coverImageUrl: game.CoverImageUrl,
+                heroImageUrl: game.HeroImageUrl);
+        }
+
+        var cached = _cachedGames.FirstOrDefault(g => string.Equals(g.Id, game.Id, StringComparison.OrdinalIgnoreCase));
+        if (cached is not null && !ReferenceEquals(cached, game))
+        {
+            cached.CoverImageUrl = game.CoverImageUrl;
+            cached.HeroImageUrl = game.HeroImageUrl;
+            cached.HeroBlurImageUrl = game.HeroBlurImageUrl;
+        }
+    }
+
+    private async Task ScrapeAndApplyArtworkBackgroundAsync(GameEntry entry, bool notifyToast)
+    {
+        try
+        {
+            var art = await _libraryService.ArtworkScraper
+                .ScrapeArtworkAsync(entry, customSearchQuery: null, TryExtractExeIconCardPng)
+                .ConfigureAwait(false);
+
+            if (art.Found)
+            {
+                var current = FindGameById(entry.Id) ?? entry;
+                ApplyArtworkToGame(current, art);
+                BroadcastStateSnapshot();
+                if (notifyToast)
+                {
+                    NotifyToast("success", $"{current.Title}：{art.Message ?? "封面刮削完成"}");
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient background cover scrape failures
+        }
+    }
+
+    private async Task BackfillMissingCustomCoversSilentAsync()
+    {
+        try
+        {
+            await Task.Delay(2500).ConfigureAwait(false);
+            var missing = _cachedGames
+                .Where(g => g.Platform == GamePlatform.Custom && string.IsNullOrWhiteSpace(g.CoverImageUrl))
+                .Take(8)
+                .ToList();
+            if (missing.Count == 0) return;
+
+            bool anyUpdated = false;
+            foreach (var game in missing)
+            {
+                var art = await _libraryService.ArtworkScraper
+                    .ScrapeArtworkAsync(game, customSearchQuery: null, TryExtractExeIconCardPng)
+                    .ConfigureAwait(false);
+                if (art.Found)
+                {
+                    ApplyArtworkToGame(game, art);
+                    anyUpdated = true;
+                }
+            }
+
+            if (anyUpdated)
+            {
+                BroadcastStateSnapshot();
+            }
+        }
+        catch
+        {
+            // Ignore silent cover backfill failures on offline boots
+        }
+    }
+
+    private static bool TryExtractExeIconCardPng(string exePath, string destPngPath)
+    {
+        try
+        {
+            using var icon = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+            if (icon is null) return false;
+
+            const int w = 300;
+            const int h = 450;
+            using var bmp = new System.Drawing.Bitmap(w, h);
+            using var g = System.Drawing.Graphics.FromImage(bmp);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+
+            using var bgBrush = new System.Drawing.Drawing2D.LinearGradientBrush(
+                new System.Drawing.Rectangle(0, 0, w, h),
+                System.Drawing.Color.FromArgb(255, 22, 30, 46),
+                System.Drawing.Color.FromArgb(255, 11, 15, 24),
+                55f);
+            g.FillRectangle(bgBrush, 0, 0, w, h);
+
+            using var glowBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(42, 56, 189, 248));
+            g.FillEllipse(glowBrush, 60, 105, 180, 180);
+
+            using var iconBmp = icon.ToBitmap();
+            int iconSize = 112;
+            g.DrawImage(iconBmp, (w - iconSize) / 2, 136, iconSize, iconSize);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destPngPath)!);
+            bmp.Save(destPngPath, System.Drawing.Imaging.ImageFormat.Png);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private object ReadGameConfigAndLog(JsonElement payload)
@@ -4502,14 +4850,16 @@ public sealed class WebUiBridge : IDisposable
             scheduler.Connect();
             dynamic rootFolder = scheduler.GetFolder("\\");
 
-            // Skip redundant re-registration on every startup if the task already matches current exePath
+            // Skip redundant re-registration on every startup if the task already matches current exePath and logon delay
             try
             {
                 dynamic? existing = rootFolder.GetTask(ElevatedStartupTaskName);
                 if (existing is not null && (bool)existing.Enabled && (int)existing.Definition.Principal.RunLevel == 1)
                 {
                     dynamic actions = existing.Definition.Actions;
-                    if ((int)actions.Count >= 1)
+                    dynamic triggers = existing.Definition.Triggers;
+                    string? curDelay = (int)triggers.Count >= 1 ? triggers[1].Delay as string : null;
+                    if ((int)actions.Count >= 1 && string.Equals(curDelay, "PT5S", StringComparison.OrdinalIgnoreCase))
                     {
                         string? curPath = actions[1].Path as string;
                         string? curArgs = actions[1].Arguments as string;
@@ -4540,6 +4890,7 @@ public sealed class WebUiBridge : IDisposable
 
             dynamic trigger = task.Triggers.Create(9); // TASK_TRIGGER_LOGON
             trigger.Enabled = true;
+            trigger.Delay = "PT5S"; // Let DWM, GPU driver, and DPI scaling settle before starting WebView2 host
 
             dynamic action = task.Actions.Create(0); // TASK_ACTION_EXEC
             action.Path = exePath;
