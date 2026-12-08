@@ -18,6 +18,7 @@ public sealed class GameXInputIsolator : IDisposable
     private const uint PROCESS_VM_READ = 0x0010;
     private const uint PROCESS_VM_WRITE = 0x0020;
     private const uint PROCESS_QUERY_INFORMATION = 0x0400;
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     private const uint RequiredProcessAccess =
         PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE;
 
@@ -86,6 +87,9 @@ public sealed class GameXInputIsolator : IDisposable
         "BEService",
         "SGuard",
         "AntiCheatExpert",
+        "ACE-Guard",
+        "ACE-Base",
+        "ACE-SSC",
         "EAAntiCheat",
         "vgk",
         "randgrid",
@@ -156,6 +160,10 @@ public sealed class GameXInputIsolator : IDisposable
         nint lpParameter,
         uint dwCreationFlags,
         out uint lpThreadId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(nint hProcess, uint dwFlags, System.Text.StringBuilder lpExeName, ref uint lpdwSize);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(nint hHandle, uint dwMilliseconds);
@@ -294,6 +302,21 @@ public sealed class GameXInputIsolator : IDisposable
         catch
         {
             return false;
+        }
+
+        // Zero-intrusion anti-cheat preflight BEFORE ever requesting PROCESS_CREATE_THREAD / PROCESS_VM_WRITE:
+        // prevents triggering kernel anti-cheat callbacks (e.g. Tencent ACE in Wuthering Waves, EAC, Vanguard).
+        if (!enabled && !allowSelfForTest)
+        {
+            string? exePath = TryQueryProcessImagePathLimited(pid);
+            if (!string.IsNullOrWhiteSpace(exePath))
+            {
+                string? exeDir = Path.GetDirectoryName(exePath);
+                if (!string.IsNullOrWhiteSpace(exeDir) && !IsProcessPathAntiCheatSafe(exeDir))
+                {
+                    return false;
+                }
+            }
         }
 
         nint hProc = OpenProcess(RequiredProcessAccess, false, (uint)pid);
@@ -440,6 +463,52 @@ public sealed class GameXInputIsolator : IDisposable
         }
 
         return false;
+    }
+
+    private static string? TryQueryProcessImagePathLimited(int pid)
+    {
+        nint hLimited = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (hLimited == 0)
+        {
+            return null;
+        }
+        try
+        {
+            var sb = new System.Text.StringBuilder(1024);
+            uint len = (uint)sb.Capacity;
+            return QueryFullProcessImageNameW(hLimited, 0, sb, ref len) && len > 0
+                ? sb.ToString(0, (int)len)
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(hLimited);
+        }
+    }
+
+    private static bool IsProcessPathAntiCheatSafe(string exeDir)
+    {
+        // Check exeDir and up to 3 parent directories (e.g. Wuthering Waves Game\Client\Binaries\Win64 -> Wuthering Waves Game)
+        string? cur = exeDir;
+        for (int level = 0; level < 4 && !string.IsNullOrWhiteSpace(cur); level++)
+        {
+            if (!IsDirectoryAntiCheatSafe(cur))
+            {
+                return false;
+            }
+            var parent = Directory.GetParent(cur);
+            if (parent is null || parent.Parent is null)
+            {
+                // Stop before scanning drive roots (e.g. C:\ or D:\)
+                break;
+            }
+            cur = parent.FullName;
+        }
+        return true;
     }
 
     private static bool IsDirectoryAntiCheatSafe(string exeDir)

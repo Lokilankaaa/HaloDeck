@@ -6,6 +6,21 @@
   window.addEventListener("error", (e) => window.__hoErrors.push(e.message || String(e)));
   window.addEventListener("unhandledrejection", (e) => window.__hoErrors.push(String(e.reason || e)));
 
+  // Lightweight compositor repaint nudge used by QamWindow/MainWindow after cold boot, DPI switch, or DWM resume
+  window.__hoForceRepaint = () => {
+    try {
+      const root = document.documentElement;
+      if (!root) return;
+      root.style.transform = "translateZ(0)";
+      void root.offsetHeight;
+      requestAnimationFrame(() => {
+        root.style.transform = "";
+      });
+    } catch {
+      // Ignore transient style errors
+    }
+  };
+
   const IS_QAM = new URLSearchParams(window.location.search).get("mode") === "qam";
   document.body.classList.toggle("mode-qam", IS_QAM);
   document.body.classList.toggle("mode-console", !IS_QAM);
@@ -27,8 +42,16 @@
     OptiScalerStable: { license: "MIT", author: "OptiScaler Team", url: "https://github.com/optiscaler/OptiScaler" },
     OptiPatcher: { license: "MIT", author: "OptiScaler Team", url: "https://github.com/optiscaler/OptiPatcher" },
     Fakenvapi: { license: "MIT", author: "FakeMichau", url: "https://github.com/optiscaler/fakenvapi" },
-    MfgUnlocker: { license: "MIT", author: "dashdogy", url: "https://github.com/dashdogy/MFG-Unlocker" }
+    MfgUnlocker: { license: "MIT", author: "dashdogy", url: "https://github.com/dashdogy/MFG-Unlocker" },
+    NukemDlssgToFsr3: { license: "GPL-3.0", author: "Nukem9", url: "https://www.nexusmods.com/site/mods/738" }
   };
+
+  const EXPERIENCE_MODES = [
+    { id: "auto", icon: "✨", label: "自动适配", desc: "按本机硬件形态自动匹配，非 GPD 设备自动降级" },
+    { id: "desktop", icon: "🖥️", label: "桌面模式", desc: "台式机 / 笔记本专用：隐藏掌机项，零驱动专注超分、冰箱、混音与监控" },
+    { id: "coexist", icon: "🎮", label: "通用掌机", desc: "ROG Ally / Legion Go 等：不冲突原厂温控，保留超分、陀螺仪与工具箱" },
+    { id: "full", icon: "⚡", label: "GPD 专享", desc: "仅 GPD 掌机可用：解锁 SMU 功耗墙、EC 风扇曲线与实体背键直控" }
+  ];
 
   const DEFAULT_CONFIG = {
     proxyDllName: "auto",
@@ -87,10 +110,13 @@
     { value: 0x002B, label: "Tab" },
     { value: 0x0029, label: "Esc" },
     { value: 0x0068, label: "F13 (呼出侧栏)" },
-    { value: 0x0069, label: "F14 (切换帧率窗)" },
-    { value: 0x006A, label: "F15 (超分菜单)" },
-    { value: 0x006B, label: "F16 (打开主界面)" },
+    { value: 0x006D, label: "F18 (切换帧率窗 · 零冲突)" },
+    { value: 0x006E, label: "F19 (超分菜单 · 零冲突)" },
+    { value: 0x006F, label: "F20 (打开主界面 · 零冲突)" },
     { value: 0x006C, label: "F17 (体感触发 · 零冲突)" },
+    { value: 0x0069, label: "F14 (帧率窗 · 旧)" },
+    { value: 0x006A, label: "F15 (超分 · 旧)" },
+    { value: 0x006B, label: "F16 (打开主界面)" },
     { value: 0x0049, label: "Insert (超分菜单)" }
   ];
 
@@ -112,10 +138,13 @@
     }
     fnKeys.push(
       { value: 0x0068, label: "F13 侧栏", special: true },
-      { value: 0x0069, label: "F14 帧率窗", special: true },
-      { value: 0x006A, label: "F15 超分", special: true },
-      { value: 0x006B, label: "F16 主界面", special: true },
-      { value: 0x006C, label: "F17 体感", special: true }
+      { value: 0x006D, label: "F18 帧率窗", special: true },
+      { value: 0x006E, label: "F19 超分", special: true },
+      { value: 0x006F, label: "F20 主界面", special: true },
+      { value: 0x006C, label: "F17 体感", special: true },
+      { value: 0x0069, label: "F14" },
+      { value: 0x006A, label: "F15" },
+      { value: 0x006B, label: "F16" }
     );
 
     const modifiers = [
@@ -151,7 +180,7 @@
     return [
       { title: "字母键 (A–Z)", keys: letters },
       { title: "数字与符号", keys: numbers },
-      { title: "功能键 (F1–F17)", keys: fnKeys },
+      { title: "功能键 (F1–F20 · 零冲突)", keys: fnKeys },
       { title: "修饰键", keys: modifiers },
       { title: "控制与方向键", keys: controls }
     ];
@@ -180,6 +209,9 @@
     m.F15 = 0x006A;
     m.F16 = 0x006B;
     m.F17 = 0x006C;
+    m.F18 = 0x006D;
+    m.F19 = 0x006E;
+    m.F20 = 0x006F;
     return m;
   })();
 
@@ -195,7 +227,8 @@
       [0x004F, "→"], [0x0050, "←"], [0x0051, "↓"], [0x0052, "↑"],
       [0x00E0, "Ctrl"], [0x00E1, "Shift"], [0x00E2, "Alt"], [0x00E3, "Win"],
       [0x00E4, "RCtrl"], [0x00E5, "RShift"], [0x00E6, "RAlt"], [0x00E7, "RWin"],
-      [0x0068, "F13"], [0x0069, "F14"], [0x006A, "F15"], [0x006B, "F16"], [0x006C, "F17"]
+      [0x0068, "F13"], [0x0069, "F14"], [0x006A, "F15"], [0x006B, "F16"], [0x006C, "F17"],
+      [0x006D, "F18"], [0x006E, "F19"], [0x006F, "F20"]
     ]);
     for (let i = 0; i < 26; i++) map.set(0x0004 + i, String.fromCharCode(65 + i));
     for (let i = 1; i <= 9; i++) map.set(0x001E + (i - 1), String(i));
@@ -309,6 +342,18 @@
     return state.snapshot?.hardwareProfile || {};
   }
 
+  function getExperienceModeKey() {
+    return getHwProfile().experienceModeKey || "full";
+  }
+
+  function isDesktopCompanionMode() {
+    return getExperienceModeKey() === "desktop";
+  }
+
+  function canManageTdpAndFan() {
+    return getHwProfile().shouldManageTdpAndFan !== false;
+  }
+
   function getDisplayModel() {
     return getHwProfile().displayModel || "GPD WIN 5";
   }
@@ -317,9 +362,95 @@
     return getHwProfile().shortGpuName || "8060S";
   }
 
+  function getRealGpuLabel() {
+    return getHwProfile().shortGpuName || getHwProfile().gpuTierLabel || "8060S";
+  }
+
+  function getRealCpuLabel() {
+    return getHwProfile().shortCpuName || "";
+  }
+
+  function getRealRamLabel() {
+    return getHwProfile().ramSummary || "";
+  }
+
+  function formatCompactTempPair(sys, manageHw) {
+    if (manageHw || (sys?.cpuTempC || 0) > 0) {
+      return `C${sys?.cpuTempC || "--"}°/G${sys?.gpuTempC || "--"}°`;
+    }
+    return `G${sys?.gpuTempC || "--"}°`;
+  }
+
+  function formatSpacedTempPair(sys, manageHw) {
+    if (manageHw || (sys?.cpuTempC || 0) > 0) {
+      return `C ${sys?.cpuTempC || "--"}° · G ${sys?.gpuTempC || "--"}°`;
+    }
+    return `GPU ${sys?.gpuTempC || "--"}°C`;
+  }
+
+  function formatCpuClockSub(sys) {
+    const cpuLabel = getRealCpuLabel() || sys?.cpuName || "CPU";
+    return sys?.cpuClockMhz > 0 ? `${sys.cpuClockMhz} MHz · ${cpuLabel}` : cpuLabel;
+  }
+
+  function resolvePowerCeiling(arr) {
+    const peak = Array.isArray(arr) && arr.length ? Math.max(...arr.map((v) => Number(v) || 0)) : 0;
+    return Math.max(120, Math.ceil(Math.max(peak * 1.15, 100) / 50) * 50);
+  }
+
   function supportsGpdBackKeysUi(gpd) {
     const hp = getHwProfile();
+    if (hp.experienceModeKey === "desktop") return false;
     return !!(gpd && gpd.connected) || hp.supportsGpdBackKeys !== false;
+  }
+
+  function syncExperienceModeDom() {
+    const hp = getHwProfile();
+    const expKey = hp.experienceModeKey || "full";
+    document.body.dataset.experienceMode = expKey;
+
+    const modeChip = document.getElementById("topModeChip");
+    if (modeChip) {
+      modeChip.classList.remove("is-desktop", "is-coexist", "is-full");
+      modeChip.classList.add(`is-${expKey}`);
+      modeChip.textContent = tr(expKey === "desktop" ? "🖥️ 桌面模式" : (expKey === "coexist" ? "🎮 通用掌机" : "⚡ GPD 专享"));
+    }
+
+    const devEl = document.getElementById("deviceTag");
+    if (devEl) {
+      if (expKey === "desktop") {
+        const vramTag = hp.dedicatedVramMb > 0 ? ` ${Math.round(hp.dedicatedVramMb / 1024)}GB` : "";
+        const cpuTag = hp.shortCpuName ? ` · ${hp.shortCpuName}` : "";
+        devEl.textContent = tr(`${getRealGpuLabel()}${vramTag}${cpuTag}`);
+        devEl.title = hp.desktopSpecSummary || hp.gpuName || "";
+      } else if (expKey === "coexist") {
+        devEl.textContent = tr(`${getDisplayModel()} · 通用掌机模式`);
+        devEl.title = hp.gpuName || "";
+      } else {
+        devEl.textContent = hp.headerSubtitle || `${getDisplayModel()} · ${getShortGpuName()}`;
+        devEl.title = hp.gpuName || "";
+      }
+    }
+
+    const navHome = document.querySelector('.tab-btn[data-nav="handheld"]');
+    if (navHome) {
+      navHome.textContent = tr(expKey === "desktop" ? "桌面工作台" : (expKey === "coexist" ? "掌机主页" : "快捷总控"));
+    }
+    const navOpti = document.querySelector('.tab-btn[data-nav="opti"]');
+    if (navOpti) {
+      navOpti.textContent = tr("游戏与超分");
+    }
+    const navMon = document.querySelector('.tab-btn[data-nav="monitor"]');
+    if (navMon) {
+      navMon.textContent = tr(expKey === "full" ? "硬件与监控" : "性能监控");
+    }
+
+    // Hide handheld LB/RB bumper prompts in Desktop Companion mode when no gamepad is attached
+    const hasGamepad = (state.snapshot?.connectedControllers || 0) > 0;
+    const hideBumpers = expKey === "desktop" && !hasGamepad;
+    document.querySelectorAll(".top-nav .bumper-cap, .qam-rail .qam-bumper").forEach((el) => {
+      el.classList.toggle("hidden", hideBumpers);
+    });
   }
 
   function isBiosAutoFanMode(hw) {
@@ -347,6 +478,11 @@
     activeGameId: null,
     selectedPresetId: "strix-halo-quality",
     _userModifiedConfig: false,
+    _desktopInitialTabApplied: false,
+    audioMixerOpen: false,
+    audioSessions: [],
+    audioSessionsLoading: false,
+    _audioAutoFetched: false,
     config: { ...DEFAULT_CONFIG },
     advancedOpen: false,
     powerAdvancedOpen: false,
@@ -703,14 +839,117 @@
     return `${sys.refreshRateHz || "--"}Hz`;
   }
 
-  function buildRefreshOptions(sys) {
-    const baseRates = (sys?.supportedRefreshRates && sys.supportedRefreshRates.length)
-      ? sys.supportedRefreshRates.map((h) => ({ value: String(h), label: `${h}Hz` }))
-      : [{ value: "60", label: "60Hz" }, { value: "120", label: "120Hz" }];
+  function buildRefreshOptions(sys, forQam = false) {
+    const raw = (sys?.supportedRefreshRates && sys.supportedRefreshRates.length)
+      ? sys.supportedRefreshRates
+      : [60, 120];
+    let chosen = raw;
+    if (forQam && raw.length > 5) {
+      const activeHz = Number(sys?.refreshRateHz) || 0;
+      const picked = new Set();
+      [60, 120, 144, activeHz, raw[raw.length - 1]].forEach((h) => {
+        if (h > 0 && raw.includes(h)) picked.add(h);
+      });
+      for (const h of raw) {
+        if (picked.size >= 5) break;
+        picked.add(h);
+      }
+      chosen = Array.from(picked).sort((a, b) => a - b);
+    }
+    const baseRates = chosen.map((h) => ({ value: String(h), label: `${h}Hz` }));
     if (sys?.dynamicRefreshSupported || sys?.isDynamicRefreshRate) {
       return [...baseRates, { value: "drr", label: "动态" }];
     }
     return baseRates;
+  }
+
+  function buildGamePerfRefreshOptions(sys, compact = false) {
+    const raw = (sys?.supportedRefreshRates && sys.supportedRefreshRates.length)
+      ? sys.supportedRefreshRates
+      : [60, 120];
+    const maxHz = raw[raw.length - 1] || 120;
+    const opts = [{ value: "0", label: "跟随全局" }];
+    if (raw.includes(60) || maxHz < 120) opts.push({ value: "60", label: "60Hz" });
+    if (raw.includes(120) || maxHz === 120) opts.push({ value: "120", label: "120Hz" });
+    if (maxHz > 120 && !compact) {
+      opts.push({ value: String(maxHz), label: `${maxHz}Hz` });
+    } else if (maxHz > 120 && compact && !opts.some((o) => o.value === "120")) {
+      opts.push({ value: String(maxHz), label: `${maxHz}Hz` });
+    } else if (maxHz > 120 && compact) {
+      opts.push({ value: String(maxHz), label: `${maxHz}Hz` });
+    }
+    opts.push({ value: "-1", label: "动态" });
+    return opts;
+  }
+
+  function computeVrrFpsCap(hz) {
+    const n = Math.round(Number(hz) || 0);
+    if (n < 50) return 0;
+    return Math.max(40, n - Math.max(3, Math.round(n * 0.03)));
+  }
+
+  function getMonitorRefreshProfile(sys) {
+    const supported = Array.isArray(sys?.supportedRefreshRates)
+      ? sys.supportedRefreshRates.map((h) => Number(h) || 0).filter((h) => h >= 40)
+      : [];
+    const activeHz = Math.max(60, Number(sys?.refreshRateHz) || (supported.length ? supported[supported.length - 1] : 60));
+    const maxHz = Math.max(activeHz, Number(sys?.maxMonitorRefreshRateHz) || 0, ...(supported.length ? supported : [activeHz]));
+    const vrrCap = computeVrrFpsCap(activeHz);
+    const maxVrrCap = computeVrrFpsCap(maxHz);
+    const name = (sys?.primaryMonitorName || "").trim();
+    return { name, activeHz, maxHz, vrrCap, maxVrrCap };
+  }
+
+  function buildRtssCapPresets(sys, expanded = false) {
+    const { activeHz, vrrCap } = getMonitorRefreshProfile(sys);
+    let raw;
+    if (activeHz >= 200) {
+      raw = expanded ? [0, 60, 90, 120, 180, vrrCap] : [0, 60, 120, 180, vrrCap];
+    } else if (activeHz >= 135) {
+      raw = expanded ? [0, 45, 60, 90, 120, vrrCap] : [0, 60, 90, 120, vrrCap];
+    } else if (activeHz >= 100) {
+      raw = expanded ? [0, 40, 45, 60, 90, vrrCap] : [0, 40, 60, 90, vrrCap];
+    } else {
+      raw = expanded ? [0, 30, 40, 45, 50, vrrCap || 60] : [0, 30, 40, 50, vrrCap || 60];
+    }
+    const seen = new Set();
+    return raw.filter((v) => {
+      if (v < 0 || seen.has(v)) return false;
+      seen.add(v);
+      return true;
+    });
+  }
+
+  function buildOptiFpsLimitOptions(sys, compact = false) {
+    const { activeHz, vrrCap } = getMonitorRefreshProfile(sys);
+    const vals = activeHz >= 200
+      ? [60, 120, 180, vrrCap]
+      : (activeHz >= 135 ? [60, 120, vrrCap] : (activeHz >= 100 ? [60, 90, vrrCap] : [45, vrrCap || 60]));
+    const uniq = Array.from(new Set(vals.filter((v) => v > 0))).sort((a, b) => a - b);
+    return [
+      { value: "0", label: compact ? "不限" : "不限帧" },
+      ...uniq.map((v) => ({
+        value: String(v),
+        label: v === vrrCap ? (compact ? `${v}` : `${v} (VRR)`) : (compact ? `${v}` : `${v} 帧`)
+      }))
+    ];
+  }
+
+  function buildDmfgTargetOptions(sys, compact = false) {
+    const { activeHz, vrrCap } = getMonitorRefreshProfile(sys);
+    const vals = activeHz >= 135 ? [60, 120, vrrCap] : [60, 90, vrrCap || 120];
+    const uniq = Array.from(new Set(vals.filter((v) => v > 0))).sort((a, b) => a - b);
+    return [
+      { value: "0", label: compact ? "DMFG 自动" : "自动贴合" },
+      ...uniq.map((v) => ({ value: String(v), label: String(v) }))
+    ];
+  }
+
+  function formatFgInputBadge(mode) {
+    const m = (mode || "auto").toLowerCase();
+    if (m === "dlssg") return "DLSS-G";
+    if (m === "upscaler") return "通用光流";
+    return "智能自动";
   }
 
   function formatStandbyEta(sys) {
@@ -866,10 +1105,26 @@
 
   function formatResShort(resStr) {
     if (!resStr) return "1080p";
+    if (resStr.startsWith("3840x")) return "4K";
+    if (resStr.startsWith("3440x")) return "带鱼2K";
+    if (resStr.startsWith("2560x")) return "2K";
     if (resStr.startsWith("1920x")) return "1080p";
     if (resStr.startsWith("1600x")) return "900p";
     if (resStr.startsWith("1280x")) return "720p";
     return resStr;
+  }
+
+  function buildResolutionOptions(sys, maxCount = 4) {
+    const curRes = `${sys?.screenWidth || 1920}x${sys?.screenHeight || 1080}`;
+    const raw = (sys?.supportedResolutions && sys.supportedResolutions.length)
+      ? sys.supportedResolutions
+      : ["2560x1440", "1920x1080", "1600x900", "1280x720"];
+    const picked = raw.slice(0, maxCount);
+    if (curRes && !picked.includes(curRes)) {
+      if (picked.length >= maxCount) picked[picked.length - 1] = curRes;
+      else picked.unshift(curRes);
+    }
+    return picked.map((r) => ({ value: r, label: formatResShort(r) }));
   }
 
   function formatEta(minutes) {
@@ -1067,16 +1322,20 @@
       : "";
 
     return `
-      <svg class="sparkline-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-        <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="${gridDash}" stroke-dasharray="3 3" />
-        <line x1="${padX}" y1="${padY + innerH / 2}" x2="${W - padX}" y2="${padY + innerH / 2}" stroke="${gridDash}" stroke-dasharray="3 3" />
-        <line x1="${padX}" y1="${padY + innerH}" x2="${W - padX}" y2="${padY + innerH}" stroke="${gridBase}" />
-        ${areaA}
-        ${ptsA ? `<polyline fill="none" stroke="${safeColorA}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" points="${ptsA}" />` : ""}
-        ${ptsB ? `<polyline fill="none" stroke="${safeColorB}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 2" points="${ptsB}" />` : ""}
-        <text x="${padX + 2}" y="11" fill="${safeColorA}" font-size="9.5" font-weight="600">${esc(labelA)}: ${esc(Math.round(lastA))}</text>
-        ${seriesB ? `<text x="${W - padX - 2}" y="11" text-anchor="end" fill="${safeColorB}" font-size="9.5" font-weight="600">${esc(labelB)}: ${esc(Math.round(lastB))}</text>` : ""}
-      </svg>
+      <div class="sparkline-wrap">
+        <div class="sparkline-legend">
+          <span class="sparkline-legend-item" style="color:${safeColorA};">${esc(labelA)}: ${esc(Math.round(lastA))}</span>
+          ${seriesB ? `<span class="sparkline-legend-item" style="color:${safeColorB};">${esc(labelB)}: ${esc(Math.round(lastB))}</span>` : ""}
+        </div>
+        <svg class="sparkline-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="${gridDash}" stroke-dasharray="3 3" />
+          <line x1="${padX}" y1="${padY + innerH / 2}" x2="${W - padX}" y2="${padY + innerH / 2}" stroke="${gridDash}" stroke-dasharray="3 3" />
+          <line x1="${padX}" y1="${padY + innerH}" x2="${W - padX}" y2="${padY + innerH}" stroke="${gridBase}" />
+          ${areaA}
+          ${ptsA ? `<polyline fill="none" stroke="${safeColorA}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" points="${ptsA}" />` : ""}
+          ${ptsB ? `<polyline fill="none" stroke="${safeColorB}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 2" points="${ptsB}" />` : ""}
+        </svg>
+      </div>
     `;
   }
 
@@ -1106,12 +1365,18 @@
     const fpsText = sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待检测游戏";
     const frameTimeText = sys.frameTimeMs > 0
       ? `${sys.frameTimeMs.toFixed(1)} ms · ETW 无钩子`
-      : ((hw.daemonVersion || 0) >= 3 ? "DX11 / DX12 / Vulkan 就绪" : "升级硬件服务 v3 解锁");
+      : (!canManageTdpAndFan()
+        ? (sys.rtssRunning ? "RTSS 帧率采集就绪" : "启动 RTSS 可采集游戏帧率")
+        : ((hw.daemonVersion || 0) >= 3 ? "DX11 / DX12 / Vulkan 就绪" : "升级硬件服务 v3 解锁"));
 
     const topApuLabel = document.getElementById("topApuLabel");
     if (topApuLabel) {
       const fpsPrefix = sys.currentFps > 0 ? `${sys.currentFps}FPS · ` : "";
-      topApuLabel.textContent = `${fpsPrefix}${apuText} · C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}°`;
+      if (canManageTdpAndFan()) {
+        topApuLabel.textContent = `${fpsPrefix}${apuText} · C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}°`;
+      } else {
+        topApuLabel.textContent = `${fpsPrefix}${getRealGpuLabel()} ${sys.gpuUsagePercent || 0}% · ${formatCompactTempPair(sys, false)}`;
+      }
     }
 
     const curTdp = state.snapshot?.settings?.currentTdpWatts || 45;
@@ -1120,21 +1385,30 @@
     const topSysLabel = document.getElementById("topSysLabel");
     if (topSysLabel) {
       const hzShort = sys.isDynamicRefreshRate ? `动态${sys.refreshRateHz || 120}Hz` : `${sys.refreshRateHz || "--"}Hz`;
-      topSysLabel.textContent = `${hzShort} · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC直供"}`;
+      if (isDesktopCompanionMode()) {
+        topSysLabel.textContent = `${hzShort} · ${formatResShort(`${sys.screenWidth || 1920}x${sys.screenHeight || 1080}`)}`;
+      } else {
+        topSysLabel.textContent = `${hzShort} · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC直供"}`;
+      }
       localizeSubtree(topSysLabel, { cacheOriginal: true });
     }
 
     const dispRefreshSub = document.getElementById("dispRefreshSub");
     if (dispRefreshSub) {
-      dispRefreshSub.textContent = tr(`${formatRefreshTag(sys)}${sys.dynamicRefreshSupported ? " · VRR 自适应" : ""}`);
+      const monPrefix = sys.primaryMonitorName ? `${sys.primaryMonitorName} · ` : "";
+      dispRefreshSub.textContent = tr(`${monPrefix}${formatRefreshTag(sys)}${sys.dynamicRefreshSupported ? " · VRR 自适应" : ""}`);
     }
 
     const ckFps = document.getElementById("ckFps");
     if (ckFps) ckFps.textContent = tr(sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待机");
     const ckFpsSub = document.getElementById("ckFpsSub");
-    if (ckFpsSub) ckFpsSub.textContent = tr(sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : "DX12/VK 就绪");
+    if (ckFpsSub) {
+      ckFpsSub.textContent = tr(sys.frameTimeMs > 0
+        ? `${sys.frameTimeMs.toFixed(1)} ms`
+        : (!canManageTdpAndFan() ? (sys.rtssRunning ? "RTSS 就绪" : "需 RTSS") : "DX12/VK 就绪"));
+    }
     const ckTemp = document.getElementById("ckTemp");
-    if (ckTemp) ckTemp.textContent = `C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°`;
+    if (ckTemp) ckTemp.textContent = tr(formatSpacedTempPair(sys, canManageTdpAndFan()));
     const ckCpuSub = document.getElementById("ckCpuSub");
     if (ckCpuSub) ckCpuSub.textContent = `CPU ${sys.cpuUsagePercent || 0}% · ${sys.cpuClockMhz || "--"}MHz`;
     const ckGpuClk = document.getElementById("ckGpuClk");
@@ -1235,16 +1509,23 @@
     setEl("kpiVram", `${vramUsedGb} / ${vramTotalGb} GB`);
     setEl("kpiVramSub", `专用 ${sys.vramUsedMb || 0}MB · 共享 ${sys.sharedVramUsedMb || 0}MB (${sharedGb}G)`);
     setEl("kpiCpuLoad", `${sys.cpuUsagePercent || 0}%`);
-    setEl("kpiCpuSub", sys.cpuClockMhz > 0 ? `${sys.cpuClockMhz} MHz` : (sys.cpuName || "AMD Ryzen"));
-    setEl("kpiCpuTemp", `CPU ${sys.cpuTempC || "--"}°C`);
-    setEl("kpiGpuTempSub", `GPU ${sys.gpuTempC || "--"}°C · 风扇 ${hw.fanRpm || 0} RPM`);
+    setEl("kpiCpuSub", formatCpuClockSub(sys));
+    if (!canManageTdpAndFan() && (sys.cpuTempC || 0) <= 0) {
+      setEl("kpiCpuTemp", `GPU ${sys.gpuTempC || "--"}°C`);
+      setEl("kpiGpuTempSub", sys.apuPowerWatts > 0 ? `GPU 功耗 ${sys.apuPowerWatts}W` : "CPU 温度需硬件监控驱动");
+    } else {
+      setEl("kpiCpuTemp", `CPU ${sys.cpuTempC || "--"}°C`);
+      setEl("kpiGpuTempSub", canManageTdpAndFan()
+        ? `GPU ${sys.gpuTempC || "--"}°C · 风扇 ${hw.fanRpm || 0} RPM`
+        : `GPU ${sys.gpuTempC || "--"}°C`);
+    }
     setEl("kpiMem", sys.totalRamGb > 0 ? `${sys.usedRamGb} / ${sys.totalRamGb} GB` : "-- GB");
     setEl("kpiBat", pfUi.badge);
     setEl("kpiBatSub", pfUi.kpiBatSub);
 
     // Bento live telemetry strip
     setEl("bentoLiveFps", sys.currentFps > 0 ? `${sys.currentFps} FPS` : "桌面待命");
-    setEl("bentoLiveTemp", `C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°`);
+    setEl("bentoLiveTemp", formatSpacedTempPair(sys, canManageTdpAndFan()));
     setEl("bentoLiveGpu", `${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz`);
     setEl("bentoLiveFan", hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权")));
 
@@ -1261,9 +1542,13 @@
     setEl("qamKpiFps", sys.currentFps > 0 ? `${sys.currentFps} FPS` : "-- FPS");
     setEl("qamKpiApu", sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W");
     setEl("qamKpiGpu", `${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}M`);
-    setEl("qamKpiTemp", `C ${sys.cpuTempC || "--"}° / G ${sys.gpuTempC || "--"}°`);
+    setEl("qamKpiTemp", (canManageTdpAndFan() || (sys.cpuTempC || 0) > 0)
+      ? `C ${sys.cpuTempC || "--"}° / G ${sys.gpuTempC || "--"}°`
+      : `GPU ${sys.gpuTempC || "--"}°C`);
     setEl("qamKpiVram", `${vramUsedGb}/${vramTotalGb}G (+${sharedGb}G)`);
-    setEl("qamKpiMem", `${sys.usedRamGb || "--"}G · ${hw.fanRpm || 0}RPM`);
+    setEl("qamKpiMem", canManageTdpAndFan()
+      ? `${sys.usedRamGb || "--"}G · ${hw.fanRpm || 0}RPM`
+      : `${sys.usedRamGb || "--"} / ${sys.totalRamGb || "--"}G`);
 
     const chartPower = document.getElementById("svgChartPowerTemp");
     if (chartPower) {
@@ -1279,7 +1564,9 @@
     }
     const qamSpark = document.getElementById("qamOsdSparkline");
     if (qamSpark) {
-      qamSpark.innerHTML = buildSvgChart(sys.apuWattsHistory || [], sys.gpuUsageHistory || [], 85, 100, "#2dd4bf", "#38bdf8", "APU W", "GPU %");
+      const manageHw = canManageTdpAndFan();
+      const wattCap = manageHw ? 85 : resolvePowerCeiling(sys.apuWattsHistory);
+      qamSpark.innerHTML = buildSvgChart(sys.apuWattsHistory || [], sys.gpuUsageHistory || [], wattCap, 100, "#2dd4bf", "#38bdf8", manageHw ? "APU W" : "GPU W", "GPU %");
     }
     const qamSpark2 = document.getElementById("qamOsdSparkline2");
     if (qamSpark2) {
@@ -1293,21 +1580,25 @@
     const qamRibbonLeft = document.getElementById("qamRibbonLeft");
     if (qamRibbonLeft) {
       const fpsBadge = sys.currentFps > 0 ? `${sys.currentFps} FPS · ` : "";
-      qamRibbonLeft.textContent = `${fpsBadge}APU ${apuText} / ${curTdp}W`;
+      qamRibbonLeft.textContent = canManageTdpAndFan()
+        ? `${fpsBadge}APU ${apuText} / ${curTdp}W`
+        : `${fpsBadge}${getRealGpuLabel()}`;
     }
     const qamRibbonRight = document.getElementById("qamRibbonRight");
     if (qamRibbonRight) {
       const rpm = hw.fanRpm || 0;
-      qamRibbonRight.textContent = `C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}° · ${rpm}R`;
+      qamRibbonRight.textContent = canManageTdpAndFan()
+        ? `C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}° · ${rpm}R`
+        : `${formatCompactTempPair(sys, false)} · ${sys.usedRamGb || "--"}G`;
     }
   }
 
   function formatConfigSummary(cfg, compact = false) {
     if (!cfg) return compact ? "已注入" : "OptiScaler 已生效";
     const srLabels = compact
-      ? { fsr4_int8: "FSR4", fsr4_int8_lite: "4 Lite", xess: "XeSS", fsr31: "FSR3.1" }
-      : { fsr4_int8: "FSR 4.1.2", fsr4_int8_lite: "FSR 4.1.2 Lite", xess: "XeSS 2.0", fsr31: "FSR 3.1" };
-    const fgLabels = { xefg: "XeFG", optifg: "OptiFG", nukems: "Nukem", nofg: "无插帧" };
+      ? { dlss: "DLSS", fsr4_native: "FSR4 FP8", fsr4_int8: "FSR4", fsr4_int8_lite: "4 Lite", xess: "XeSS", fsr31: "FSR3.1" }
+      : { dlss: "NVIDIA DLSS", fsr4_native: "FSR 4 原生 FP8", fsr4_int8: "FSR 4.1.2", fsr4_int8_lite: "FSR 4.1.2 Lite", xess: "XeSS 2 / 3", fsr31: "FSR 3.1" };
+    const fgLabels = { xefg: "XeFG", optifg: "OptiFG", nukems: "Nukem", dlssg_native: "原生DLSS插帧", nofg: "无插帧" };
     const sr = srLabels[cfg.srMode] || cfg.srMode || "FSR";
     let fg = fgLabels[cfg.fgType] || cfg.fgType || "XeFG";
     if ((cfg.fgType || "xefg") === "xefg") {
@@ -1352,8 +1643,13 @@
       state.selectedPresetId = active.injection.presetId || "custom";
     } else {
       const presets = snap?.presets || [];
-      const defaultId = snap?.settings?.defaultPresetId;
-      const preset = presets.find((x) => x.id === defaultId) || presets[0];
+      const savedDefaultId = snap?.settings?.defaultPresetId;
+      const gpuDefaultId = snap?.defaultPresetId;
+      const effectiveDefaultId =
+        gpuDefaultId && (!savedDefaultId || savedDefaultId === "strix-halo-quality")
+          ? gpuDefaultId
+          : (savedDefaultId || gpuDefaultId);
+      const preset = presets.find((x) => x.id === effectiveDefaultId) || presets[0];
       if (preset) {
         state.selectedPresetId = preset.id;
         state.config = { ...DEFAULT_CONFIG, ...preset.config };
@@ -1520,6 +1816,13 @@
 
   function applySnapshot(snap) {
     state.snapshot = snap;
+    if (!IS_QAM && !state._desktopInitialTabApplied && snap?.hardwareProfile) {
+      state._desktopInitialTabApplied = true;
+      if (snap.hardwareProfile.experienceModeKey === "desktop") {
+        if (state.tab === "handheld") state.tab = "opti";
+        state.settingsSubTab = "system";
+      }
+    }
     syncLanguageDom(snap?.settings?.uiLanguage || "auto", snap?.systemLanguage);
     syncThemeDom(snap?.settings?.uiTheme || "aurora");
     applyPluginThemeOverride(snap?.activePluginTheme || null);
@@ -1534,11 +1837,12 @@
       }
     }
     updateControllerChip(snap?.connectedControllers || 0);
+    syncExperienceModeDom();
     patchLiveTelemetryDom(snap?.systemControl);
-    if (snap?.hardwareProfile) {
-      const el = document.getElementById("deviceTag");
-      const subtitle = snap.hardwareProfile.headerSubtitle || `${getDisplayModel()} · ${getShortGpuName()}`;
-      if (el) el.textContent = subtitle;
+    if (!canManageTdpAndFan() && !state._audioAutoFetched) {
+      state._audioAutoFetched = true;
+      state.audioMixerOpen = true;
+      refreshAudioSessions(true);
     }
     if (state.isDraggingRange || Date.now() < state.dragCooldownUntil) {
       state.pendingSnapshot = snap;
@@ -1554,16 +1858,36 @@
     chip.classList.toggle("connected", count > 0);
     label.textContent = count > 0 ? `已连接手柄 (${count})` : "键鼠 / 触摸";
     localizeSubtree(label, { cacheOriginal: true });
+    if (state.snapshot?.hardwareProfile) {
+      const hideBumpers = isDesktopCompanionMode() && count <= 0;
+      document.querySelectorAll(".top-nav .bumper-cap, .qam-rail .qam-bumper").forEach((el) => {
+        el.classList.toggle("hidden", hideBumpers);
+      });
+    }
   }
 
   function showToast(message, kind = "info") {
     const stack = document.getElementById("toastStack");
     if (!stack) return;
+    const text = tr(message);
+    if (!text) return;
+    const existing = Array.from(stack.children).find((node) => node.textContent === text);
+    if (existing) {
+      if (existing.__toastTimer) clearTimeout(existing.__toastTimer);
+      existing.className = `toast-item ${kind}`;
+      existing.__toastTimer = setTimeout(() => existing.remove(), 3400);
+      return;
+    }
+    while (stack.children.length >= 4) {
+      const oldest = stack.firstElementChild;
+      if (oldest?.__toastTimer) clearTimeout(oldest.__toastTimer);
+      oldest?.remove();
+    }
     const el = document.createElement("div");
     el.className = `toast-item ${kind}`;
-    el.textContent = tr(message);
+    el.textContent = text;
     stack.appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    el.__toastTimer = setTimeout(() => el.remove(), 3400);
   }
 
   // ---------------- Helpers ----------------
@@ -1586,6 +1910,20 @@
     if (snap.activeInspectGame) return snap.activeInspectGame;
     if (snap.runningGame && snap.runningGame.isCurrentlyRunning) return snap.runningGame;
     return (snap.games || [])[0] || null;
+  }
+
+  function isCustomGame(game) {
+    return !!game && (game.platform === "Custom" || String(game.id || "").startsWith("custom:"));
+  }
+
+  function findGameById(gameId) {
+    if (!gameId) return null;
+    const snap = state.snapshot;
+    const fromList = (snap?.games || []).find((g) => g.id === gameId);
+    if (fromList) return fromList;
+    if (snap?.activeInspectGame?.id === gameId) return snap.activeInspectGame;
+    if (snap?.runningGame?.id === gameId) return snap.runningGame;
+    return null;
   }
 
   function syncAmbientBackdrop(game) {
@@ -1697,6 +2035,16 @@
       );
     }
 
+    if (cfg?.fgType === "nukems" && !isInstalled("NukemDlssgToFsr3")) {
+      items.push({
+        kind: "manual",
+        severity: "feature",
+        slot: "NukemDlssgToFsr3",
+        name: "Nukem9 dlssg-to-fsr3 (需离线导入)",
+        desc: "请前往「组件与许可」从 NexusMods 下载并导入离线包，或切换免下载的 XeFG / OptiFG"
+      });
+    }
+
     return { items, installSlots, needsNightlySwitch, hasMissingCore };
   }
 
@@ -1793,6 +2141,18 @@
     state._userModifiedConfig = true;
     state.config.srMode = srMode;
     switch (srMode) {
+      case "dlss":
+        state.config.dx12Upscaler = "dlss";
+        state.config.dx11Upscaler = "dlss";
+        state.config.vulkanUpscaler = "dlss";
+        state.config.enableFsr4Int8Hint = false;
+        break;
+      case "fsr4_native":
+        state.config.dx12Upscaler = "ffx";
+        state.config.dx11Upscaler = "ffx_12";
+        state.config.vulkanUpscaler = "ffx_12";
+        state.config.enableFsr4Int8Hint = false;
+        break;
       case "fsr4_int8":
       case "fsr4_int8_lite":
         state.config.dx12Upscaler = "ffx";
@@ -1812,6 +2172,170 @@
         state.config.vulkanUpscaler = "ffx_12";
         state.config.enableFsr4Int8Hint = false;
         break;
+    }
+  }
+
+  function getSrOptionsForGpu(compact = false) {
+    const hp = getHwProfile();
+    const vendor = hp.gpuVendor || "";
+    const tier = hp.gpuTier || "";
+    const curSr = state.config?.srMode || "";
+
+    let list;
+    if (vendor === "NVIDIA") {
+      list = compact
+        ? [
+            { value: "dlss", label: "DLSS" },
+            { value: "xess", label: "XeSS" },
+            { value: "fsr31", label: "FSR3" }
+          ]
+        : [
+            { value: "dlss", label: "NVIDIA DLSS" },
+            { value: "xess", label: "XeSS 2 / 3" },
+            { value: "fsr31", label: "FSR 3.1" }
+          ];
+    } else if (tier === "AmdRdna4") {
+      list = compact
+        ? [
+            { value: "fsr4_native", label: "FSR4" },
+            { value: "xess", label: "XeSS" },
+            { value: "fsr31", label: "FSR3" }
+          ]
+        : [
+            { value: "fsr4_native", label: "FSR 4 FP8" },
+            { value: "xess", label: "XeSS 2 / 3" },
+            { value: "fsr31", label: "FSR 3.1" }
+          ];
+    } else if (vendor === "Intel") {
+      list = compact
+        ? [
+            { value: "xess", label: "XeSS" },
+            { value: "fsr31", label: "FSR3" },
+            { value: "fsr4_int8", label: "FSR4" }
+          ]
+        : [
+            { value: "xess", label: "XeSS 2 / 3" },
+            { value: "fsr31", label: "FSR 3.1" },
+            { value: "fsr4_int8", label: "FSR 4 INT8" }
+          ];
+    } else {
+      list = compact
+        ? [
+            { value: "fsr4_int8", label: "FSR4" },
+            { value: "fsr4_int8_lite", label: "4 Lite" },
+            { value: "xess", label: "XeSS" },
+            { value: "fsr31", label: "FSR3" }
+          ]
+        : [
+            { value: "fsr4_int8", label: "FSR 4.1.2" },
+            { value: "fsr4_int8_lite", label: "4.1.2 Lite" },
+            { value: "xess", label: "XeSS 2 / 3" },
+            { value: "fsr31", label: "FSR 3.1" }
+          ];
+    }
+
+    if (curSr && !list.some((o) => o.value === curSr)) {
+      const labelMap = {
+        dlss: compact ? "DLSS" : "NVIDIA DLSS",
+        fsr4_native: compact ? "FSR4" : "FSR 4 FP8",
+        fsr4_int8: compact ? "FSR4" : "FSR 4.1.2",
+        fsr4_int8_lite: compact ? "4 Lite" : "4.1.2 Lite",
+        xess: compact ? "XeSS" : "XeSS 2 / 3",
+        fsr31: compact ? "FSR3" : "FSR 3.1"
+      };
+      list = [{ value: curSr, label: labelMap[curSr] || curSr }, ...list];
+    }
+    return list;
+  }
+
+  function getFgOptionsForGpu(compact = false) {
+    const hp = getHwProfile();
+    const showDlssNative = hp.gpuTier === "NvidiaRtx40Plus" || state.config?.fgType === "dlssg_native";
+    const showNukem = hp.gpuTier === "NvidiaRtx20_30" || state.config?.fgType === "nukems";
+    const opts = compact
+      ? [
+          ...(showDlssNative ? [{ value: "dlssg_native", label: "原生DLSS" }] : []),
+          { value: "xefg", label: "XeFG" },
+          { value: "optifg", label: "OptiFG" },
+          ...(showNukem ? [{ value: "nukems", label: "Nukem" }] : []),
+          { value: "nofg", label: "关插帧" }
+        ]
+      : [
+          ...(showDlssNative ? [{ value: "dlssg_native", label: "原生 DLSS FG/MFG" }] : []),
+          { value: "xefg", label: "XeFG (XeSS 3)" },
+          { value: "optifg", label: "OptiFG" },
+          ...(showNukem ? [{ value: "nukems", label: "Nukem 桥接" }] : []),
+          { value: "nofg", label: "关闭插帧" }
+        ];
+    return opts;
+  }
+
+  function renderFrozenGamesCapsule(frozen, compact = false) {
+    if (!Array.isArray(frozen) || frozen.length === 0) return "";
+    const first = frozen[0];
+    const ramTag = first.releasedRamMb >= 10 ? ` · 释放 ${first.releasedRamMb} MB 内存` : "";
+    const extraCount = frozen.length > 1 ? ` (+${frozen.length - 1})` : "";
+    return `
+      <div class="fridge-pro-capsule ${compact ? "is-compact" : ""}">
+        <div class="fridge-pro-copy">
+          <span class="fridge-pro-title">❄️ 已冻结「${esc(first.gameName || first.processName)}」${extraCount}</span>
+          <span class="fridge-pro-sub">GPU 归零 · 已自动静音${ramTag}</span>
+        </div>
+        <button class="btn btn-sm btn-primary fridge-pro-btn" data-resume-pid="${first.pid}" data-focusable="true">一键秒回</button>
+      </div>
+    `;
+  }
+
+  function renderAudioMixerListItems() {
+    const sessions = state.audioSessions || [];
+    if (state.audioSessionsLoading) {
+      return `<div class="audio-mixer-empty">正在读取发声应用...</div>`;
+    }
+    if (sessions.length === 0) {
+      return `<div class="audio-mixer-empty">当前没有正在发声的应用（打开游戏、浏览器或音乐即可独立调音）</div>`;
+    }
+    return sessions.map((s) => `
+      <div class="audio-mixer-row">
+        <button class="audio-mute-chip ${s.isMuted ? "is-muted" : ""}" data-app-mute-pid="${s.pid}" data-app-muted="${s.isMuted ? "1" : "0"}" data-focusable="true" title="${s.isMuted ? "取消静音" : "静音"}">${s.isMuted ? "🔇" : "🔊"}</button>
+        <span class="audio-app-name" title="${esc(s.displayName)}">${s.isActive ? `<i class="audio-live-dot"></i>` : ""}${esc(s.displayName)}</span>
+        <input class="hh-range audio-app-range" type="range" min="0" max="100" step="1" value="${s.volumePercent}" data-app-vol-pid="${s.pid}" />
+        <span class="audio-app-pct" data-app-vol-label="${s.pid}">${s.volumePercent}%</span>
+      </div>
+    `).join("");
+  }
+
+  function renderAudioMixerDrawer(compact = false, alwaysOpen = false) {
+    const sessions = state.audioSessions || [];
+    const open = alwaysOpen || !!state.audioMixerOpen;
+    return `
+      <div class="audio-mixer-wrap ${compact ? "is-compact" : ""} ${alwaysOpen ? "is-embedded" : ""}">
+        <div class="audio-mixer-bar">
+          ${alwaysOpen
+            ? `<span class="audio-mixer-heading">应用独立音量${sessions.length ? ` (${sessions.length})` : ""}</span>`
+            : `<button id="btnToggleAudioMixer" class="bento-link-pill audio-mixer-toggle" data-focusable="true">
+                <span>应用独立音量${sessions.length ? ` (${sessions.length})` : ""}</span>
+                <span>${open ? "▴" : "▾"}</span>
+              </button>`}
+          ${open ? `<button id="btnRefreshAudioMixer" class="bento-link-pill" data-focusable="true" title="刷新发声应用">↻ 刷新</button>` : ""}
+        </div>
+        ${open ? `<div class="audio-mixer-list">${renderAudioMixerListItems()}</div>` : ""}
+      </div>
+    `;
+  }
+
+  async function refreshAudioSessions(silent = false) {
+    if (!silent) {
+      state.audioSessionsLoading = true;
+      render();
+    }
+    try {
+      const res = await rpc("getAudioSessions", {});
+      state.audioSessions = Array.isArray(res?.sessions) ? res.sessions : [];
+    } catch {
+      state.audioSessions = [];
+    } finally {
+      state.audioSessionsLoading = false;
+      render();
     }
   }
 
@@ -1950,11 +2474,9 @@
     const fanMode = normalizeFanModeUi(settings.fanMode);
     const manualFanPct = settings.manualFanPercent || 55;
 
-    const hzOptions = buildRefreshOptions(sys);
+    const hzOptions = buildRefreshOptions(sys, layoutMode === "cockpit");
     const activeRefreshVal = sys.isDynamicRefreshRate ? "drr" : String(sys.refreshRateHz || 120);
-    const resOptions = (sys.supportedResolutions && sys.supportedResolutions.length)
-      ? sys.supportedResolutions.slice(0, 3).map((r) => ({ value: r, label: formatResShort(r) }))
-      : [{ value: "1920x1080", label: "1080p" }, { value: "1600x900", label: "900p" }, { value: "1280x720", label: "720p" }];
+    const resOptions = buildResolutionOptions(sys, 4);
     const curRes = `${sys.screenWidth || 1920}x${sys.screenHeight || 1080}`;
 
     const pfUi = computePowerFlowUi(sys, curTdp);
@@ -1975,25 +2497,43 @@
       cpuMaxFreqMhz: 0
     }) : null;
 
+    const hp = getHwProfile();
+    const expModeKey = hp.experienceModeKey || "full";
+    const manageTdpAndFan = hp.shouldManageTdpAndFan !== false;
     const daemonVer = hw.daemonVersion || 0;
     const hwDriverMissing = hw.serviceRunning && !hw.smuReady;
-    const showSvcAlert = !hw.serviceRunning || hwDriverMissing || daemonVer < 7;
+    const showSvcAlert = manageTdpAndFan && (!hw.serviceRunning || hwDriverMissing || daemonVer < 7);
     const svcAlertText = !hw.serviceRunning
       ? "当前普通用户态运行（开启硬件服务可免 UAC 直控 8–120W 功耗与双风扇）"
       : hwDriverMissing
         ? (hw.lastError || "PawnIO 内核驱动未就绪，请先安装或启动官方 PawnIO 驱动后重试")
         : "检测到新版 PawnIO 硬件协议 v7（修复休眠/唤醒风扇曲线丢失与 EC 自恢复），点击右侧可热升级";
-    const svcAlertHtml = !showSvcAlert ? "" : `
-      <div class="bento-svc-strip">
-        <span>${esc(svcAlertText)}</span>
-        <div style="display:flex;gap:6px;flex-shrink:0;">
-          ${hwDriverMissing ? `<button id="btnOpenPawnIo" class="btn btn-sm" data-focusable="true">下载 PawnIO</button>` : ""}
-          <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : "热升级 v7")}</button>
+    const svcAlertHtml = !manageTdpAndFan
+      ? `
+        <div class="bento-svc-strip ${expModeKey === "desktop" ? "is-desktop" : "is-coexist"}">
+          <span>${esc(expModeKey === "desktop"
+            ? `🖥️ 桌面模式（零驱动运行 · ${hp.desktopSpecSummary || getRealGpuLabel()}）— 专注全系超分、游戏冰箱、独立混音与性能悬浮窗`
+            : `🎮 通用掌机模式（${getDisplayModel()}）— 不冲突原厂温控与 TDP，专注超分 / 体感陀螺仪 / 冰箱 / 独立混音`)}</span>
+          <button id="btnSwitchExpMode" class="btn btn-sm" data-focusable="true">切换模式</button>
         </div>
-      </div>
-    `;
+      `
+      : (!showSvcAlert ? "" : `
+        <div class="bento-svc-strip">
+          <span>${esc(svcAlertText)}</span>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            ${hwDriverMissing ? `<button id="btnOpenPawnIo" class="btn btn-sm" data-focusable="true">下载 PawnIO</button>` : ""}
+            <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : "热升级 v7")}</button>
+          </div>
+        </div>
+      `);
 
-    const hp = getHwProfile();
+    const gyroCfg = getGyroSettings();
+    const gyroStatusNow = snap.gyroStatus || {};
+    const gyroActiveNow = !!(gyroCfg.mouseEnabled || gyroCfg.dsuEnabled);
+    const gyroQuickLabel = gyroActiveNow
+      ? `🎯 体感已开 · ${gyroCfg.mouseEnabled ? (gyroCfg.aimOutputTarget === "mouse" ? "鼠标" : (gyroCfg.aimOutputTarget === "right_stick" ? "右摇杆" : "左摇杆")) : ""}${gyroCfg.mouseEnabled && gyroCfg.dsuEnabled ? "+" : ""}${gyroCfg.dsuEnabled ? "DSU" : ""}`
+      : (gyroStatusNow.sensorAvailable ? "🎯 体感 IMU 就绪 ▸" : "🎮 体感与按键 ▸");
+
     const shortGpu = getShortGpuName();
     const biosAutoFan = isBiosAutoFanMode(hw);
     const dmiBoard = hp.dmiBoard || "";
@@ -2018,50 +2558,55 @@
       const curTempEval = maxTemp > 0 ? maxTemp : 42;
       const curveEvalPct = evaluateFanCurvePct(curTempEval, activeCurve.points);
       const vramUsedGb = ((sys.vramUsedMb || 0) / 1024).toFixed(1);
-      const vramTotalGb = sys.vramTotalMb > 0 ? (sys.vramTotalMb / 1024).toFixed(0) : "16";
+      const vramTotalGb = sys.vramTotalMb > 0 ? (sys.vramTotalMb / 1024).toFixed(0) : (hp.dedicatedVramMb > 0 ? Math.round(hp.dedicatedVramMb / 1024) : "16");
       const apuBarPct = Math.max(5, Math.min(100, ((sys.apuPowerWatts || 0) / Math.max(15, curTdp)) * 100));
       const sysBarPct = Math.max(6, Math.min(100, ((pfUi.sysDrawNow || 0) / 110) * 100));
       const gpuBarPct = Math.max(5, Math.min(100, sys.gpuUsagePercent || 0));
       const tempBarPct = Math.max(8, Math.min(100, ((maxTemp || 35) / 95) * 100));
       const fanBarPct = Math.max(8, pwmPctNow > 0 ? pwmPctNow : (hw.fanRpm > 0 ? Math.min(100, Math.round((hw.fanRpm / 5200) * 100)) : 18));
+      const ramPct = sys.totalRamGb > 0 ? Math.max(8, Math.min(100, Math.round((sys.usedRamGb / sys.totalRamGb) * 100))) : 30;
       const inj = active?.injection;
+      const isDesktop = expModeKey === "desktop";
 
       return `
         <div class="cockpit-home-shell">
           ${svcAlertHtml}
-          <div class="cockpit-telemetry-ribbon">
+          ${renderFrozenGamesCapsule(frozen, false)}
+          <div class="cockpit-telemetry-ribbon ${manageTdpAndFan ? "" : "is-companion"}">
             <div class="ck-cell">
               <div class="ck-cell-top">
                 <span class="ck-label">实时帧率</span>
-                <span id="ckFpsSub" class="ck-mini-sub">${sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : "DX12/VK 就绪"}</span>
+                <span id="ckFpsSub" class="ck-mini-sub">${sys.frameTimeMs > 0 ? `${sys.frameTimeMs.toFixed(1)} ms` : (!manageTdpAndFan ? (sys.rtssRunning ? "RTSS 就绪" : "需 RTSS") : "DX12/VK 就绪")}</span>
               </div>
               <strong id="ckFps" class="ck-val accent-blue">${sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待机"}</strong>
               <div class="ck-meter"><div class="ck-meter-fill blue" style="width:${sys.currentFps > 0 ? Math.min(100, Math.round((sys.currentFps / 120) * 100)) : 12}%;"></div></div>
             </div>
 
-            <div class="ck-cell">
-              <div class="ck-cell-top">
-                <span class="ck-label">APU 封装功耗</span>
-                <span class="ck-mini-sub">上限 ${curTdp}W</span>
+            ${manageTdpAndFan ? `
+              <div class="ck-cell">
+                <div class="ck-cell-top">
+                  <span class="ck-label">APU 封装功耗</span>
+                  <span class="ck-mini-sub">上限 ${curTdp}W</span>
+                </div>
+                <strong id="pfApuVal" class="ck-val">${esc(pfUi.apuPowerText || "-- W")}</strong>
+                <div class="ck-meter"><div id="ckApuBar" class="ck-meter-fill teal" style="width:${apuBarPct.toFixed(0)}%;"></div></div>
               </div>
-              <strong id="pfApuVal" class="ck-val">${esc(pfUi.apuPowerText || "-- W")}</strong>
-              <div class="ck-meter"><div id="ckApuBar" class="ck-meter-fill teal" style="width:${apuBarPct.toFixed(0)}%;"></div></div>
-            </div>
+
+              <div class="ck-cell">
+                <div class="ck-cell-top">
+                  <span class="ck-label">整机功耗</span>
+                  <span id="pfEtaVal" class="ck-mini-sub accent-teal">${esc(pfUi.etaVal)}</span>
+                </div>
+                <strong id="pfSysVal" class="ck-val">${esc(pfUi.sysVal)}</strong>
+                <span id="pfBatVal" style="display:none;">${esc(pfUi.batVal)}</span>
+                <span id="pfModeBadge" class="hh-card-badge ${pfUi.modeClass}" style="display:none;">${esc(pfUi.modeText)}</span>
+                <div class="ck-meter"><div class="ck-meter-fill teal" style="width:${sysBarPct.toFixed(0)}%;"></div></div>
+              </div>
+            ` : ""}
 
             <div class="ck-cell">
               <div class="ck-cell-top">
-                <span class="ck-label">整机功耗</span>
-                <span id="pfEtaVal" class="ck-mini-sub accent-teal">${esc(pfUi.etaVal)}</span>
-              </div>
-              <strong id="pfSysVal" class="ck-val">${esc(pfUi.sysVal)}</strong>
-              <span id="pfBatVal" style="display:none;">${esc(pfUi.batVal)}</span>
-              <span id="pfModeBadge" class="hh-card-badge ${pfUi.modeClass}" style="display:none;">${esc(pfUi.modeText)}</span>
-              <div class="ck-meter"><div class="ck-meter-fill teal" style="width:${sysBarPct.toFixed(0)}%;"></div></div>
-            </div>
-
-            <div class="ck-cell">
-              <div class="ck-cell-top">
-                <span class="ck-label">${esc(shortGpu)} 核显频率</span>
+                <span class="ck-label">${esc(shortGpu)} ${isDesktop ? "显卡" : "核显频率"}</span>
                 <span id="ckVramSub" class="ck-mini-sub">显存 ${vramUsedGb}/${vramTotalGb}G</span>
               </div>
               <strong id="ckGpuClk" class="ck-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
@@ -2073,86 +2618,125 @@
                 <span class="ck-label">核心温度 / CPU</span>
                 <span id="ckCpuSub" class="ck-mini-sub">CPU ${sys.cpuUsagePercent || 0}%</span>
               </div>
-              <strong id="ckTemp" class="ck-val">C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°</strong>
+              <strong id="ckTemp" class="ck-val">${formatSpacedTempPair(sys, manageTdpAndFan)}</strong>
               <div class="ck-meter"><div id="ckTempBar" class="ck-meter-fill amber" style="width:${tempBarPct.toFixed(0)}%;"></div></div>
             </div>
 
-            <div class="ck-cell">
-              <div class="ck-cell-top">
-                <span class="ck-label">双风扇转速</span>
-                <span class="ck-mini-sub">${esc(biosAutoFan ? "BIOS 自动温控" : formatFanModeLabel(settings.fanMode))}</span>
+            ${manageTdpAndFan ? `
+              <div class="ck-cell">
+                <div class="ck-cell-top">
+                  <span class="ck-label">双风扇转速</span>
+                  <span class="ck-mini-sub">${esc(biosAutoFan ? "BIOS 自动温控" : formatFanModeLabel(settings.fanMode))}</span>
+                </div>
+                <strong id="fanRpmBadge" class="ck-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : fanBadgeText}</strong>
+                <div class="ck-meter"><div id="ckFanBar" class="ck-meter-fill teal" style="width:${fanBarPct}%;"></div></div>
               </div>
-              <strong id="fanRpmBadge" class="ck-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : fanBadgeText}</strong>
-              <div class="ck-meter"><div id="ckFanBar" class="ck-meter-fill teal" style="width:${fanBarPct}%;"></div></div>
-            </div>
+            ` : `
+              <div class="ck-cell">
+                <div class="ck-cell-top">
+                  <span class="ck-label">${!isDesktop && sys.hasBattery ? "电池续航" : "系统内存"}</span>
+                  <span class="ck-mini-sub">${!isDesktop && sys.hasBattery ? esc(pfUi.etaVal) : `共 ${sys.totalRamGb || "--"} GB`}</span>
+                </div>
+                <strong class="ck-val">${!isDesktop && sys.hasBattery ? `${sys.batteryPercent}%` : `${sys.usedRamGb || "--"} / ${sys.totalRamGb || "--"}G`}</strong>
+                <div class="ck-meter"><div class="ck-meter-fill teal" style="width:${!isDesktop && sys.hasBattery ? (sys.batteryPercent || 50) : ramPct}%;"></div></div>
+              </div>
+            `}
           </div>
 
           <div class="cockpit-matrix-3">
-            <!-- Col 1: Power Engine, CPU Boost & Live 60s Power/Temp Sparkline -->
+            <!-- Col 1: Full Power Engine OR Companion Audio Mixer + GPU Status -->
+            ${manageTdpAndFan ? `
+              <section class="hh-card ck-panel">
+                <div class="hh-card-head" style="margin-bottom:0;">
+                  <span class="hh-card-title">功耗与睿频</span>
+                  <span id="consoleTdpBadge" class="hh-card-badge live">${hw.hwStapmLimitWatts != null ? `PM实读 ${hw.hwStapmLimitWatts.toFixed(0)}W` : `目标 ${curTdp}W`}</span>
+                </div>
+
+                <div class="tdp-chip-grid compact">
+                  ${customPresets.map((w) => `
+                    <button class="tdp-chip-btn ${curTdp === w ? "active" : ""}" data-tdp-watt="${w}" data-focusable="true">${w}W</button>
+                  `).join("")}
+                </div>
+
+                <div class="ck-tdp-bar">
+                  <button id="btnTdpDec" class="step-btn ck-step-h" data-focusable="true">−1W</button>
+                  <div class="bento-tdp-track-wrap ck-tdp-track">
+                    <div id="tdpTrackFill" class="bento-tdp-track-fill" style="width:${tdpFillPct.toFixed(1)}%;"></div>
+                    <span class="bento-tdp-track-hint">滑动直调 8–120W</span>
+                    <input id="tdpRangeInput" class="bento-tdp-range-overlay" type="range" min="8" max="120" step="1" value="${curTdp}" aria-label="目标 TDP 滑块" />
+                  </div>
+                  <input id="tdpNumberInput" class="num-mini-input ck-num-h" type="number" min="8" max="120" value="${curTdp}" aria-label="目标瓦数" />
+                  <button id="btnTdpInc" class="step-btn ck-step-h" data-focusable="true">+1W</button>
+                </div>
+
+                <div class="ck-group-box">
+                  <div class="ck-group-row">
+                    <span class="ck-seg-label">CPU 睿频模式</span>
+                    ${renderSegmented("data-cpu-boost", [
+                      { value: "off", label: "关睿频" },
+                      { value: "efficient", label: "平衡" },
+                      { value: "aggressive", label: "满血" }
+                    ], boostMode, "compact")}
+                  </div>
+                  <div class="ck-group-row">
+                    <div>
+                      <span class="ck-seg-label">插拔电自动切功耗</span>
+                      <button id="btnEditPowerLinkage" class="ck-muted link-inline-btn" style="margin-left:5px;" data-focusable="true" title="点击前往设置调整离电与插电两档瓦数">电池 ${settings.batteryTdpWatts || 25}W / 插电 ${settings.acTdpWatts || 55}W ▸</button>
+                    </div>
+                    ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
+                  </div>
+                  <div class="ck-group-row">
+                    <div>
+                      <span class="ck-seg-label">稳态功耗锁</span>
+                      <span class="ck-muted" style="margin-left:5px;">SPL = sPPT = fPPT</span>
+                    </div>
+                    ${renderSwitch("swFlatLock", flatLock)}
+                  </div>
+                </div>
+
+                <div class="ck-chart-widget">
+                  <div class="ck-widget-head">
+                    <span>60s APU 功耗与核心温度趋势</span>
+                    <span id="pmReadbackLine" class="ck-muted">${hw.hwStapmLimitWatts != null ? `SPL ${hw.hwStapmLimitWatts.toFixed(0)}W · fPPT ${(hw.hwFastLimitWatts ?? curTdp).toFixed(0)}W` : `目标 ${curTdp}W`}</span>
+                  </div>
+                  <div id="ckChartPowerTemp" class="ck-spark-wrap">
+                    ${buildSvgChart(sys.apuWattsHistory || [], sys.tempHistory || [], 100, 95, "#2dd4bf", "#fbbf24", "APU W", "Temp °C")}
+                  </div>
+                </div>
+              </section>
+            ` : `
+              <section class="hh-card ck-panel bento-companion-card ${isDesktop ? "is-desktop" : "is-coexist"}">
+                <div class="hh-card-head" style="margin-bottom:0;">
+                  <span class="hh-card-title">${isDesktop ? "🖥️ 独立混音与工作台" : "🎮 通用掌机与独立混音"}</span>
+                  <span class="hh-card-badge live">${esc(isDesktop ? `${getRealGpuLabel()}${getRealCpuLabel() ? ` · ${getRealCpuLabel()}` : ""}` : (hp.gpuTierLabel || shortGpu))}</span>
+                </div>
+                <div class="companion-quick-bar">
+                  ${isDesktop ? `
+                    <button id="btnDesktopQuickFridge" class="btn btn-sm" data-focusable="true">❄️ ${frozen.length > 0 ? `解冻 (${frozen.length})` : "游戏冰箱"}</button>
+                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">超分管家 ▸</button>
+                  ` : `
+                    <button id="btnCoexistGoGyro" class="btn btn-sm coexist-gyro-pill ${gyroActiveNow ? "is-live" : ""}" data-focusable="true">${esc(gyroQuickLabel)}</button>
+                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">超分管家 ▸</button>
+                  `}
+                </div>
+                ${renderAudioMixerDrawer(false, true)}
+                <div class="ck-chart-widget" style="margin-top:auto;">
+                  <div class="ck-widget-head">
+                    <span>60s GPU & CPU 利用率趋势</span>
+                    <span class="ck-muted">${isDesktop ? "纯软件零驱动" : "原厂温控接管"}</span>
+                  </div>
+                  <div id="svgChartGpuCpu" class="ck-spark-wrap">
+                    ${buildSvgChart(sys.gpuUsageHistory || [], sys.cpuUsageHistory || [], 100, 100, "#38bdf8", "#a78bfa", "GPU %", "CPU %")}
+                  </div>
+                </div>
+              </section>
+            `}
+
+            <!-- Col 2: Display, Audio, OSD (& Live Dual-Fan only in Full Mode) -->
             <section class="hh-card ck-panel">
               <div class="hh-card-head" style="margin-bottom:0;">
-                <span class="hh-card-title">功耗与睿频</span>
-                <span id="consoleTdpBadge" class="hh-card-badge live">${hw.hwStapmLimitWatts != null ? `PM实读 ${hw.hwStapmLimitWatts.toFixed(0)}W` : `目标 ${curTdp}W`}</span>
-              </div>
-
-              <div class="tdp-chip-grid compact">
-                ${customPresets.map((w) => `
-                  <button class="tdp-chip-btn ${curTdp === w ? "active" : ""}" data-tdp-watt="${w}" data-focusable="true">${w}W</button>
-                `).join("")}
-              </div>
-
-              <div class="ck-tdp-bar">
-                <button id="btnTdpDec" class="step-btn ck-step-h" data-focusable="true">−1W</button>
-                <div class="bento-tdp-track-wrap ck-tdp-track">
-                  <div id="tdpTrackFill" class="bento-tdp-track-fill" style="width:${tdpFillPct.toFixed(1)}%;"></div>
-                  <span class="bento-tdp-track-hint">滑动直调 8–120W</span>
-                  <input id="tdpRangeInput" class="bento-tdp-range-overlay" type="range" min="8" max="120" step="1" value="${curTdp}" aria-label="目标 TDP 滑块" />
-                </div>
-                <input id="tdpNumberInput" class="num-mini-input ck-num-h" type="number" min="8" max="120" value="${curTdp}" aria-label="目标瓦数" />
-                <button id="btnTdpInc" class="step-btn ck-step-h" data-focusable="true">+1W</button>
-              </div>
-
-              <div class="ck-group-box">
-                <div class="ck-group-row">
-                  <span class="ck-seg-label">CPU 睿频模式</span>
-                  ${renderSegmented("data-cpu-boost", [
-                    { value: "off", label: "关睿频" },
-                    { value: "efficient", label: "平衡" },
-                    { value: "aggressive", label: "满血" }
-                  ], boostMode, "compact")}
-                </div>
-                <div class="ck-group-row">
-                  <div>
-                    <span class="ck-seg-label">插拔电自动切功耗</span>
-                    <button id="btnEditPowerLinkage" class="ck-muted link-inline-btn" style="margin-left:5px;" data-focusable="true" title="点击前往设置调整离电与插电两档瓦数">电池 ${settings.batteryTdpWatts || 25}W / 插电 ${settings.acTdpWatts || 55}W ▸</button>
-                  </div>
-                  ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
-                </div>
-                <div class="ck-group-row">
-                  <div>
-                    <span class="ck-seg-label">稳态功耗锁</span>
-                    <span class="ck-muted" style="margin-left:5px;">SPL = sPPT = fPPT</span>
-                  </div>
-                  ${renderSwitch("swFlatLock", flatLock)}
-                </div>
-              </div>
-
-              <div class="ck-chart-widget">
-                <div class="ck-widget-head">
-                  <span>60s APU 功耗与核心温度趋势</span>
-                  <span id="pmReadbackLine" class="ck-muted">${hw.hwStapmLimitWatts != null ? `SPL ${hw.hwStapmLimitWatts.toFixed(0)}W · fPPT ${(hw.hwFastLimitWatts ?? curTdp).toFixed(0)}W` : `目标 ${curTdp}W`}</span>
-                </div>
-                <div id="ckChartPowerTemp" class="ck-spark-wrap">
-                  ${buildSvgChart(sys.apuWattsHistory || [], sys.tempHistory || [], 100, 95, "#2dd4bf", "#fbbf24", "APU W", "Temp °C")}
-                </div>
-              </div>
-            </section>
-
-            <!-- Col 2: Display, Audio, OSD & Live Dual-Fan Curve Preview -->
-            <section class="hh-card ck-panel">
-              <div class="hh-card-head" style="margin-bottom:0;">
-                <span class="hh-card-title">显示、音量与风扇</span>
-                <span id="dispRefreshSub" class="ck-muted">${esc(formatRefreshTag(sys))}</span>
+                <span class="hh-card-title">${manageTdpAndFan ? "显示、音量与风扇" : "显示、音量与悬浮窗"}</span>
+                <span id="dispRefreshSub" class="ck-muted" title="${esc(sys.primaryMonitorName || "")}">${esc(sys.primaryMonitorName ? `${sys.primaryMonitorName} · ${formatRefreshTag(sys)}` : formatRefreshTag(sys))}</span>
               </div>
 
               <div class="ck-group-box">
@@ -2189,26 +2773,26 @@
                       : (rtssLimit > 0 ? `<button class="hh-card-badge live rtss-badge-btn" data-rtss-custom="true" data-focusable="true" title="点击自定义帧率上限">${rtssLimit} FPS</button>` : "")}
                   </div>
                   <div class="seg-group compact">
-                    ${[0, 40, 60, 90, 116].map((v) => `
-                      <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
-                    `).join("")}
                     ${(() => {
-                      const isCustom = rtssLimit > 0 && ![40, 60, 90, 116].includes(rtssLimit);
-                      return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                      const rtssPresets = buildRtssCapPresets(sys, false);
+                      const isCustom = rtssLimit > 0 && !rtssPresets.includes(rtssLimit);
+                      return rtssPresets.map((v) => `
+                        <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
+                      `).join("") + `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15–500 FPS)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
                     })()}
                   </div>
                 </div>
               </div>
 
-              <div class="ck-sliders-pair">
-                ${renderStepSlider({
+              <div class="ck-sliders-pair ${isDesktop && !sys.brightnessSupported ? "single-slider" : ""}">
+                ${(!isDesktop || sys.brightnessSupported) ? renderStepSlider({
                   idPrefix: "bright",
                   value: sys.brightnessPercent ?? 70,
                   min: 5,
                   displayText: sys.brightnessSupported ? `亮度 ${sys.brightnessPercent}%` : "外接屏",
                   disabled: !sys.brightnessSupported,
                   iconHtml: sunSvg
-                })}
+                }) : ""}
                 ${renderStepSlider({
                   idPrefix: "vol",
                   value: sys.volumePercent ?? 50,
@@ -2218,60 +2802,68 @@
                   iconHtml: volSvg
                 })}
               </div>
+              ${manageTdpAndFan ? renderAudioMixerDrawer(false) : ""}
 
-              <div class="ck-fan-widget">
-                <div class="ck-widget-head">
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span>风扇控制</span>
-                    <span class="hh-card-badge ${biosAutoFan ? "" : "live"}">${biosAutoFan ? "BIOS 自动温控" : `${curTempEval}°C → ${fanMode === "manual" ? `${manualFanPct}%` : `${curveEvalPct}%`}`}</span>
-                  </div>
-                  <div class="seg-group compact">
-                    ${[
-                      { value: "auto", label: "自动静音" },
-                      { value: "curve", label: "温控曲线" },
-                      { value: "manual", label: "手动定速" }
-                    ].map((opt) => {
-                      const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
-                      const softDis = biosAutoFan && opt.value !== "auto";
-                      return `
-                        <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                      `;
-                    }).join("")}
-                  </div>
-                </div>
-
-                ${biosAutoFan ? `
-                  <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
-                ` : (fanMode === "manual" ? `
-                  <div class="ck-fan-manual-body">
+              ${manageTdpAndFan ? `
+                <div class="ck-fan-widget">
+                  <div class="ck-widget-head">
                     <div style="display:flex;align-items:center;gap:6px;">
-                      <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
-                      <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
-                      <strong id="fanManualVal" style="min-width:36px;text-align:right;">${manualFanPct}%</strong>
-                      <button id="btnFanPctInc" class="step-btn" data-focusable="true">+5%</button>
+                      <span>风扇控制</span>
+                      <span class="hh-card-badge ${biosAutoFan ? "" : "live"}">${biosAutoFan ? "BIOS 自动温控" : `${curTempEval}°C → ${fanMode === "manual" ? `${manualFanPct}%` : `${curveEvalPct}%`}`}</span>
                     </div>
-                    <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px;">
-                      ${[30, 45, 60, 75, 90, 100].map((p) => `
-                        <button class="pill-btn small ${manualFanPct === p ? "active" : ""}" data-fan-quick-pct="${p}" data-focusable="true">${p}%</button>
-                      `).join("")}
-                    </div>
-                  </div>
-                ` : `
-                  <div class="ck-fan-curve-body">
-                    <div class="ck-curve-pills">
-                      ${fanCurves.map((c) => `
-                        <button class="bento-link-pill ${activeCurve.id === c.id ? "is-sel" : ""}" data-select-fan-curve="${esc(c.id)}" data-focusable="true">${esc(c.name.split(" ")[0])}</button>
-                      `).join("")}
-                    </div>
-                    <div class="ck-fan-svg-wrap">
-                      ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
+                    <div class="seg-group compact">
+                      ${[
+                        { value: "auto", label: "自动静音" },
+                        { value: "curve", label: "温控曲线" },
+                        { value: "manual", label: "手动定速" }
+                      ].map((opt) => {
+                        const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                        const softDis = biosAutoFan && opt.value !== "auto";
+                        return `
+                          <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                        `;
+                      }).join("")}
                     </div>
                   </div>
-                `)}
-              </div>
+
+                  ${biosAutoFan ? `
+                    <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
+                  ` : (fanMode === "manual" ? `
+                    <div class="ck-fan-manual-body">
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
+                        <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
+                        <strong id="fanManualVal" style="min-width:36px;text-align:right;">${manualFanPct}%</strong>
+                        <button id="btnFanPctInc" class="step-btn" data-focusable="true">+5%</button>
+                      </div>
+                      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px;">
+                        ${[30, 45, 60, 75, 90, 100].map((p) => `
+                          <button class="pill-btn small ${manualFanPct === p ? "active" : ""}" data-fan-quick-pct="${p}" data-focusable="true">${p}%</button>
+                        `).join("")}
+                      </div>
+                    </div>
+                  ` : `
+                    <div class="ck-fan-curve-body">
+                      <div class="ck-curve-pills">
+                        ${fanCurves.map((c) => `
+                          <button class="bento-link-pill ${activeCurve.id === c.id ? "is-sel" : ""}" data-select-fan-curve="${esc(c.id)}" data-focusable="true">${esc(c.name.split(" ")[0])}</button>
+                        `).join("")}
+                      </div>
+                      <div class="ck-fan-svg-wrap">
+                        ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
+                      </div>
+                    </div>
+                  `)}
+                </div>
+              ` : `
+                <div class="companion-info-note ${isDesktop ? "is-desktop" : "is-coexist"}">
+                  <span>${isDesktop ? "🖥️ 桌面模式：零驱动纯软件驻留，按 Ctrl+Alt+F 一键冻结单机游戏，按 Ctrl+Alt+O 随时呼出侧栏。" : "🎮 通用掌机模式：功耗与风扇交由原厂软件管理，保留完整体感陀螺仪、屏幕键盘、Wi-Fi 与手柄快捷键。"}</span>
+                  <button class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">前往全系超分管家 ▸</button>
+                </div>
+              `}
             </section>
 
-            <!-- Col 3: Running Game Status & 2x4 Quick Actions -->
+            <!-- Col 3: Running Game Status & Quick Actions -->
             <section class="hh-card ck-panel">
               <div class="hh-card-head" style="margin-bottom:0;">
                 <span class="hh-card-title">游戏与快捷操作</span>
@@ -2289,22 +2881,19 @@
                       <span class="ck-muted">${inj?.isInjected ? `已注入 ${formatConfigSummary(inj.appliedConfig || state.config, true)}` : `${active.platform} · 原生未注入`}</span>
                     </div>
                     <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                      <button id="btnHomeGoOpti" class="pill-btn small active" data-focusable="true">超分 ▸</button>
+                      <button class="pill-btn small active" data-go-opti="true" data-focusable="true">超分 ▸</button>
                       ${renderSwitch("swGamePerfEnabled", !!gamePerf.enabled)}
                     </div>
                   </div>
                   <div class="ck-game-hero-ctrl">
-                    <div class="bento-inline-stepper">
-                      <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
-                      <span>${gamePerf.tdpWatts || curTdp}W</span>
-                      <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
-                    </div>
-                    ${renderSegmented("data-game-perf-hz", [
-                      { value: "0", label: "跟随全局" },
-                      { value: "60", label: "60Hz" },
-                      { value: "120", label: "120Hz" },
-                      { value: "-1", label: "动态" }
-                    ], String(gamePerf.refreshRateHz || 0), "compact")}
+                    ${manageTdpAndFan ? `
+                      <div class="bento-inline-stepper">
+                        <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${gamePerf.tdpWatts || curTdp}W</span>
+                        <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    ` : `<span class="bento-ctrl-tag">专属刷新率</span>`}
+                    ${renderSegmented("data-game-perf-hz", buildGamePerfRefreshOptions(sys, true), String(gamePerf.refreshRateHz || 0), "compact")}
                   </div>
                 </div>
               ` : `
@@ -2312,35 +2901,35 @@
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                     <div>
                       <strong style="font-size:13px;">当前处于桌面待命状态</strong>
-                      <span class="ck-muted" style="display:block;margin-top:2px;">启动游戏后可在此绑定独立功耗与刷新率${savedProfileCount > 0 ? `（已保存 ${savedProfileCount} 款专属方案）` : ""}</span>
+                      <span class="ck-muted" style="display:block;margin-top:2px;">${manageTdpAndFan ? "启动游戏后可在此绑定独立功耗与刷新率" : "启动游戏后可一键冻结 (Ctrl+Alt+F) 或独立混音"}${savedProfileCount > 0 ? `（已保存 ${savedProfileCount} 款专属方案）` : ""}</span>
                     </div>
-                    <button id="btnHomeGoOpti" class="pill-btn small active" data-focusable="true">游戏与超分 ▸</button>
+                    <button class="pill-btn small active" data-go-opti="true" data-focusable="true">游戏与超分 ▸</button>
                   </div>
                 </div>
               `}
 
               <div class="ck-tools-widget">
                 <div class="ck-widget-head">
-                  <span>掌机快捷操作</span>
+                  <span>${isDesktop ? "🖥️ 桌面快捷操作" : "掌机快捷操作"}</span>
                   <button class="bento-link-pill" data-open-custom-apps="true" data-focusable="true">自定义程序 (${customApps.length}/4) ⚙</button>
                 </div>
-                <div class="ck-tools-grid-4">
+                <div class="ck-tools-grid-4 ${isDesktop ? "is-desktop-tools" : ""}">
                   <button class="toolbox-tile compact ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
-                  <button class="toolbox-tile compact" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>
+                  ${!isDesktop ? `<button class="toolbox-tile compact" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>` : ""}
                   <button class="toolbox-tile compact" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
-                  <button id="btnToolboxMouse" class="toolbox-tile compact ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+                  ${!isDesktop ? `<button id="btnToolboxMouse" class="toolbox-tile compact ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>` : ""}
                   <button class="toolbox-tile compact" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
                   <button class="toolbox-tile compact" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
                   <button class="toolbox-tile compact" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
-                  <button id="btnToggleOfflineWifi" class="toolbox-tile compact ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>
+                  ${!isDesktop ? `<button id="btnToggleOfflineWifi" class="toolbox-tile compact ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>` : ""}
                   <button id="btnKillGame" class="toolbox-tile compact ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
-                  ${customApps.length > 0
+                  ${!isDesktop ? (customApps.length > 0
                     ? `<button class="toolbox-tile compact custom-app-tile" data-custom-app="${esc(customApps[0].id)}" data-focusable="true" title="${esc(customApps[0].path)}">${svgIcon("customapp")}<span>${esc(customApps[0].name)}</span></button>`
-                    : `<button class="toolbox-tile compact" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`}
+                    : `<button class="toolbox-tile compact" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`) : ""}
                 </div>
-                ${customApps.length > 1 ? `
+                ${(isDesktop ? customApps.length > 0 : customApps.length > 1) ? `
                   <div class="custom-apps-strip">
-                    ${customApps.slice(1).map((a) => `
+                    ${(isDesktop ? customApps : customApps.slice(1)).map((a) => `
                       <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
                     `).join("")}
                   </div>
@@ -2352,90 +2941,136 @@
       `;
     }
 
-    // Default Layout: Handheld Bento Tile Deck
+    // Default Layout: Handheld Bento Tile Deck (adapts cleanly for Desktop Companion & Handheld Coexist!)
+    const isDesktopBento = expModeKey === "desktop";
+    const vramGbBadge = hp.dedicatedVramMb > 0
+      ? `${Math.round(hp.dedicatedVramMb / 1024)} GB 显存`
+      : (sys.vramTotalMb > 0 ? `${Math.round(sys.vramTotalMb / 1024)} GB 显存` : "");
     return `
       <div class="bento-home-shell">
         ${svcAlertHtml}
+        ${renderFrozenGamesCapsule(frozen, false)}
 
         <div class="bento-balanced-grid">
-          <!-- Left Column: Power Deck + Dedicated Running Game Card -->
+          <!-- Left Column: Full TDP Deck (GPD Full) OR Companion GPU + Live WASAPI Audio Mixer Deck (Desktop / Coexist) -->
           <div class="bento-col-left">
-            <section class="hh-card bento-power-card">
-              <div class="bento-power-top">
-                <div class="bento-tdp-hero">
-                  <span class="bento-eyebrow">TDP 目标封装功耗</span>
-                  <div class="bento-tdp-hero-line">
-                    <strong id="bentoTdpHeroVal" class="bento-big-watts">${curTdp}</strong>
-                    <span class="bento-big-unit">W</span>
-                    <span id="consoleTdpBadge" class="hh-card-badge live">${esc(resolveTdpSceneLabel(curTdp))}</span>
+            ${manageTdpAndFan ? `
+              <section class="hh-card bento-power-card">
+                <div class="bento-power-top">
+                  <div class="bento-tdp-hero">
+                    <span class="bento-eyebrow">TDP 目标封装功耗</span>
+                    <div class="bento-tdp-hero-line">
+                      <strong id="bentoTdpHeroVal" class="bento-big-watts">${curTdp}</strong>
+                      <span class="bento-big-unit">W</span>
+                      <span id="consoleTdpBadge" class="hh-card-badge live">${esc(resolveTdpSceneLabel(curTdp))}</span>
+                    </div>
+                  </div>
+
+                  <div class="bento-live-metrics">
+                    <div class="bento-metric">
+                      <span class="bento-metric-label">APU 实测</span>
+                      <strong id="pfApuVal" class="bento-metric-val">${esc(pfUi.apuPowerText || "-- W")}</strong>
+                    </div>
+                    <div class="bento-metric">
+                      <span class="bento-metric-label">整机功耗</span>
+                      <strong id="pfSysVal" class="bento-metric-val">${esc(pfUi.sysVal)}</strong>
+                    </div>
+                    <div class="bento-metric">
+                      <span class="bento-metric-label">供电状态</span>
+                      <strong id="pfEtaVal" class="bento-metric-val accent-teal">${esc(pfUi.etaVal)}</strong>
+                      <span id="pfBatVal" style="display:none;">${esc(pfUi.batVal)}</span>
+                      <span id="pfModeBadge" class="hh-card-badge ${pfUi.modeClass}" style="display:none;">${esc(pfUi.modeText)}</span>
+                    </div>
                   </div>
                 </div>
 
-                <div class="bento-live-metrics">
-                  <div class="bento-metric">
-                    <span class="bento-metric-label">APU 实测</span>
-                    <strong id="pfApuVal" class="bento-metric-val">${esc(pfUi.apuPowerText || "-- W")}</strong>
+                <div class="bento-watt-row">
+                  ${customPresets.map((w) => `
+                    <button class="bento-watt-chip tdp-chip-btn ${curTdp === w ? "active" : ""}" data-tdp-watt="${w}" data-focusable="true">${w}W</button>
+                  `).join("")}
+                </div>
+
+                <div class="bento-tdp-slider-bar">
+                  <button id="btnTdpDec" class="step-btn bento-step-lg" data-focusable="true" title="降低 1W">−1W</button>
+                  <div class="bento-tdp-track-wrap">
+                    <div id="tdpTrackFill" class="bento-tdp-track-fill" style="width:${tdpFillPct.toFixed(1)}%;"></div>
+                    <span class="bento-tdp-track-hint">滑动调节功耗 (8–120W)</span>
+                    <input id="tdpRangeInput" class="bento-tdp-range-overlay" type="range" min="8" max="120" step="1" value="${curTdp}" aria-label="目标 TDP 滑块" />
                   </div>
-                  <div class="bento-metric">
-                    <span class="bento-metric-label">整机功耗</span>
-                    <strong id="pfSysVal" class="bento-metric-val">${esc(pfUi.sysVal)}</strong>
+                  <button id="btnTdpInc" class="step-btn bento-step-lg" data-focusable="true" title="提高 1W">+1W</button>
+                </div>
+
+                <div class="bento-power-subbar">
+                  <div class="bento-subbar-item">
+                    <button id="btnEditPowerLinkage" class="bento-subbar-label link-inline-btn" data-focusable="true" title="点击前往设置修改离电与插电两档固定瓦数">插拔电自动切 (${settings.batteryTdpWatts || 25}W/${settings.acTdpWatts || 55}W) ▸</button>
+                    ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
                   </div>
-                  <div class="bento-metric">
-                    <span class="bento-metric-label">供电状态</span>
-                    <strong id="pfEtaVal" class="bento-metric-val accent-teal">${esc(pfUi.etaVal)}</strong>
-                    <span id="pfBatVal" style="display:none;">${esc(pfUi.batVal)}</span>
-                    <span id="pfModeBadge" class="hh-card-badge ${pfUi.modeClass}" style="display:none;">${esc(pfUi.modeText)}</span>
+                  <div class="bento-subbar-divider"></div>
+                  <div class="bento-subbar-item">
+                    <span class="bento-subbar-label" title="锁定 SPL = sPPT = fPPT">稳态功耗锁</span>
+                    ${renderSwitch("swFlatLock", flatLock)}
                   </div>
                 </div>
-              </div>
 
-              <div class="bento-watt-row">
-                ${customPresets.map((w) => `
-                  <button class="bento-watt-chip tdp-chip-btn ${curTdp === w ? "active" : ""}" data-tdp-watt="${w}" data-focusable="true">${w}W</button>
-                `).join("")}
-              </div>
+                <div class="bento-telemetry-strip">
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">实时帧率</span>
+                    <strong id="bentoLiveFps" class="bento-tele-val accent-blue">${sys.currentFps > 0 ? `${sys.currentFps} FPS` : "桌面待命"}</strong>
+                  </div>
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">核心温度</span>
+                    <strong id="bentoLiveTemp" class="bento-tele-val">${formatSpacedTempPair(sys, false)}</strong>
+                  </div>
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">${esc(shortGpu)} 核显</span>
+                    <strong id="bentoLiveGpu" class="bento-tele-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
+                  </div>
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">双风扇转速</span>
+                    <strong id="bentoLiveFan" class="bento-tele-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权"))}</strong>
+                  </div>
+                </div>
+              </section>
+            ` : `
+              <section class="hh-card bento-companion-card ${isDesktopBento ? "is-desktop" : "is-coexist"}">
+                <div class="bento-companion-head">
+                  <div>
+                    <span class="bento-eyebrow">${isDesktopBento ? "🖥️ 桌面模式 · 零驱动工作台" : "🎮 通用掌机模式 · 保留原厂温控"}</span>
+                    <div class="bento-companion-title-row">
+                      <strong class="bento-companion-gpu">${esc(getRealGpuLabel())}</strong>
+                      ${vramGbBadge ? `<span class="hh-card-badge live">${esc(vramGbBadge)}</span>` : ""}
+                      ${isDesktopBento && getRealCpuLabel() ? `<span class="hh-card-badge">${esc(getRealCpuLabel())}</span>` : ""}
+                      ${isDesktopBento && getRealRamLabel() ? `<span class="hh-card-badge">${esc(getRealRamLabel())}</span>` : ""}
+                    </div>
+                  </div>
+                  <div class="bento-companion-actions">
+                    ${isDesktopBento ? `
+                      <button id="btnDesktopQuickFridge" class="btn btn-sm" data-focusable="true">❄️ ${frozen.length > 0 ? `解冻(${frozen.length})` : "一键冻结"}</button>
+                    ` : `
+                      <button id="btnCoexistGoGyro" class="btn btn-sm coexist-gyro-pill ${gyroActiveNow ? "is-live" : ""}" data-focusable="true">${esc(gyroQuickLabel)}</button>
+                    `}
+                    <button id="btnHomeGoOpti" class="btn btn-sm btn-primary" data-go-opti="true" data-focusable="true">超分管家 ▸</button>
+                  </div>
+                </div>
 
-              <div class="bento-tdp-slider-bar">
-                <button id="btnTdpDec" class="step-btn bento-step-lg" data-focusable="true" title="降低 1W">−1W</button>
-                <div class="bento-tdp-track-wrap">
-                  <div id="tdpTrackFill" class="bento-tdp-track-fill" style="width:${tdpFillPct.toFixed(1)}%;"></div>
-                  <span class="bento-tdp-track-hint">滑动调节功耗 (8–120W)</span>
-                  <input id="tdpRangeInput" class="bento-tdp-range-overlay" type="range" min="8" max="120" step="1" value="${curTdp}" aria-label="目标 TDP 滑块" />
+                <div class="bento-telemetry-strip is-3col">
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">实时帧率</span>
+                    <strong id="bentoLiveFps" class="bento-tele-val accent-blue">${sys.currentFps > 0 ? `${sys.currentFps} FPS` : "桌面待命"}</strong>
+                  </div>
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">核心温度</span>
+                    <strong id="bentoLiveTemp" class="bento-tele-val">${formatSpacedTempPair(sys, false)}</strong>
+                  </div>
+                  <div class="bento-tele-cell">
+                    <span class="bento-tele-label">${!isDesktopBento && sys.hasBattery ? "电池续航" : "系统内存"}</span>
+                    <strong class="bento-tele-val accent-teal">${!isDesktopBento && sys.hasBattery ? `${sys.batteryPercent}% · ${esc(pfUi.etaVal)}` : `${sys.usedRamGb || "--"} / ${sys.totalRamGb || "--"} GB`}</strong>
+                  </div>
                 </div>
-                <button id="btnTdpInc" class="step-btn bento-step-lg" data-focusable="true" title="提高 1W">+1W</button>
-              </div>
 
-              <div class="bento-power-subbar">
-                <div class="bento-subbar-item">
-                  <button id="btnEditPowerLinkage" class="bento-subbar-label link-inline-btn" data-focusable="true" title="点击前往设置修改离电与插电两档固定瓦数">插拔电自动切 (${settings.batteryTdpWatts || 25}W/${settings.acTdpWatts || 55}W) ▸</button>
-                  ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
-                </div>
-                <div class="bento-subbar-divider"></div>
-                <div class="bento-subbar-item">
-                  <span class="bento-subbar-label" title="锁定 SPL = sPPT = fPPT">稳态功耗锁</span>
-                  ${renderSwitch("swFlatLock", flatLock)}
-                </div>
-              </div>
-
-              <div class="bento-telemetry-strip">
-                <div class="bento-tele-cell">
-                  <span class="bento-tele-label">实时帧率</span>
-                  <strong id="bentoLiveFps" class="bento-tele-val accent-blue">${sys.currentFps > 0 ? `${sys.currentFps} FPS` : "桌面待命"}</strong>
-                </div>
-                <div class="bento-tele-cell">
-                  <span class="bento-tele-label">核心温度</span>
-                  <strong id="bentoLiveTemp" class="bento-tele-val">C ${sys.cpuTempC || "--"}° · G ${sys.gpuTempC || "--"}°</strong>
-                </div>
-                <div class="bento-tele-cell">
-                  <span class="bento-tele-label">${esc(shortGpu)} 核显</span>
-                  <strong id="bentoLiveGpu" class="bento-tele-val">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}MHz</strong>
-                </div>
-                <div class="bento-tele-cell">
-                  <span class="bento-tele-label">双风扇转速</span>
-                  <strong id="bentoLiveFan" class="bento-tele-val">${hw.ecReady && hw.fanRpm > 0 ? `${hw.fanRpm} RPM` : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "自动温控" : "待授权"))}</strong>
-                </div>
-              </div>
-            </section>
+                ${renderAudioMixerDrawer(false, true)}
+              </section>
+            `}
 
             <section class="hh-card bento-game-card ${active && gamePerf ? "" : "bento-quicklaunch-card"}">
               ${active && gamePerf ? `
@@ -2452,29 +3087,28 @@
                       ? `已启用超分：${formatConfigSummary(active.injection.appliedConfig || state.config, true)}`
                       : `${active.platform} · ${active.engine || "原生渲染"}`}</span>
                     <span class="bento-game-desc">${gamePerf.enabled
-                      ? `专属硬件档已开启（${gamePerf.tdpWatts}W${gamePerf.refreshRateHz === -1 ? " · 动态刷新率" : (gamePerf.refreshRateHz > 0 ? ` · ${gamePerf.refreshRateHz}Hz` : "")}），退出自动恢复全局`
-                      : "开启右侧开关或调整瓦数，即可自动保存当前游戏专属性能档"}</span>
+                      ? (manageTdpAndFan
+                        ? `专属硬件档已开启（${gamePerf.tdpWatts}W${gamePerf.refreshRateHz === -1 ? " · 动态刷新率" : (gamePerf.refreshRateHz > 0 ? ` · ${gamePerf.refreshRateHz}Hz` : "")}），退出自动恢复全局`
+                        : `游戏专属刷新率已开启（${gamePerf.refreshRateHz === -1 ? "动态刷新率" : (gamePerf.refreshRateHz > 0 ? `${gamePerf.refreshRateHz}Hz` : "跟随全局")}），退出自动恢复`)
+                      : (manageTdpAndFan ? "开启右侧开关或调整瓦数，即可自动保存当前游戏专属性能档" : (isDesktopBento ? "开启右侧开关即可保存当前游戏的专属刷新率" : "开启右侧开关即可保存当前游戏的专属刷新率与体感策略"))}</span>
                   </div>
                   <div class="bento-game-top-actions">
-                    <button id="btnHomeGoOpti" class="pill-btn small active" data-focusable="true">超分与插帧 ▸</button>
+                    <button class="pill-btn small active" data-go-opti="true" data-focusable="true">超分与插帧 ▸</button>
                     ${renderSwitch("swGamePerfEnabled", !!gamePerf.enabled)}
                   </div>
                 </div>
 
                 <div class="bento-game-card-controls">
                   <div class="bento-game-ctrl-left">
-                    <span class="bento-ctrl-tag">专属档位</span>
-                    <div class="bento-inline-stepper">
-                      <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
-                      <span>${gamePerf.tdpWatts || curTdp}W</span>
-                      <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
-                    </div>
-                    ${renderSegmented("data-game-perf-hz", [
-                      { value: "0", label: "跟随全局" },
-                      { value: "60", label: "60Hz" },
-                      { value: "120", label: "120Hz" },
-                      { value: "-1", label: "动态" }
-                    ], String(gamePerf.refreshRateHz || 0), "compact")}
+                    <span class="bento-ctrl-tag">${manageTdpAndFan ? "专属档位" : "专属刷新率"}</span>
+                    ${manageTdpAndFan ? `
+                      <div class="bento-inline-stepper">
+                        <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${gamePerf.tdpWatts || curTdp}W</span>
+                        <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    ` : ""}
+                    ${renderSegmented("data-game-perf-hz", buildGamePerfRefreshOptions(sys, true), String(gamePerf.refreshRateHz || 0), "compact")}
                   </div>
                 </div>
               ` : (() => {
@@ -2520,26 +3154,32 @@
             </section>
           </div>
 
-          <!-- Right Column: Display & Audio + Clean Horizontal Modes Card (OSD + CPU Boost + Fan) + 2x4 Handheld Toolbox -->
+          <!-- Right Column: Display & Audio + OSD/RTSS (+ Boost/Fan only in Full Mode) + Toolbox -->
           <div class="bento-col-right">
             <section class="hh-card bento-av-card">
               <div class="bento-av-head">
                 <div>
                   <span class="hh-card-title">显示与音量</span>
-                  <span id="dispRefreshSub" class="bento-inline-sub">${esc(formatRefreshTag(sys))}${sys.dynamicRefreshSupported ? " · VRR" : ""}</span>
+                  <span id="dispRefreshSub" class="bento-inline-sub" title="${esc(sys.primaryMonitorName || "")}">${esc(sys.primaryMonitorName ? `${sys.primaryMonitorName} · ${formatRefreshTag(sys)}` : formatRefreshTag(sys))}${sys.dynamicRefreshSupported ? " · VRR" : ""}</span>
                 </div>
                 ${renderSegmented("data-refresh-hz", hzOptions, activeRefreshVal, "compact")}
               </div>
+              ${resOptions.length > 1 ? `
+                <div class="bento-av-head" style="margin-top:-2px;">
+                  <span class="bento-ctrl-title" style="font-size:11px;color:var(--text-secondary);">分辨率</span>
+                  ${renderSegmented("data-res-mode", resOptions, curRes, "compact")}
+                </div>
+              ` : ""}
 
-              <div class="bento-sliders-pair">
-                ${renderStepSlider({
+              <div class="bento-sliders-pair ${isDesktopBento && !sys.brightnessSupported ? "single-slider" : ""}">
+                ${(!isDesktopBento || sys.brightnessSupported) ? renderStepSlider({
                   idPrefix: "bright",
                   value: sys.brightnessPercent ?? 70,
                   min: 5,
                   displayText: sys.brightnessSupported ? `亮度 ${sys.brightnessPercent}%` : "外接屏",
                   disabled: !sys.brightnessSupported,
                   iconHtml: sunSvg
-                })}
+                }) : ""}
                 ${renderStepSlider({
                   idPrefix: "vol",
                   value: sys.volumePercent ?? 50,
@@ -2549,6 +3189,7 @@
                   iconHtml: volSvg
                 })}
               </div>
+              ${manageTdpAndFan ? renderAudioMixerDrawer(false) : ""}
             </section>
 
             <section class="hh-card bento-modes-card">
@@ -2578,81 +3219,83 @@
                     : `<button class="hh-card-badge ${rtssLimit > 0 ? "live" : ""} rtss-badge-btn" data-rtss-custom="true" data-focusable="true" title="点击自定义帧率上限">${rtssLimit > 0 ? `${rtssLimit} FPS` : "不限帧"}</button>`}
                 </div>
                 <div class="seg-group compact">
-                  ${[0, 40, 45, 60, 90, 116].map((v) => `
-                    <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
-                  `).join("")}
                   ${(() => {
-                    const isCustom = rtssLimit > 0 && ![40, 45, 60, 90, 116].includes(rtssLimit);
-                    return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                    const rtssPresets = buildRtssCapPresets(sys, true);
+                    const isCustom = rtssLimit > 0 && !rtssPresets.includes(rtssLimit);
+                    return rtssPresets.map((v) => `
+                      <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
+                    `).join("") + `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15–500 FPS)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
                   })()}
                 </div>
               </div>
 
-              <div class="bento-ctrl-row">
-                <div class="bento-ctrl-meta">
-                  <span class="bento-ctrl-title">CPU 睿频</span>
-                  <span class="hh-card-badge ${boostMode !== "off" ? "live" : ""}">${boostBadgeText}</span>
-                </div>
-                ${renderSegmented("data-cpu-boost", [
-                  { value: "off", label: "关闭睿频" },
-                  { value: "efficient", label: "智能平衡" },
-                  { value: "aggressive", label: "积极满血" }
-                ], boostMode, "compact")}
-              </div>
-
-              <div class="bento-ctrl-row ${biosAutoFan || fanMode === "manual" ? "has-subnote" : ""}">
-                <div class="bento-ctrl-meta">
-                  <span class="bento-ctrl-title">风扇控制</span>
-                  <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${fanBadgeText}</span>
-                </div>
-                <div class="seg-group compact">
-                  ${[
-                    { value: "auto", label: "自动静音" },
-                    { value: "curve", label: "温控曲线" },
-                    { value: "manual", label: "手动定速" }
-                  ].map((opt) => {
-                    const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
-                    const softDis = biosAutoFan && opt.value !== "auto";
-                    return `
-                      <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                    `;
-                  }).join("")}
-                </div>
-                ${biosAutoFan ? `
-                  <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
-                ` : (fanMode === "manual" ? `
-                  <div style="display:flex;align-items:center;gap:6px;margin-top:6px;">
-                    <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
-                    <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
-                    <strong id="fanManualVal" style="font-size:12px;min-width:34px;text-align:right;">${manualFanPct}%</strong>
-                    <button id="btnFanPctInc" class="step-btn" data-focusable="true">+5%</button>
+              ${manageTdpAndFan ? `
+                <div class="bento-ctrl-row">
+                  <div class="bento-ctrl-meta">
+                    <span class="bento-ctrl-title">CPU 睿频</span>
+                    <span class="hh-card-badge ${boostMode !== "off" ? "live" : ""}">${boostBadgeText}</span>
                   </div>
-                ` : "")}
-              </div>
+                  ${renderSegmented("data-cpu-boost", [
+                    { value: "off", label: "关闭睿频" },
+                    { value: "efficient", label: "智能平衡" },
+                    { value: "aggressive", label: "积极满血" }
+                  ], boostMode, "compact")}
+                </div>
+
+                <div class="bento-ctrl-row ${biosAutoFan || fanMode === "manual" ? "has-subnote" : ""}">
+                  <div class="bento-ctrl-meta">
+                    <span class="bento-ctrl-title">风扇控制</span>
+                    <span id="fanRpmBadge" class="hh-card-badge ${hw.ecReady ? "live" : ""}">${fanBadgeText}</span>
+                  </div>
+                  <div class="seg-group compact">
+                    ${[
+                      { value: "auto", label: "自动静音" },
+                      { value: "curve", label: "温控曲线" },
+                      { value: "manual", label: "手动定速" }
+                    ].map((opt) => {
+                      const activeOpt = biosAutoFan ? opt.value === "auto" : fanMode === opt.value;
+                      const softDis = biosAutoFan && opt.value !== "auto";
+                      return `
+                        <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                      `;
+                    }).join("")}
+                  </div>
+                  ${biosAutoFan ? `
+                    <div class="bios-fan-note">${esc(biosFanNoteText)}</div>
+                  ` : (fanMode === "manual" ? `
+                    <div style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+                      <button id="btnFanPctDec" class="step-btn" data-focusable="true">−5%</button>
+                      <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
+                      <strong id="fanManualVal" style="font-size:12px;min-width:34px;text-align:right;">${manualFanPct}%</strong>
+                      <button id="btnFanPctInc" class="step-btn" data-focusable="true">+5%</button>
+                    </div>
+                  ` : "")}
+                </div>
+              ` : ""}
             </section>
 
             <section class="hh-card bento-toolbox-card">
               <div class="bento-toolbox-head">
-                <span class="hh-card-title">掌机快捷操作</span>
+                <span class="hh-card-title">${isDesktopBento ? "🖥️ 桌面快捷操作" : "掌机快捷操作"}</span>
                 <button class="bento-link-pill" data-open-custom-apps="true" data-focusable="true">自定义程序 (${customApps.length}/4) ⚙</button>
               </div>
-              <div class="bento-toolbox-grid">
+              <div class="bento-toolbox-grid ${isDesktopBento ? "is-desktop-tools" : ""}">
                 <button class="toolbox-tile bento-action-btn ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
-                <button class="toolbox-tile bento-action-btn" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>
+                ${!isDesktopBento ? `<button class="toolbox-tile bento-action-btn" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>` : ""}
                 <button class="toolbox-tile bento-action-btn" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
-                <button id="btnToolboxMouse" class="toolbox-tile bento-action-btn ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+                ${!isDesktopBento ? `<button id="btnToolboxMouse" class="toolbox-tile bento-action-btn ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>` : ""}
                 <button class="toolbox-tile bento-action-btn" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
                 <button class="toolbox-tile bento-action-btn" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
-                <button id="btnToggleOfflineWifi" class="toolbox-tile bento-action-btn ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开启 Wi-Fi" : "关闭 Wi-Fi"}</span></button>
+                ${!isDesktopBento ? `<button id="btnToggleOfflineWifi" class="toolbox-tile bento-action-btn ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开启 Wi-Fi" : "关闭 Wi-Fi"}</span></button>` : ""}
                 <button id="btnKillGame" class="toolbox-tile bento-action-btn ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
-                ${customApps.length > 0
+                ${!isDesktopBento ? (customApps.length > 0
                   ? `<button class="toolbox-tile bento-action-btn custom-app-tile" data-custom-app="${esc(customApps[0].id)}" data-focusable="true" title="${esc(customApps[0].path)}">${svgIcon("customapp")}<span>${esc(customApps[0].name)}</span></button>`
-                  : `<button class="toolbox-tile bento-action-btn" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`}
+                  : `<button class="toolbox-tile bento-action-btn" data-open-custom-apps="true" data-focusable="true">${svgIcon("customapp")}<span>自定义</span></button>`) : ""}
               </div>
-              ${customApps.length > 1 ? `
+              ${(isDesktopBento ? customApps.length > 0 : customApps.length > 1) ? `
                 <div class="custom-apps-strip">
-                  ${customApps.slice(1).map((a) => `
+                  ${(isDesktopBento ? customApps : customApps.slice(1)).map((a) => `
                     <button class="custom-app-chip" data-custom-app="${esc(a.id)}" data-focusable="true" title="${esc(a.path)}">${svgIcon("customapp")}<span>${esc(a.name)}</span></button>
                   `).join("")}
                 </div>
@@ -2681,12 +3324,14 @@
     const vramUsedGb = ((sys.vramUsedMb || 0) / 1024).toFixed(1);
     const vramTotalGb = sys.vramTotalMb > 0 ? (sys.vramTotalMb / 1024).toFixed(0) : "16";
     const sharedGb = ((sys.sharedVramUsedMb || 0) / 1024).toFixed(1);
+    const hp = getHwProfile();
+    const monManageHw = hp.shouldManageTdpAndFan !== false;
     const fpsText = sys.currentFps > 0 ? `${sys.currentFps} FPS` : "待检测游戏";
     const fpsSubText = sys.frameTimeMs > 0
       ? `${sys.frameTimeMs.toFixed(1)} ms · ETW 无钩子`
-      : (daemonVer >= 3 ? "DX11 / DX12 / Vulkan 就绪" : "升级硬件服务 v4 解锁");
-
-    const hp = getHwProfile();
+      : (!monManageHw
+        ? (rtssRunning ? "RTSS 帧率采集就绪" : "启动 RTSS 可采集游戏帧率")
+        : (daemonVer >= 3 ? "DX11 / DX12 / Vulkan 就绪" : "升级硬件服务 v4 解锁"));
     const shortGpu = getShortGpuName();
     const biosAutoFan = isBiosAutoFanMode(hw);
     const dmiBoard = hp.dmiBoard || "";
@@ -2717,15 +3362,16 @@
     const previewLines = level === 0
       ? ["悬浮窗已关闭（开启后鼠标点击完全穿透）"]
       : level === 1
-        ? [`${sys.currentFps > 0 ? `${sys.currentFps} FPS · ` : ""}APU ${sys.apuPowerWatts?.toFixed(1) || "--"}W · C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}° · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC"}`]
+        ? [`${sys.currentFps > 0 ? `${sys.currentFps} FPS · ` : ""}${monManageHw ? `APU ${sys.apuPowerWatts?.toFixed(1) || "--"}W · C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}° · ${sys.hasBattery ? `${sys.batteryPercent}%` : "AC"}` : `GPU ${sys.apuPowerWatts?.toFixed(0) || "--"}W · G${sys.gpuTempC || "--"}° · RAM ${sys.usedRamGb || "--"}G`}`]
         : [
             `${getActiveGame()?.title || "HaloDeck"} · ${fpsText}`,
-            `APU ${sys.apuPowerWatts?.toFixed(1) || "--"}W · GPU ${sys.gpuUsagePercent || 0}% (${sys.gpuTempC || "--"}°C) · CPU ${sys.cpuUsagePercent || 0}% (${sys.cpuTempC || "--"}°C)`,
-            `VRAM ${vramUsedGb}/${vramTotalGb}G (共享${sharedGb}G) · ${formatPowerBadge(sys)}`
+            `${monManageHw ? `APU ${sys.apuPowerWatts?.toFixed(1) || "--"}W` : `GPU ${sys.apuPowerWatts?.toFixed(0) || "--"}W`} · GPU ${sys.gpuUsagePercent || 0}% (${sys.gpuTempC || "--"}°C) · CPU ${sys.cpuUsagePercent || 0}%${monManageHw || (sys.cpuTempC || 0) > 0 ? ` (${sys.cpuTempC || "--"}°C)` : ""}`,
+            `VRAM ${vramUsedGb}/${vramTotalGb}G (共享${sharedGb}G) · ${monManageHw ? formatPowerBadge(sys) : `RAM ${sys.usedRamGb || "--"}/${sys.totalRamGb || "--"}G`}`
           ];
 
     return `
       <div class="page-scroll">
+        ${monManageHw ? `
         <!-- Top Row: Fan 5-Point Curve Studio + CPU Sub-Base & 3-Stage Power Precision -->
         <div class="mon-top-grid">
           <div class="hh-card">
@@ -2881,59 +3527,73 @@
             </div>
           </div>
         </div>
+        ` : `
+        <div class="bento-svc-strip ${hp.experienceModeKey === "desktop" ? "is-desktop" : "is-coexist"}" style="margin-bottom:10px;">
+          <span>${esc(hp.experienceModeKey === "desktop"
+            ? `🖥️ 桌面模式：已自动隐藏掌机功耗墙与 EC 风扇调校，保留实时传感器监控与游戏内悬浮窗 (OSD)`
+            : `🎮 通用掌机模式：功耗与风扇曲线由原厂软件接管，此处保留实时传感器监控与悬浮窗 (OSD)`)}</span>
+          <button id="btnSwitchExpMode" class="btn btn-sm" data-focusable="true">切换模式</button>
+        </div>
+        `}
 
-        <!-- 8-KPI Live Hardware Sensor Matrix -->
-        <div class="mon-kpi-grid">
+        <!-- Live Hardware Sensor Matrix -->
+        <div class="mon-kpi-grid ${!monManageHw && !(hp.experienceModeKey !== "desktop" && sys.hasBattery) ? "is-companion" : ""}">
           <div class="mon-kpi-card">
             <span class="pf-label">当前游戏帧率</span>
             <span id="kpiFps" class="mon-kpi-val accent-blue">${esc(fpsText)}</span>
             <span id="kpiFpsSub" class="mon-kpi-sub">${esc(fpsSubText)}</span>
           </div>
-          <div class="mon-kpi-card">
-            <span class="pf-label">APU 封装功耗</span>
-            <span id="kpiApuW" class="mon-kpi-val">${sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W"}</span>
-            <span id="kpiApuSub" class="mon-kpi-sub">设定 ${curTdp}W · ${hw.hwStapmLimitWatts != null ? `PM ${hw.hwStapmLimitWatts.toFixed(0)}W` : "ADL2"}</span>
-          </div>
+          ${monManageHw ? `
+            <div class="mon-kpi-card">
+              <span class="pf-label">APU 封装功耗</span>
+              <span id="kpiApuW" class="mon-kpi-val">${sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W"}</span>
+              <span id="kpiApuSub" class="mon-kpi-sub">设定 ${curTdp}W · ${hw.hwStapmLimitWatts != null ? `PM ${hw.hwStapmLimitWatts.toFixed(0)}W` : "ADL2"}</span>
+            </div>
+          ` : ""}
           <div class="mon-kpi-card">
             <span class="pf-label">${esc(shortGpu)} 负载与频率</span>
             <span id="kpiGpuLoad" class="mon-kpi-val">${sys.gpuUsagePercent || 0}%</span>
             <span id="kpiGpuSub" class="mon-kpi-sub">${sys.gfxClockMhz || 0} MHz · 显存 ${sys.memClockMhz || 0} MHz</span>
           </div>
           <div class="mon-kpi-card">
-            <span class="pf-label">显存占用 (专+享)</span>
+            <span class="pf-label">显存占用</span>
             <span id="kpiVram" class="mon-kpi-val">${vramUsedGb} / ${vramTotalGb} GB</span>
             <span id="kpiVramSub" class="mon-kpi-sub">专用 ${sys.vramUsedMb || 0}MB · 共享 ${sharedGb}G</span>
           </div>
           <div class="mon-kpi-card">
             <span class="pf-label">CPU 占用与主频</span>
             <span id="kpiCpuLoad" class="mon-kpi-val">${sys.cpuUsagePercent || 0}%</span>
-            <span id="kpiCpuSub" class="mon-kpi-sub">${sys.cpuClockMhz > 0 ? `${sys.cpuClockMhz} MHz` : "Zen 5"}</span>
+            <span id="kpiCpuSub" class="mon-kpi-sub">${esc(formatCpuClockSub(sys))}</span>
           </div>
           <div class="mon-kpi-card">
-            <span class="pf-label">CPU / GPU 温度</span>
-            <span id="kpiCpuTemp" class="mon-kpi-val">CPU ${sys.cpuTempC || "--"}°C</span>
-            <span id="kpiGpuTempSub" class="mon-kpi-sub">GPU ${sys.gpuTempC || "--"}°C · ${hw.fanRpm || 0} RPM</span>
+            <span class="pf-label">${!monManageHw && (sys.cpuTempC || 0) <= 0 ? "GPU 温度与功耗" : "CPU / GPU 温度"}</span>
+            <span id="kpiCpuTemp" class="mon-kpi-val">${!monManageHw && (sys.cpuTempC || 0) <= 0 ? `GPU ${sys.gpuTempC || "--"}°C` : `CPU ${sys.cpuTempC || "--"}°C`}</span>
+            <span id="kpiGpuTempSub" class="mon-kpi-sub">${!monManageHw && (sys.cpuTempC || 0) <= 0 ? (sys.apuPowerWatts > 0 ? `GPU 功耗 ${sys.apuPowerWatts}W` : "CPU 温度需硬件监控驱动") : `GPU ${sys.gpuTempC || "--"}°C${monManageHw ? ` · ${hw.fanRpm || 0} RPM` : ""}`}</span>
           </div>
           <div class="mon-kpi-card">
-            <span class="pf-label">系统内存 (UMA)</span>
+            <span class="pf-label">系统内存</span>
             <span id="kpiMem" class="mon-kpi-val">${sys.totalRamGb > 0 ? `${sys.usedRamGb} / ${sys.totalRamGb} GB` : "-- GB"}</span>
-            <span class="mon-kpi-sub">提交上限 ${snap.memoryHealth?.commitLimitGb || "--"} GB</span>
+            <span class="mon-kpi-sub">${getRealRamLabel() ? `${esc(getRealRamLabel())} · ` : ""}提交上限 ${snap.memoryHealth?.commitLimitGb || "--"} GB</span>
           </div>
-          <div class="mon-kpi-card">
-            <span class="pf-label">整机电源状态</span>
-            <span id="kpiBat" class="mon-kpi-val" style="font-size:15px;">${esc(formatPowerBadge(sys))}</span>
-            <span id="kpiBatSub" class="mon-kpi-sub">${sys.estimatedChargerWatts != null ? `外接输入 ≈ ${sys.estimatedChargerWatts.toFixed(1)}W` : "实时电源估算"}</span>
-          </div>
+          ${monManageHw || (hp.experienceModeKey !== "desktop" && sys.hasBattery) ? `
+            <div class="mon-kpi-card">
+              <span class="pf-label">整机电源状态</span>
+              <span id="kpiBat" class="mon-kpi-val" style="font-size:15px;">${esc(formatPowerBadge(sys))}</span>
+              <span id="kpiBatSub" class="mon-kpi-sub">${sys.estimatedChargerWatts != null ? `外接输入 ≈ ${sys.estimatedChargerWatts.toFixed(1)}W` : "实时电源估算"}</span>
+            </div>
+          ` : ""}
         </div>
 
         <!-- 60s Live Sparklines -->
-        <div class="charts-grid">
-          <div class="chart-card">
-            <div class="hh-card-head" style="margin-bottom:4px;"><span class="hh-card-title">60s APU 功耗 (W) & 温度 (°C)</span></div>
-            <div id="svgChartPowerTemp">
-              ${buildSvgChart(sys.apuWattsHistory || [], sys.tempHistory || [], 120, 100, "#2dd4bf", "#fbbf24", "APU W", "Temp °C")}
+        <div class="charts-grid ${monManageHw ? "" : "is-single"}">
+          ${monManageHw ? `
+            <div class="chart-card">
+              <div class="hh-card-head" style="margin-bottom:4px;"><span class="hh-card-title">60s APU 功耗 (W) & 温度 (°C)</span></div>
+              <div id="svgChartPowerTemp">
+                ${buildSvgChart(sys.apuWattsHistory || [], sys.tempHistory || [], 120, 100, "#2dd4bf", "#fbbf24", "APU W", "Temp °C")}
+              </div>
             </div>
-          </div>
+          ` : ""}
           <div class="chart-card">
             <div class="hh-card-head" style="margin-bottom:4px;"><span class="hh-card-title">60s GPU (%) & CPU (%) 利用率</span></div>
             <div id="svgChartGpuCpu">
@@ -2941,6 +3601,106 @@
             </div>
           </div>
         </div>
+
+        ${sys.hasBattery ? (() => {
+          const bc = snap.batteryCare || {};
+          const healthPctRaw = Number(bc.healthPercent || sys.batteryHealthPercent || 0);
+          const healthDisp = healthPctRaw > 0
+            ? (healthPctRaw >= 100 ? "100%" : `${healthPctRaw.toFixed(1)}%`)
+            : "--";
+          const designWh = Number(bc.designWh || sys.batteryDesignWh || 0);
+          const fullWh = Number(bc.fullWh || sys.batteryFullWh || 0);
+          const capSub = designWh > 0 && fullWh > 0
+            ? `${fullWh.toFixed(1)} / ${designWh.toFixed(1)} Wh · ${esc(bc.healthGrade || "正常")}`
+            : (fullWh > 0 ? `满充 ${fullWh.toFixed(1)} Wh` : "等待电池信息");
+          const cycles = Number(bc.cycleCount ?? sys.batteryCycleCount ?? 0);
+          const volt = Number(bc.voltageVolts || sys.voltageVolts || 0);
+          const chem = bc.chemistry || sys.batteryChemistry || "Li-Ion";
+          const pwrFlowText = sys.powerRuntimeMode === "charging"
+            ? `+${(sys.batteryPowerWatts || 0).toFixed(1)} W`
+            : (sys.batteryDischargeWatts > 0.3
+              ? `-${sys.batteryDischargeWatts.toFixed(1)} W`
+              : (sys.isAcOnline ? "0.0 W 旁路" : "待机"));
+          const remEnabled = !!(bc.reminderEnabled ?? settings.batteryChargeReminderEnabled);
+          const remPct = Number(bc.reminderPercent ?? settings.batteryChargeReminderPercent ?? 80);
+          const protEnabled = !!(bc.playProtectEnabled ?? settings.batteryPlayProtectEnabled);
+          const protTemp = Number(bc.playProtectMaxTempC ?? settings.batteryPlayProtectMaxTempC ?? 82);
+          const protActive = !!bc.playProtectActive;
+          const statusLabel = bc.chargingStatusLabel || formatPowerBadge(sys);
+          return `
+            <div class="hh-card battery-care-card">
+              <div class="hh-card-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="hh-card-title">🔋 电池养护与智能充电</span>
+                  ${protActive ? `<span class="hh-card-badge warn">🛡️ 护电池降载生效中</span>` : ""}
+                </div>
+                <span id="battCareStatusBadge" class="hh-card-badge ${sys.isAcOnline ? "live" : ""}">${esc(statusLabel)}</span>
+              </div>
+
+              <div class="batt-care-metrics">
+                <div class="batt-care-cell">
+                  <span class="pf-label">电池健康度</span>
+                  <strong class="batt-care-val accent-teal">${esc(healthDisp)}</strong>
+                  <span class="mon-kpi-sub">${capSub}</span>
+                </div>
+                <div class="batt-care-cell">
+                  <span class="pf-label">循环次数 / 电压</span>
+                  <strong class="batt-care-val">${cycles} 次</strong>
+                  <span class="mon-kpi-sub">${volt > 0 ? `${volt.toFixed(2)} V · ` : ""}${esc(chem)}</span>
+                </div>
+                <div class="batt-care-cell">
+                  <span class="pf-label">实时充放电功率</span>
+                  <strong id="battCarePowerVal" class="batt-care-val accent-blue">${esc(pwrFlowText)}</strong>
+                  <span class="mon-kpi-sub">电量 ${sys.batteryPercent}% · 剩余 ${(sys.batteryRemainingWh || 0).toFixed(1)} Wh</span>
+                </div>
+                <div class="batt-care-cell">
+                  <span class="pf-label">硬件限充管理</span>
+                  <strong class="batt-care-val" style="font-size:13px;">${bc.isGpdBiosChargeCap ? "BIOS 硬件限充" : "固件旁路管理"}</strong>
+                  <div style="margin-top:2px;">
+                    ${bc.isGpdBiosChargeCap
+                      ? `<button id="btnBatteryRebootBios" class="bento-link-pill" data-focusable="true">重启进 BIOS 设 80% ▸</button>`
+                      : `<span class="mon-kpi-sub">支持下方提醒与温控护电池</span>`}
+                  </div>
+                </div>
+              </div>
+
+              <div class="cw-group" style="margin-top:8px;">
+                <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">目标电量提醒（充至 ${remPct}% 轻提醒）</span>
+                    <span class="cw-row-sub">插电充电达到目标电量时在托盘与界面提醒一次（拔电或掉电后自动重置，不刷屏）</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                    ${renderSegmented("data-batt-reminder-pct", [
+                      { value: "75", label: "75%" },
+                      { value: "80", label: "80%" },
+                      { value: "85", label: "85%" },
+                      { value: "90", label: "90%" }
+                    ], String(remPct), "compact")}
+                    ${renderSwitch("swBatteryReminder", remEnabled)}
+                  </div>
+                </div>
+
+                <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">边充边玩护电池联动（核心 ≥ ${protTemp}°C / 供电不足）</span>
+                    <span class="cw-row-sub">${bc.canThrottleTdpOnProtect
+                      ? "插电充电高热或充电器功率不足倒掉电时，温和下调 5W 功耗保护电池，降温后自动恢复"
+                      : "插电高热或充电器供电不足倒掉电时发出养护提醒，降低长期高温充放电损耗"}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                    ${renderSegmented("data-batt-protect-temp", [
+                      { value: "78", label: "78°C" },
+                      { value: "82", label: "82°C" },
+                      { value: "86", label: "86°C" }
+                    ], String(protTemp), "compact")}
+                    ${renderSwitch("swBatteryPlayProtect", protEnabled)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        })() : ""}
 
         <!-- OSD Overlay Position, Opacity & Live Preview -->
         <div class="mon-top-grid">
@@ -3607,8 +4367,12 @@
     const userDataDir = snap.userDataDirectory || getParentDirPath(snap.settingsFilePath, "C:\\Users\\***\\AppData\\Local\\HaloDeck");
     const logsDir = snap.logDirectory || `${userDataDir}\\logs`;
 
+    const isDesktop = isDesktopCompanionMode();
+    const expKeyNow = getHwProfile().experienceModeKey || "full";
     const navIcons = {
-      gamepad: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="5"></rect><path d="M7 12h4M9 10v4"></path><circle cx="15.5" cy="11" r="0.9" fill="currentColor"></circle><circle cx="17.5" cy="13" r="0.9" fill="currentColor"></circle></svg>`,
+      gamepad: isDesktop
+        ? `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2.5"></rect><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"></path></svg>`
+        : `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="5"></rect><path d="M7 12h4M9 10v4"></path><circle cx="15.5" cy="11" r="0.9" fill="currentColor"></circle><circle cx="17.5" cy="13" r="0.9" fill="currentColor"></circle></svg>`,
       system: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`,
       components: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>`,
       about: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><polyline points="21 3 21 9 15 9"></polyline></svg>`,
@@ -3616,16 +4380,142 @@
     };
 
     const navItems = [
-      { id: "gamepad", label: "手柄与按键", desc: "背键 · 陀螺仪 · 菜单键" },
-      { id: "system", label: "外观与系统", desc: "布局 · 主题 · 电源偏好" },
-      { id: "components", label: "组件与许可", desc: "驱动 · 超分内核 · MIT" },
-      { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 按键抓包", dot: hasUpd },
+      { id: "gamepad", label: isDesktop ? "快捷键" : "手柄与按键", desc: isDesktop ? "键盘热键 · 侧栏 · 冰箱" : "背键 · 陀螺仪 · 菜单键" },
+      { id: "system", label: "外观与系统", desc: isDesktop ? "运行模式 · 主题 · 电源" : "布局 · 主题 · 电源偏好" },
+      { id: "components", label: "组件与许可", desc: isDesktop ? "超分内核 · 开源许可" : "驱动 · 超分内核 · MIT" },
+      { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 诊断信息", dot: hasUpd },
       { id: "community", label: "社区与支持", desc: "开源仓库 · 作者主页" }
     ];
 
     let paneHtml = "";
 
-    if (sub === "gamepad") {
+    if (sub === "gamepad" && isDesktop) {
+      const consoleButtons = Array.isArray(settings.consoleGamepadCombo?.buttons) ? settings.consoleGamepadCombo.buttons : ["BACK", "LB"];
+      const qamButtons = Array.isArray(settings.qamGamepadCombo?.buttons) ? settings.qamGamepadCombo.buttons : ["BACK", "RB"];
+      const osdButtons = Array.isArray(settings.osdGamepadCombo?.buttons) ? settings.osdGamepadCombo.buttons : ["BACK", "Y"];
+      const insButtons = Array.isArray(settings.insertGamepadCombo?.buttons) ? settings.insertGamepadCombo.buttons : ["BACK", "START"];
+      const qamHotkeyText = settings.qamHotkey?.displayText || "Ctrl + Alt + O";
+      const fridgeHkLabel = settings.gameFridgeHotkey?.displayText || "Ctrl + Alt + F";
+
+      paneHtml = `
+        <div class="settings-section-head">
+          <div>
+            <h2>快捷键</h2>
+            <p>自定义桌面主控台、快捷侧栏、游戏冰箱、性能悬浮窗与游戏内超分菜单的全局键盘热键</p>
+          </div>
+          <span class="hh-card-badge live">🖥️ 桌面模式</span>
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-head">
+            <span class="hh-card-title">全局键盘热键</span>
+            <span class="hh-card-badge">无需管理员即可全局生效</span>
+          </div>
+          <div class="cw-group">
+            <div class="cw-row" style="min-height:44px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">呼出快捷侧栏 (QAM)</span>
+                <span class="cw-row-sub">在任意全屏或无边框游戏中呼出右侧伴侣侧栏，支持点击「按一下学习」自定义单键或组合键</span>
+              </div>
+              <div class="qam-learn-controls">
+                <button id="btnHotkeyQam" class="btn btn-sm" data-focusable="true">${esc(qamHotkeyText)}</button>
+                <button id="btnLearnQamKey" class="btn btn-sm ${state.learningQamKey ? "btn-primary" : ""}" data-focusable="true">${state.learningQamKey ? `请按快捷键 (${state.learnQamSecLeft || 6}s)...` : "按一下学习"}</button>
+                <button id="btnResetQamKey" class="btn btn-sm" data-focusable="true" title="恢复默认 Ctrl + Alt + O">重置</button>
+              </div>
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">游戏冰箱一键冻结 (${esc(fridgeHkLabel)})</span>
+                <span class="cw-row-sub">老板键 / 临时离开时一键冻结前台单机游戏（静音 + 释放内存 + GPU 归零），再按秒回</span>
+              </div>
+              ${renderSwitch("swGameFridgeHotkey", settings.enableGameFridgeHotkey !== false)}
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">呼出 / 隐藏桌面主界面</span>
+                <span class="cw-row-sub">点击按钮在常用组合键之间循环切换</span>
+              </div>
+              <button id="btnHotkeyConsole" class="btn btn-sm" data-focusable="true">主界面: ${esc(settings.consoleHotkey?.displayText || "Ctrl + Shift + O")}</button>
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">切换性能悬浮窗 (OSD)</span>
+                <span class="cw-row-sub">在极简 / 紧凑 / 详细 / 图表 / 关闭之间循环切换</span>
+              </div>
+              <button id="btnHotkeyOsd" class="btn btn-sm" data-focusable="true">OSD: ${esc(settings.osdHotkey?.displayText || "Ctrl + Alt + M")}</button>
+            </div>
+            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+              <div class="cw-row-copy">
+                <span class="cw-row-title">呼出游戏内 OptiScaler 菜单</span>
+                <span class="cw-row-sub">向游戏窗口发送 Insert 热键，实时微调超分与插帧参数</span>
+              </div>
+              <button id="btnHotkeyIns" class="btn btn-sm" data-focusable="true">菜单: ${esc(settings.insertHotkey?.displayText || "Ctrl + Alt + I")}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cw-group settings-disclosure-card">
+          <button id="btnToggleControlsAdv" class="cw-disclosure-btn" data-focusable="true">
+            <span>外接手柄组合键（可选）</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span class="cw-disclosure-summary">${(snap.connectedControllers || 0) > 0 ? `已连接 ${snap.connectedControllers} 个手柄` : "未连接手柄"} · ${state.controlsAdvancedOpen ? "收起" : "展开"}</span>
+              ${svgIcon("chevron")}
+            </span>
+          </button>
+          ${state.controlsAdvancedOpen ? `
+            <div class="cw-disclosure-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="cw-row-sub">连接外接 Xbox / XInput 手柄时，也可用手柄组合键呼出侧栏、悬浮窗与超分菜单</span>
+                <button id="btnResetGamepadCombos" class="btn btn-sm" data-focusable="true">恢复默认组合键</button>
+              </div>
+              <div class="hotkey-list">
+                <div class="hotkey-row">
+                  <div class="cw-row-title">打开主界面</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(consoleButtons)}
+                    <button id="btnRecordConsoleCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "console" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearConsoleCombo" class="btn btn-sm" data-focusable="true" ${consoleButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+                <div class="hotkey-row">
+                  <div class="cw-row-title">呼出快捷侧栏</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(qamButtons)}
+                    <button id="btnRecordQamCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "qam" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearQamCombo" class="btn btn-sm" data-focusable="true" ${qamButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+                <div class="hotkey-row">
+                  <div class="cw-row-title">切换性能悬浮窗</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(osdButtons)}
+                    <button id="btnRecordOsdCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "osd" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearOsdCombo" class="btn btn-sm" data-focusable="true" ${osdButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+                <div class="hotkey-row">
+                  <div class="cw-row-title">呼出游戏内超分菜单</div>
+                  <div class="comp-actions">
+                    ${renderKeycaps(insButtons)}
+                    <button id="btnRecordInsCombo" class="btn btn-sm" data-focusable="true">${state.recordingTarget === "insert" ? "请按键..." : "录制"}</button>
+                    <button id="btnClearInsCombo" class="btn btn-sm" data-focusable="true" ${insButtons.length === 0 ? "disabled" : ""}>清除</button>
+                  </div>
+                </div>
+              </div>
+              <div class="cw-group">
+                <div class="cw-row" style="min-height:40px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">侧栏开启时屏蔽游戏后台手柄</span>
+                    <span class="cw-row-sub">用手柄操作侧栏时避免游戏画面同时误触</span>
+                  </div>
+                  ${renderSwitch("swMuteGameGamepad", !!settings.muteGameGamepadInOverlay)}
+                </div>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    } else if (sub === "gamepad") {
       const consoleButtons = Array.isArray(settings.consoleGamepadCombo?.buttons) ? settings.consoleGamepadCombo.buttons : ["BACK", "LB"];
       const qamButtons = Array.isArray(settings.qamGamepadCombo?.buttons) ? settings.qamGamepadCombo.buttons : ["BACK", "RB"];
       const osdButtons = Array.isArray(settings.osdGamepadCombo?.buttons) ? settings.osdGamepadCombo.buttons : ["BACK", "Y"];
@@ -3682,6 +4572,13 @@
               </div>
             </div>
           </div>
+
+          ${(draft.r4Key === 0x0069 || draft.l4Key === 0x006A || draft.l4Key === 0x0069 || draft.r4Key === 0x006A) ? `
+            <div class="bento-svc-strip" style="margin-top:8px;">
+              <span>⚡ 检测到旧版 F14 / F15 背键映射；建议一键升级为零冲突 F18（帧率窗）/ F19（超分菜单），彻底避免与 Win 5 固件幽灵键串键。</span>
+              <button id="btnUpgradeLegacyFnBackKeys" class="btn btn-sm btn-primary" data-focusable="true" ${!gpd.connected || state.gpdSaving ? "disabled" : ""}>一键升级零冲突键</button>
+            </div>
+          ` : ""}
 
           <div class="cw-group" style="margin-top:10px;">
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
@@ -3814,8 +4711,8 @@
                 </div>
                 <div class="cw-row" style="min-height:40px;padding:8px 12px;">
                   <div class="cw-row-copy">
-                    <span class="cw-row-title">启用背键快捷热键 (F14–F16)</span>
-                    <span class="cw-row-sub">开启后可将固件 F14/F15/F16 背键映射为切换悬浮窗、超分菜单或主界面</span>
+                    <span class="cw-row-title">启用背键快捷热键 (F14–F20)</span>
+                    <span class="cw-row-sub">开启后可将固件 F18/F19/F20（零冲突）或旧版 F14–F16 背键映射为切换悬浮窗、超分菜单或主界面</span>
                   </div>
                   ${renderSwitch("swBackButtonHotkeys", !!settings.enableBackButtonHotkeys)}
                 </div>
@@ -3865,7 +4762,9 @@
             <h2>外观与系统</h2>
             <p>切换掌机大磁贴与桌面仪表盘布局、深浅配色以及全局启动和电源策略</p>
           </div>
-          <span class="hh-card-badge ${hw.serviceRunning ? "live" : ""}">${hw.serviceRunning ? `PawnIO v${hw.daemonVersion || 5}` : "标准用户态"}</span>
+          <span class="hh-card-badge ${canManageTdpAndFan() ? (hw.serviceRunning ? "live" : "") : "live"}">${canManageTdpAndFan()
+            ? (hw.serviceRunning ? `PawnIO v${hw.daemonVersion || 5}` : "标准用户态")
+            : (isDesktop ? "🖥️ 桌面模式" : "🎮 通用掌机")}</span>
         </div>
 
         <div class="hh-card">
@@ -3911,6 +4810,34 @@
               </button>
             `).join("")}
           </div>
+
+          ${(() => {
+            const hpNow = getHwProfile();
+            const supportsFullHw = hpNow.supportsFullHardwareControl === true;
+            const rawExpPref = (settings.appExperienceMode || "auto").toLowerCase();
+            const curExpPref = (!supportsFullHw && rawExpPref === "full") ? "auto" : rawExpPref;
+            const visibleModes = supportsFullHw
+              ? EXPERIENCE_MODES
+              : EXPERIENCE_MODES.filter((m) => m.id !== "full");
+            return `
+              <div class="style-studio-label" style="margin-top:11px;">
+                <span>4. 设备运行模式</span>
+                <span class="hh-card-badge live" style="margin-left:8px;">当前生效：${esc(hpNow.experienceModeLabel || "自动适配")}</span>
+                ${!supportsFullHw ? `<span class="hh-card-badge" style="margin-left:6px;">非 GPD 设备已自动降级</span>` : ""}
+              </div>
+              <div class="mode-choice-grid ${visibleModes.length === 3 ? "is-3col" : "is-4col"}">
+                ${visibleModes.map((m) => `
+                  <button class="lang-choice-card mode-choice-card is-mode-${m.id} ${curExpPref === m.id ? "active" : ""}" data-exp-mode="${m.id}" data-focusable="true">
+                    <div class="layout-choice-head">
+                      <strong>${m.icon ? `${m.icon} ` : ""}${esc(m.label)}</strong>
+                      <span class="hh-card-badge ${curExpPref === m.id ? "live" : ""}">${curExpPref === m.id ? "已选用" : "点击切换"}</span>
+                    </div>
+                    <span class="layout-choice-desc">${esc(m.desc)}</span>
+                  </button>
+                `).join("")}
+              </div>
+            `;
+          })()}
         </div>
 
         <div class="hh-card">
@@ -3918,31 +4845,81 @@
             <span class="hh-card-title">电源与系统偏好</span>
           </div>
           <div class="cw-group">
-            <div class="cw-row" style="min-height:46px;padding:9px 12px;">
-              <div class="cw-row-copy">
-                <span class="cw-row-title">插拔电自动切换 TDP</span>
-                <span class="cw-row-sub">离电续航 ${settings.batteryTdpWatts || 25}W · 外接电源 ${settings.acTdpWatts || 55}W</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:5px;">
-                <button id="btnBatTdpDec" class="step-btn" data-focusable="true" title="离电 −1W">电−</button>
-                <button id="btnBatTdpInc" class="step-btn" data-focusable="true" title="离电 +1W">电+</button>
-                <button id="btnAcTdpDec" class="step-btn" data-focusable="true" title="插电 −1W">AC−</button>
-                <button id="btnAcTdpInc" class="step-btn" data-focusable="true" title="插电 +1W">AC+</button>
-                ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
-              </div>
-            </div>
+            ${(() => {
+              const ps = snap.powerStandbySettings || {};
+              const isHib = ps.powerButtonAction === "hibernate";
+              const standbyNetOff = ps.standbyNetworkEnabled === false;
+              const fridgeHkLabel = settings.gameFridgeHotkey?.displayText || "Ctrl+Alt+F";
+              return `
+                ${!isDesktop || sys.hasBattery ? `
+                <div class="cw-row" style="min-height:46px;padding:9px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">Win11 电源键与待机防坑</span>
+                    <span class="cw-row-sub">按电源键改「深度休眠」可彻底杜绝包内闷烧与睡眠风扇乱转；关待机联网显著省电</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                    ${renderSegmented("data-power-btn-hibernate", [
+                      { value: "false", label: "标准睡眠" },
+                      { value: "true", label: "深度休眠 (防闷烧)" }
+                    ], isHib ? "true" : "false", "compact")}
+                    <button id="btnToggleStandbyNet" class="pill-btn small ${standbyNetOff ? "active" : ""}" data-focusable="true">${standbyNetOff ? "待机已断网" : "关闭待机联网"}</button>
+                  </div>
+                </div>
+                ` : ""}
 
-            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
-              <div class="cw-row-copy">
-                <span class="cw-row-title">快捷瓦数档位收藏（当前 ${curTdp}W）</span>
-                <span class="cw-row-sub">常用档位：${customPresets.map((w) => `${w}W`).join(" · ")}</span>
+                <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">游戏冰箱全局快捷键 (${esc(fridgeHkLabel)})</span>
+                    <span class="cw-row-sub">随时一键冻结前台单机游戏（静音 + 释放内存 + GPU 归零），再按秒回</span>
+                  </div>
+                  ${renderSwitch("swGameFridgeHotkey", settings.enableGameFridgeHotkey !== false)}
+                </div>
+
+                ${sys.hasBattery ? (() => {
+                  const bc = snap.batteryCare || {};
+                  const hPct = Number(bc.healthPercent || sys.batteryHealthPercent || 0);
+                  const hStr = hPct > 0 ? `${Math.min(100, hPct).toFixed(0)}%` : "--";
+                  const remStr = settings.batteryChargeReminderEnabled ? `${settings.batteryChargeReminderPercent || 80}% 提醒已开` : "提醒未开";
+                  const protStr = settings.batteryPlayProtectEnabled ? `护电池 ≥${settings.batteryPlayProtectMaxTempC || 82}°C` : "护电池未开";
+                  return `
+                    <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+                      <div class="cw-row-copy">
+                        <span class="cw-row-title">🔋 电池养护与智能充电（健康度 ${esc(hStr)}）</span>
+                        <span class="cw-row-sub">${esc(remStr)} · ${esc(protStr)} · 查看容量循环与 BIOS 80% 限充引导</span>
+                      </div>
+                      <button id="btnGoBatteryCare" class="btn btn-sm" data-focusable="true">前往配置 ▸</button>
+                    </div>
+                  `;
+                })() : ""}
+              `;
+            })()}
+            ${canManageTdpAndFan() ? `
+              <div class="cw-row" style="min-height:46px;padding:9px 12px;">
+                <div class="cw-row-copy">
+                  <span class="cw-row-title">插拔电自动切换 TDP</span>
+                  <span class="cw-row-sub">离电续航 ${settings.batteryTdpWatts || 25}W · 外接电源 ${settings.acTdpWatts || 55}W</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:5px;">
+                  <button id="btnBatTdpDec" class="step-btn" data-focusable="true" title="离电 −1W">电−</button>
+                  <button id="btnBatTdpInc" class="step-btn" data-focusable="true" title="离电 +1W">电+</button>
+                  <button id="btnAcTdpDec" class="step-btn" data-focusable="true" title="插电 −1W">AC−</button>
+                  <button id="btnAcTdpInc" class="step-btn" data-focusable="true" title="插电 +1W">AC+</button>
+                  ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
+                </div>
               </div>
-              <div style="display:flex;gap:6px;">
-                ${!hasCurrentPreset
-                  ? `<button id="btnAddTdpPreset" class="pill-btn small active" data-focusable="true">+ 收藏 ${curTdp}W</button>`
-                  : (customPresets.length > 1 ? `<button id="btnDelTdpPreset" class="pill-btn small" data-focusable="true">− 移除 ${curTdp}W</button>` : `<span class="hh-card-badge">已收藏</span>`)}
+
+              <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+                <div class="cw-row-copy">
+                  <span class="cw-row-title">快捷瓦数档位收藏（当前 ${curTdp}W）</span>
+                  <span class="cw-row-sub">常用档位：${customPresets.map((w) => `${w}W`).join(" · ")}</span>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  ${!hasCurrentPreset
+                    ? `<button id="btnAddTdpPreset" class="pill-btn small active" data-focusable="true">+ 收藏 ${curTdp}W</button>`
+                    : (customPresets.length > 1 ? `<button id="btnDelTdpPreset" class="pill-btn small" data-focusable="true">− 移除 ${curTdp}W</button>` : `<span class="hh-card-badge">已收藏</span>`)}
+                </div>
               </div>
-            </div>
+            ` : ""}
 
             <div class="cw-row" style="min-height:42px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -3952,13 +4929,15 @@
               ${renderSwitch("setStartup", !!settings.launchAtWindowsStartup)}
             </div>
 
-            <div class="cw-row" style="min-height:42px;padding:8px 12px;">
-              <div class="cw-row-copy">
-                <span class="cw-row-title">启动时默认全屏掌机模式</span>
-                <span class="cw-row-sub">呼出主控台时直接以全屏大视图呈现，便于手柄直达</span>
+            ${!isDesktop ? `
+              <div class="cw-row" style="min-height:42px;padding:8px 12px;">
+                <div class="cw-row-copy">
+                  <span class="cw-row-title">启动时默认全屏掌机模式</span>
+                  <span class="cw-row-sub">呼出主控台时直接以全屏大视图呈现，便于手柄直达</span>
+                </div>
+                ${renderSwitch("setFullscreenBoot", !!settings.launchConsoleFullscreen)}
               </div>
-              ${renderSwitch("setFullscreenBoot", !!settings.launchConsoleFullscreen)}
-            </div>
+            ` : ""}
 
             <div class="cw-row" style="min-height:46px;padding:8px 12px;">
               <div class="cw-row-copy">
@@ -3989,7 +4968,7 @@
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
                 <button id="btnSysEnableVrr" class="pill-btn small ${snap.vrrWindowedEnabled ? "active" : ""}" data-focusable="true">${snap.vrrWindowedEnabled ? "窗口化 VRR 已开" : "开启窗口化 VRR"}</button>
-                ${hw.gpdServiceExists ? `<button id="btnToggleGpdSvc" class="pill-btn small" data-focusable="true">${hw.gpdServiceRunning ? "暂停 GPDTools" : "恢复 GPDTools"}</button>` : ""}
+                ${canManageTdpAndFan() && hw.gpdServiceExists ? `<button id="btnToggleGpdSvc" class="pill-btn small" data-focusable="true">${hw.gpdServiceRunning ? "暂停 GPDTools" : "恢复 GPDTools"}</button>` : ""}
                 <button id="btnOpenSettingsJson" class="pill-btn small" data-focusable="true">编辑 JSON</button>
                 <button id="btnReloadSettingsJson" class="pill-btn small" data-focusable="true">重载配置</button>
               </div>
@@ -4011,6 +4990,7 @@
           </div>
         </div>
 
+        ${canManageTdpAndFan() ? `
         <div class="hh-card">
           <div class="hh-card-head">
             <span class="hh-card-title">硬件控制驱动</span>
@@ -4046,6 +5026,12 @@
             </div>
           </div>
         </div>
+        ` : `
+        <div class="bento-svc-strip ${isDesktop ? "is-desktop" : "is-coexist"}">
+          <span>${isDesktop ? "🛡️ 桌面模式：零驱动纯软件运行，无需安装 PawnIO 内核驱动或硬件守护服务。" : "🛡️ 通用掌机模式：零驱动运行，功耗与风扇交由原厂软件控制，无需安装 PawnIO 驱动。"}</span>
+          <button id="btnSwitchExpMode" class="btn btn-sm" data-focusable="true">模式设置</button>
+        </div>
+        `}
 
         <div class="hh-card">
           <div class="hh-card-head">
@@ -4086,11 +5072,15 @@
                     ${typeof pct === "number" && pct > 0 && pct < 100
                       ? `<div class="comp-progress"><div class="comp-progress-fill" style="width:${pct}%"></div></div>`
                       : ""}
-                    ${homepageUrl ? `<button class="btn btn-sm" data-open-url="${esc(homepageUrl)}" data-focusable="true">主页 ↗</button>` : ""}
-                    <button class="btn btn-sm" data-import-comp="${esc(c.slot)}" data-focusable="true">离线包</button>
-                    <button class="btn btn-sm btn-primary" data-install-comp="${esc(c.slot)}" data-focusable="true">
-                      ${c.isInstalled ? (c.hasUpdate ? "升级" : "重装") : "下载"}
-                    </button>
+                    ${homepageUrl ? `<button class="btn btn-sm" data-open-url="${esc(homepageUrl)}" data-focusable="true">${c.repoSlug ? "主页 ↗" : "外部下载 ↗"}</button>` : ""}
+                    ${c.repoSlug ? `
+                      <button class="btn btn-sm" data-import-comp="${esc(c.slot)}" data-focusable="true">离线包</button>
+                      <button class="btn btn-sm btn-primary" data-install-comp="${esc(c.slot)}" data-focusable="true">
+                        ${c.isInstalled ? (c.hasUpdate ? "升级" : "重装") : "下载"}
+                      </button>
+                    ` : `
+                      <button class="btn btn-sm btn-primary" data-import-comp="${esc(c.slot)}" data-focusable="true">${c.isInstalled ? "重新导入离线包" : "导入离线包"}</button>
+                    `}
                   </div>
                 </div>
               `;
@@ -4185,7 +5175,7 @@
                     ? `<span class="hh-card-badge live">发现新版 v${esc(upd.latestVersion)}${upd.isPrerelease ? " RC" : ""}</span>`
                     : (upd ? `<span class="hh-card-badge live">已是最新版本</span>` : `<span class="hh-card-badge">点击检查更新</span>`)}
                 </div>
-                <span class="cw-row-sub">AMD 掌机全能控制中心 · GPD Win 5 满血特调 · 完整保留本地配置原地升级</span>
+                <span class="cw-row-sub">全平台游戏控制中心 · GPD 掌机直控与桌面超分伴侣 · 完整保留本地配置原地升级</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -4258,7 +5248,7 @@
           <div class="hh-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="hh-card-title">系统诊断与本地目录</span>
-              <span class="hh-card-badge ${getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 满血特调" : "通用 AMD 掌机兼容模式"))}</span>
+              <span class="hh-card-badge ${getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 硬件直控" : "通用掌机模式"))}</span>
             </div>
             <button id="btnCopyFullDiag" class="btn btn-sm btn-primary" data-focusable="true">一键复制完整诊断信息</button>
           </div>
@@ -4475,9 +5465,14 @@
   function renderTuneView() {
     const snap = state.snapshot;
     const settings = snap?.settings || {};
+    const sys = snap?.systemControl || {};
     const games = snap?.games || [];
     const active = getActiveGame();
     const presets = snap?.presets || [];
+    const frozen = snap?.frozenGames || [];
+    const hp = getHwProfile();
+    const isNvidiaGpu = hp.gpuVendor === "NVIDIA";
+    const compatEntry = active ? snap?.gameCompatMap?.[active.id] : null;
     const kernel = getActiveKernelInfo();
     const cfg = state.config;
 
@@ -4530,7 +5525,13 @@
             <div class="hero-body" style="padding:8px 12px 10px;gap:7px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div class="cap-strip">${active ? renderCapabilities(active) : ""}</div>
-                <div style="display:flex;gap:5px;flex-shrink:0;">
+                <div style="display:flex;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+                  ${active && (isCustomGame(active) || !active.coverImageUrl)
+                    ? `<button id="btnEditGameCover" class="btn btn-sm" data-focusable="true" title="在线刮削或导入本地封面">${active.coverImageUrl ? "换封面" : "刮削封面"}</button>`
+                    : ""}
+                  ${isCustomGame(active)
+                    ? `<button id="btnRemoveActiveCustomGame" class="btn btn-sm btn-danger-soft" data-focusable="true" title="从游戏库移除此自定义游戏">移除</button>`
+                    : ""}
                   <button id="btnOpenConsoleGamePicker" class="btn btn-sm btn-primary" data-focusable="true">切换游戏 (${games.length}) ▸</button>
                   <button id="btnAddExeInline" class="btn btn-sm" data-focusable="true">+ EXE</button>
                 </div>
@@ -4542,46 +5543,47 @@
           ${active && gamePerf ? `
             <div class="hh-card" style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="hh-card-title">游戏专属功耗、刷新率与陀螺仪</span>
+                <span class="hh-card-title">${hp.shouldManageTdpAndFan !== false ? "游戏专属功耗、刷新率与陀螺仪" : (isDesktopCompanionMode() ? "游戏专属刷新率" : "游戏专属刷新率与陀螺仪")}</span>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                  <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
-                  <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
+                  ${hp.shouldManageTdpAndFan !== false ? `
+                    <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
+                    <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
+                  ` : ""}
                   ${renderSwitch("swGamePerfEnabled", !!gamePerf.enabled)}
                 </div>
               </div>
 
               <div class="game-perf-tune-stack">
                 <div class="game-perf-cell">
-                  <span>功耗与刷新率</span>
+                  <span>${hp.shouldManageTdpAndFan !== false ? "功耗与刷新率" : "专属刷新率"}</span>
                   <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                    <div class="bento-inline-stepper">
-                      <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
-                      <span>${gamePerf.tdpWatts || curTdp}W</span>
-                      <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
+                    ${hp.shouldManageTdpAndFan !== false ? `
+                      <div class="bento-inline-stepper">
+                        <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
+                        <span>${gamePerf.tdpWatts || curTdp}W</span>
+                        <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
+                      </div>
+                    ` : ""}
+                    ${renderSegmented("data-game-perf-hz", buildGamePerfRefreshOptions(sys, true), String(gamePerf.refreshRateHz || 0), "compact")}
+                  </div>
+                </div>
+                ${!isDesktopCompanionMode() ? `
+                  <div class="game-perf-cell is-gyro">
+                    <div class="game-perf-gyro-head">
+                      <span>体感陀螺仪策略</span>
+                      <span class="cw-row-sub">${gamePerf.gyroModeOverride ? "独立覆盖中" : "跟随全局设置"}</span>
                     </div>
-                    ${renderSegmented("data-game-perf-hz", [
-                      { value: "0", label: "跟随全局" },
-                      { value: "60", label: "60Hz" },
-                      { value: "120", label: "120Hz" },
-                      { value: "-1", label: "动态" }
-                    ], String(gamePerf.refreshRateHz || 0), "compact")}
+                    ${renderSegmented("data-game-perf-gyro", [
+                      { value: "", label: "跟随全局" },
+                      { value: "off", label: "关闭" },
+                      { value: "mouse", label: "模拟鼠标" },
+                      { value: "right_stick", label: "右摇杆" },
+                      { value: "left_stick", label: "左摇杆" },
+                      { value: "dsu", label: "仅 DSU" },
+                      { value: "both", label: "鼠标 + DSU" }
+                    ], String(gamePerf.gyroModeOverride || ""), "compact")}
                   </div>
-                </div>
-                <div class="game-perf-cell is-gyro">
-                  <div class="game-perf-gyro-head">
-                    <span>体感陀螺仪策略</span>
-                    <span class="cw-row-sub">${gamePerf.gyroModeOverride ? "独立覆盖中" : "跟随全局设置"}</span>
-                  </div>
-                  ${renderSegmented("data-game-perf-gyro", [
-                    { value: "", label: "跟随全局" },
-                    { value: "off", label: "关闭" },
-                    { value: "mouse", label: "模拟鼠标" },
-                    { value: "right_stick", label: "右摇杆" },
-                    { value: "left_stick", label: "左摇杆" },
-                    { value: "dsu", label: "仅 DSU" },
-                    { value: "both", label: "鼠标 + DSU" }
-                  ], String(gamePerf.gyroModeOverride || ""), "compact")}
-                </div>
+                ` : ""}
               </div>
             </div>
           ` : ""}
@@ -4622,6 +5624,7 @@
         </div>
 
         <div class="tune-right">
+          ${renderFrozenGamesCapsule(frozen, false)}
           ${state.snapshot?.memoryHealth?.lowCommitHeadroom ? `
             <div class="mem-alert-card">
               <div class="mem-alert-copy">
@@ -4630,6 +5633,78 @@
               </div>
               <button class="mem-alert-btn" id="btnExpandPagefile" data-focusable="true">扩容至 24–40GB</button>
             </div>` : ""}
+
+          ${(() => {
+            const catalogCount = Number(snap?.compatCatalogCount) || 0;
+            const wikiCount = Number(snap?.compatWikiCount) || 0;
+            if (compatEntry) {
+              const isCaution = compatEntry.status === "caution";
+              const isNotWorking = compatEntry.status === "not_working";
+              return `
+                <div class="compat-verified-card">
+                  <div class="compat-verified-copy">
+                    <div class="compat-verified-title">
+                      <span>${isNotWorking ? "❌ 社区反馈暂不兼容" : (isCaution ? "⚠️ 社区实测适配方案（注意反作弊）" : "✅ 社区实测适配方案")}</span>
+                      <span class="hh-card-badge live">推荐代理 ${esc(compatEntry.recommendedProxyDll || "dxgi.dll")}</span>
+                      ${compatEntry.source === "optiscaler-wiki" ? `<span class="hh-card-badge">官方 Wiki</span>` : ""}
+                    </div>
+                    <div class="compat-param-chips">
+                      <span class="compat-param-chip accent">代理 DLL: ${esc(compatEntry.recommendedProxyDll || "dxgi.dll")}</span>
+                      ${compatEntry.supportedInputs ? `<span class="compat-param-chip">支持输入: ${esc(compatEntry.supportedInputs)}</span>` : ""}
+                      <span class="compat-param-chip">插帧运动源: ${esc(formatFgInputBadge(compatEntry.recommendedFgInput))}</span>
+                      <span class="compat-param-chip">OptiPatcher: ${isNvidiaGpu ? "N 卡自动跳过" : (compatEntry.enableOptiPatcher === false ? "关闭" : "开启")}</span>
+                      <span class="compat-param-chip">Streamline: ${isNvidiaGpu ? "N 卡原生" : (compatEntry.streamlineSpoofing ? "开启" : "关闭")}</span>
+                    </div>
+                    <div class="compat-verified-note">${esc(compatEntry.note || "已验证稳定兼容，建议一键套用推荐代理与参数")}</div>
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:5px;flex-shrink:0;">
+                    <button id="btnApplyGameCompat" class="btn btn-sm btn-primary" data-focusable="true">一键套用实测参数</button>
+                    <div style="display:flex;gap:5px;">
+                      <button id="btnOpenCompatBrowser" class="btn btn-sm" style="flex:1;" data-focusable="true">社区库 (${catalogCount}) ▸</button>
+                      ${compatEntry.wikiUrl ? `<button class="btn btn-sm" data-open-wiki-url="${esc(compatEntry.wikiUrl)}" data-focusable="true">Wiki ↗</button>` : ""}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }
+            return `
+              <div class="compat-empty-strip">
+                <span>📚 社区实测配置库已收录 <strong>${catalogCount}</strong> 款游戏${wikiCount > 0 ? `（含 OptiScaler 官方 Wiki ${wikiCount} 款）` : "（可一键同步官方 Wiki 720+ 款）"}</span>
+                <button id="btnOpenCompatBrowser" class="btn btn-sm" data-focusable="true">浏览 / 同步社区库 ▸</button>
+              </div>
+            `;
+          })()}
+
+          ${presets.length > 0 ? `
+            ${(() => {
+              const topPresets = presets.slice(0, 4);
+              const activePresetObj = topPresets.find((p) => p.id === state.selectedPresetId) || presets.find((p) => p.id === state.selectedPresetId) || topPresets[0];
+              return `
+                <div class="gpu-preset-strip">
+                  <div class="gpu-preset-head">
+                    <span class="gpu-preset-label">显卡智能预设（点击一键填入下方参数）</span>
+                    <span class="hh-card-badge live">${esc(isDesktopCompanionMode() ? `${getRealGpuLabel()}${hp.dedicatedVramMb > 0 ? ` · ${Math.round(hp.dedicatedVramMb / 1024)}GB` : ""}` : (hp.gpuTierLabel || getShortGpuName()))}</span>
+                  </div>
+                  <div class="gpu-preset-pills">
+                    ${topPresets.map((p) => `
+                      <button class="gpu-preset-pill ${state.selectedPresetId === p.id ? "active" : ""}" data-preset="${esc(p.id)}" data-focusable="true" title="${esc(p.description || "")}">
+                        <div class="gpu-preset-pill-top">
+                          <span class="gpu-preset-name">${esc(p.name)}</span>
+                          ${p.badge ? `<span class="gpu-preset-badge">${esc(p.badge)}</span>` : ""}
+                        </div>
+                        ${p.subtitle ? `<span class="gpu-preset-sub">${esc(p.subtitle)}</span>` : ""}
+                      </button>
+                    `).join("")}
+                  </div>
+                  ${activePresetObj ? `
+                    <div class="gpu-preset-explain">
+                      <strong>${state.selectedPresetId === "custom" ? "当前为自定义参数：" : `已选「${esc(activePresetObj.name)}」：`}</strong>${esc(activePresetObj.description || activePresetObj.subtitle || "")}${activePresetObj.recommendedFor ? ` · 适用：${esc(activePresetObj.recommendedFor)}` : ""}
+                    </div>
+                  ` : ""}
+                </div>
+              `;
+            })()}
+          ` : ""}
 
           ${renderMissingComponentsCard(cfg, false)}
 
@@ -4642,27 +5717,38 @@
               <div class="cw-row">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">超分辨率模型 (SR)</span>
-                  <span class="cw-row-sub">${esc(getShortGpuName())} 推荐 FSR 4.1.2；追求更高帧可选 Lite</span>
+                  <span class="cw-row-sub">${esc(isNvidiaGpu
+                    ? `${getShortGpuName()} 推荐原生 DLSS；FSR 4.1 仅支持 AMD RDNA 2+，备选 XeSS 2 / 3 或 FSR 3.1`
+                    : (hp.gpuTier === "AmdRdna4"
+                      ? `${getShortGpuName()} 推荐原生 FP8 FSR 4 管线`
+                      : (hp.gpuVendor === "Intel"
+                        ? `${getShortGpuName()} 推荐硬件 XMX XeSS 2 / 3 超分`
+                        : `${getShortGpuName()} 推荐 FSR 4.1.2；追求更高帧可选 Lite`)))}</span>
                 </div>
-                ${renderSegmented("data-sr-mode", [
-                  { value: "fsr4_int8", label: "FSR 4.1.2" },
-                  { value: "fsr4_int8_lite", label: "4.1.2 Lite" },
-                  { value: "xess", label: "XeSS 2.0" },
-                  { value: "fsr31", label: "FSR 3.1" }
-                ], cfg.srMode)}
+                ${renderSegmented("data-sr-mode", getSrOptionsForGpu(false), cfg.srMode)}
               </div>
 
               <div class="cw-row">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">帧生成技术 (Frame Gen)</span>
-                  <span class="cw-row-sub">支持 DLSS-G 选 XeFG；无原生插帧选 OptiFG</span>
+                  <span class="cw-row-sub">${esc(isNvidiaGpu
+                    ? (hp.gpuTier === "NvidiaRtx40Plus"
+                      ? "游戏自带 DLSS-G 选「原生 DLSS FG/MFG」直通 50 系 2X–4X；无原生插帧选 XeFG (XeSS 3) / OptiFG"
+                      : "RTX 20/30 免下载即享 XeFG (XeSS 3) / OptiFG 插帧；也支持离线导入 Nukem 桥接")
+                    : "支持 DLSS-G 选 XeFG (XeSS 3)；无原生插帧选 OptiFG")}</span>
                 </div>
-                ${renderSegmented("data-fg-type", [
-                  { value: "xefg", label: "XeFG 帧生成" },
-                  { value: "optifg", label: "OptiFG" },
-                  { value: "nofg", label: "关闭插帧" }
-                ], cfg.fgType)}
+                ${renderSegmented("data-fg-type", getFgOptionsForGpu(false), cfg.fgType)}
               </div>
+
+              ${cfg.fgType === "dlssg_native" ? `
+                <div class="cw-row">
+                  <div class="cw-row-copy">
+                    <span class="cw-row-title">原生 DLSS FG / RTX 50 多倍帧生成直通中</span>
+                    <span class="cw-row-sub">OptiScaler 不劫持游戏内置 DLSS-G，请在游戏内或 NVIDIA App 自由开关 2X / 3X / 4X 多倍帧生成（仅限原生支持 DLSS-G 的游戏）</span>
+                  </div>
+                  <span class="hh-card-badge live">硬件直通</span>
+                </div>
+              ` : ""}
 
               ${cfg.fgType === "xefg" ? `
                 <div class="cw-row">
@@ -4685,20 +5771,25 @@
                   ${renderSwitch("swXeFgDmfg", xeFgDmfg)}
                 </div>
 
-                ${xeFgDmfg ? `
+                ${xeFgDmfg ? (() => {
+                  const mon = getMonitorRefreshProfile(sys);
+                  const dmfgOpts = buildDmfgTargetOptions(sys, false);
+                  const isCustomDmfg = xeFgDmfgTarget > 0 && !dmfgOpts.some((o) => Number(o.value) === xeFgDmfgTarget);
+                  return `
                   <div class="cw-row">
                     <div class="cw-row-copy">
                       <span class="cw-row-title">DMFG 目标帧率</span>
-                      <span class="cw-row-sub">${xeFgDmfgTarget > 0 && ![60, 90, 120].includes(xeFgDmfgTarget) ? `当前自定义 ${xeFgDmfgTarget} FPS · ` : ""}自动贴合屏幕刷新率或帧率上限（如 120Hz → 116 FPS）</span>
+                      <span class="cw-row-sub">${xeFgDmfgTarget > 0 && isCustomDmfg ? `当前自定义 ${xeFgDmfgTarget} FPS · ` : ""}自动贴合当前主屏（${esc(mon.name || "主显示器")} ${mon.activeHz}Hz → 推荐 ${mon.vrrCap || mon.activeHz} FPS）</span>
                     </div>
-                    ${renderSegmented("data-xefg-dmfg-fps", [
-                      { value: "0", label: "自动贴合" },
-                      { value: "60", label: "60" },
-                      { value: "90", label: "90" },
-                      { value: "120", label: "120" }
-                    ], String(xeFgDmfgTarget), "compact")}
+                    <div class="seg-group compact">
+                      ${dmfgOpts.map((o) => `
+                        <button class="seg-btn ${String(xeFgDmfgTarget) === o.value ? "active" : ""}" data-xefg-dmfg-fps="${o.value}" data-focusable="true">${esc(o.label)}</button>
+                      `).join("")}
+                      <button class="seg-btn ${isCustomDmfg ? "active" : ""}" data-opti-fps-custom="dmfg" data-focusable="true" title="自定义 DMFG 目标帧率 (15–500 FPS)">${isCustomDmfg ? `${xeFgDmfgTarget}✎` : "自定义"}</button>
+                    </div>
                   </div>
-                ` : ""}
+                `;
+                })() : ""}
               ` : ""}
 
               ${canLiveToggleFg ? `
@@ -4711,22 +5802,33 @@
                 </div>
               ` : ""}
 
-              <div class="cw-row">
-                <div class="cw-row-copy">
-                  <span class="cw-row-title">平滑帧率上限 (Reflex / XeLL)</span>
-                  <span class="cw-row-sub">开 VRR 推荐 90/116；文字/60Hz 推荐 60 帧</span>
-                </div>
-                ${renderSegmented("data-fps-limit", [
-                  { value: "0", label: "不限帧" },
-                  { value: "60", label: "60 帧" },
-                  { value: "90", label: "90 帧" },
-                  { value: "116", label: "116 (VRR)" }
-                ], String(cfg.framerateLimit || 0))}
-              </div>
+              ${(() => {
+                const mon = getMonitorRefreshProfile(sys);
+                const curCap = Number(cfg.framerateLimit) || 0;
+                const fpsOpts = buildOptiFpsLimitOptions(sys, false);
+                const isCustomCap = curCap > 0 && !fpsOpts.some((o) => Number(o.value) === curCap);
+                const monHint = mon.name
+                  ? `主显示器 ${mon.name} · 当前 ${mon.activeHz}Hz${mon.maxHz > mon.activeHz ? `（最高 ${mon.maxHz}Hz）` : ""}，VRR 推荐 ${mon.vrrCap} FPS；降分辨率更高刷可点「自定义」`
+                  : `当前主屏 ${mon.activeHz}Hz，VRR 推荐 ${mon.vrrCap} FPS；降分辨率高刷可点「自定义」设至 500 FPS`;
+                return `
+                  <div class="cw-row">
+                    <div class="cw-row-copy">
+                      <span class="cw-row-title">平滑帧率上限 (Reflex / XeLL)</span>
+                      <span class="cw-row-sub">${esc(monHint)}</span>
+                    </div>
+                    <div class="seg-group">
+                      ${fpsOpts.map((o) => `
+                        <button class="seg-btn ${String(curCap) === o.value ? "active" : ""}" data-fps-limit="${o.value}" data-focusable="true">${esc(o.label)}</button>
+                      `).join("")}
+                      <button class="seg-btn ${isCustomCap ? "active" : ""}" data-opti-fps-custom="framerateLimit" data-focusable="true" title="自定义任意锁帧上限 (15–500 FPS)">${isCustomCap ? `${curCap}✎` : "自定义"}</button>
+                    </div>
+                  </div>
+                `;
+              })()}
 
               <div class="cw-row">
                 <div class="cw-row-copy">
-                  <span class="cw-row-title">AMD Anti-Lag 2 低延迟映射</span>
+                  <span class="cw-row-title">${isNvidiaGpu ? "Fakenvapi / Anti-Lag 2 (N 卡请保持关闭)" : "AMD Anti-Lag 2 低延迟映射"}</span>
                 </div>
                 ${renderSwitch("swFakenvapi", !!cfg.enableFakenvapi)}
               </div>
@@ -4848,18 +5950,26 @@
               const caps = g.nativeUpscalers || {};
               const capTag = caps.hasDlssG ? "DLSS-G" : caps.hasDlss ? "DLSS" : caps.hasXeSs ? "XeSS" : "常规";
               const isSel = active && active.id === g.id;
+              const custom = isCustomGame(g);
               return `
-                <button class="lib-list-row ${isSel ? "active" : ""}" data-open-game="${esc(g.id)}" data-focusable="true">
+                <div role="button" tabindex="0" class="lib-list-row ${isSel ? "active" : ""}" data-open-game="${esc(g.id)}" data-focusable="true">
                   <div class="lib-list-main">
                     <strong>${esc(g.title)}</strong>
                     <span class="lib-list-path">${esc(g.platform)} · ${esc(g.engine)} · ${esc(g.targetRenderDirectory)}</span>
                   </div>
                   <div class="lib-list-badges">
+                    ${custom ? `<span class="pill-badge">自定义</span>` : ""}
                     <span class="pill-badge ${caps.hasDlss ? "blue" : ""}">${capTag}</span>
                     ${g.isCurrentlyRunning ? `<span class="pill-badge live">运行中</span>` : ""}
                     <span class="pill-badge ${g.injection?.isInjected ? "blue" : ""}">${g.injection?.isInjected ? "已注入" : "原生未注入"}</span>
+                    ${custom || !g.coverImageUrl
+                      ? `<button type="button" class="lib-row-act-btn" data-edit-cover="${esc(g.id)}" title="刮削 / 更换封面">${g.coverImageUrl ? "封面" : "刮封面"}</button>`
+                      : ""}
+                    ${custom
+                      ? `<button type="button" class="lib-row-act-btn is-danger" data-remove-custom-game="${esc(g.id)}" title="从游戏库移除此自定义游戏">删除</button>`
+                      : ""}
                   </div>
-                </button>
+                </div>
               `;
             }).join("")}
           </div>
@@ -4872,11 +5982,12 @@
           ` : filtered.map((g) => {
             const caps = g.nativeUpscalers || {};
             const capTag = caps.hasDlssG ? "DLSS-G" : caps.hasDlss ? "DLSS" : caps.hasXeSs ? "XeSS" : "常规";
-            const statusText = g.injection?.isInjected ? "已注入 · 可配置" : g.isCurrentlyRunning ? "运行中" : `${g.engine}`;
+            const custom = isCustomGame(g);
+            const statusText = g.injection?.isInjected ? "已注入 · 可配置" : g.isCurrentlyRunning ? "运行中" : (custom ? `自定义 · ${g.engine}` : `${g.engine}`);
             return `
-              <button class="poster-card ${active && active.id === g.id ? "active" : ""}"
-                      data-open-game="${esc(g.id)}"
-                      data-focusable="true">
+              <div role="button" tabindex="0" class="poster-card ${active && active.id === g.id ? "active" : ""}"
+                   data-open-game="${esc(g.id)}"
+                   data-focusable="true">
                 ${g.coverImageUrl
                   ? `<img class="poster-img" src="${esc(g.coverImageUrl)}" alt="${esc(g.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
                      <div class="poster-fallback" style="display:none"><span style="font-weight:700;color:#c7d2e4">${esc(g.title)}</span></div>`
@@ -4884,15 +5995,34 @@
                 <div class="poster-scrim"></div>
                 <div class="poster-top">
                   <span class="pill-badge ${caps.hasDlss ? "blue" : ""}">${capTag}</span>
-                  ${g.injection?.isInjected
-                    ? `<span class="pill-badge blue">已注入</span>`
-                    : g.isCurrentlyRunning ? `<span class="pill-badge live">运行中</span>` : ""}
+                  <div class="poster-top-right">
+                    ${g.injection?.isInjected
+                      ? `<span class="pill-badge blue">已注入</span>`
+                      : g.isCurrentlyRunning ? `<span class="pill-badge live">运行中</span>` : ""}
+                    ${custom || !g.coverImageUrl ? `
+                      <button type="button" class="poster-icon-btn" data-edit-cover="${esc(g.id)}" title="在线刮削或导入本地封面" aria-label="刮削封面">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                          <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                          <polyline points="21 15 16 10 5 21"></polyline>
+                        </svg>
+                      </button>
+                    ` : ""}
+                    ${custom ? `
+                      <button type="button" class="poster-icon-btn is-danger" data-remove-custom-game="${esc(g.id)}" title="移除自定义游戏" aria-label="删除自定义游戏">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                          <line x1="18" y1="6" x2="6" y2="18"></line>
+                          <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                      </button>
+                    ` : ""}
+                  </div>
                 </div>
                 <div class="poster-bottom">
                   <div class="poster-title">${esc(g.title)}</div>
                   <div class="poster-sub">${esc(statusText)}</div>
                 </div>
-              </button>
+              </div>
             `;
           }).join("")}
         </div>`}
@@ -4998,6 +6128,11 @@
     const subContent = state.optiSubTab === "library"
       ? renderLibraryView()
       : renderTuneView();
+    const optiSubtitle = canManageTdpAndFan()
+      ? "专属功耗 · 刷新率 · FSR 4.1.2 · XeFG 一站式配置"
+      : (isDesktopCompanionMode()
+        ? "全系显卡超分 · 社区实测方案 · 游戏专属刷新率"
+        : "全系超分 · 专属刷新率 · 体感陀螺仪一站式配置");
 
     return `
       <div style="display:flex;flex-direction:column;height:100%;min-height:0;">
@@ -5007,7 +6142,7 @@
             <button class="sub-tab-btn ${state.optiSubTab === "library" ? "active" : ""}" data-opti-sub="library" data-focusable="true">游戏海报库</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
-            <span style="font-size:11.5px;color:var(--text-muted);">专属功耗 · 刷新率 · FSR 4.1.2 · XeFG 一站式配置</span>
+            <span style="font-size:11.5px;color:var(--text-muted);">${esc(optiSubtitle)}</span>
             <button id="btnOptiGoSettingsComps" class="bento-link-pill" data-focusable="true">组件与许可 ▸</button>
           </div>
         </div>
@@ -5049,7 +6184,7 @@
       const customApps = Array.isArray(settings.customQuickActions) ? settings.customQuickActions : [];
       const apuStr = sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)}W` : "--W";
       const rpm = hw.fanRpm || 0;
-      const hzOptions = buildRefreshOptions(sys);
+      const hzOptions = buildRefreshOptions(sys, true);
       const activeRefreshVal = sys.isDynamicRefreshRate ? "drr" : String(sys.refreshRateHz || 120);
       const runningNow = getRunningGame();
 
@@ -5063,39 +6198,52 @@
         cpuMaxFreqMhz: 0
       }) : null;
 
+      const hpQam = getHwProfile();
+      const qamManageHw = hpQam.shouldManageTdpAndFan !== false;
+      const qamIsDesktop = hpQam.experienceModeKey === "desktop";
+
       return `
         <div class="qam-body qam-zero-scroll">
           <div class="qam-live-ribbon">
-            <span id="qamRibbonLeft" style="color:var(--text-primary);">${sys.currentFps > 0 ? `${sys.currentFps} FPS · ` : ""}APU ${apuStr} / ${curTdp}W</span>
-            <span id="qamRibbonRight" style="color:var(--text-secondary);">C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}° · ${rpm}R</span>
+            <span id="qamRibbonLeft" style="color:var(--text-primary);">${sys.currentFps > 0 ? `${sys.currentFps} FPS · ` : ""}${qamManageHw ? `APU ${apuStr} / ${curTdp}W` : esc(getRealGpuLabel())}</span>
+            <span id="qamRibbonRight" style="color:var(--text-secondary);">${qamManageHw ? `C${sys.cpuTempC || "--"}°/G${sys.gpuTempC || "--"}° · ${rpm}R` : `${formatCompactTempPair(sys, false)} · ${sys.usedRamGb || "--"}G`}</span>
           </div>
 
-          ${!hw.serviceRunning ? `
+          ${renderFrozenGamesCapsule(frozen, true)}
+
+          ${!qamManageHw ? `
+            <div class="qam-mode-strip ${qamIsDesktop ? "is-desktop" : "is-coexist"}">
+              <span>${esc(qamIsDesktop ? "🖥️ 桌面模式 · 纯软件零驱动" : "🎮 通用掌机模式 · 保留原厂温控")}</span>
+              <button id="btnQamOpenModeSettings" class="bento-link-pill" data-focusable="true">切换</button>
+            </div>
+          ` : (!hw.serviceRunning ? `
             <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" style="width:100%;" data-focusable="true">一键启用 TDP / 风扇直控</button>
           ` : !hw.smuReady ? `
             <div style="display:flex;gap:6px;width:100%;">
               <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" style="flex:1;" data-focusable="true">重试启动 PawnIO 驱动</button>
               <button id="btnOpenPawnIo" class="btn btn-sm" data-focusable="true">下载驱动</button>
             </div>
-          ` : ""}
+          ` : "")}
 
-          <!-- 1. TDP Power Slider -->
-          <div class="qam-section compact-pad">
-            <div class="qam-section-title">
-              <span>TDP 功耗设定</span>
-              <strong id="qamTdpReadout">${curTdp}W · ${esc(resolveTdpSceneLabel(curTdp))}</strong>
+          ${qamManageHw ? `
+            <!-- 1. TDP Power Slider (Full Mode only) -->
+            <div class="qam-section compact-pad">
+              <div class="qam-section-title">
+                <span>TDP 功耗设定</span>
+                <strong id="qamTdpReadout">${curTdp}W · ${esc(resolveTdpSceneLabel(curTdp))}</strong>
+              </div>
+              <div class="qam-preset-row">
+                ${customPresets.slice(0, 6).map((w) => `
+                  <button class="pill-btn qam-pill ${curTdp === w ? "active" : ""}" data-tdp-watt="${w}" data-focusable="true">${w}W</button>
+                `).join("")}
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button id="btnTdpDec" class="step-btn qam-step" data-focusable="true">−1W</button>
+                <input id="tdpRangeInput" class="hh-range" type="range" min="8" max="120" step="1" value="${curTdp}" style="flex:1;" />
+                <button id="btnTdpInc" class="step-btn qam-step" data-focusable="true">+1W</button>
+              </div>
             </div>
-            <div class="qam-preset-row">
-              ${customPresets.slice(0, 6).map((w) => `
-                <button class="pill-btn qam-pill ${curTdp === w ? "active" : ""}" data-tdp-watt="${w}" data-focusable="true">${w}W</button>
-              `).join("")}
-            </div>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <button id="btnTdpDec" class="step-btn qam-step" data-focusable="true">−1W</button>
-              <input id="tdpRangeInput" class="hh-range" type="range" min="8" max="120" step="1" value="${curTdp}" style="flex:1;" />
-              <button id="btnTdpInc" class="step-btn qam-step" data-focusable="true">+1W</button>
-            </div>
-          </div>
+          ` : ""}
 
           <!-- 2. Active Running Game Instant Binding -->
           ${runningNow && gamePerf ? `
@@ -5105,21 +6253,19 @@
                 ${renderSwitch("swGamePerfEnabled", !!gamePerf.enabled)}
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
-                <div class="bento-inline-stepper">
-                  <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
-                  <span>${gamePerf.tdpWatts || curTdp}W</span>
-                  <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
-                </div>
-                ${renderSegmented("data-game-perf-hz", [
-                  { value: "0", label: "跟随全局" },
-                  { value: "60", label: "60Hz" },
-                  { value: "-1", label: "动态" }
-                ], String(gamePerf.refreshRateHz || 0), "compact")}
+                ${qamManageHw ? `
+                  <div class="bento-inline-stepper">
+                    <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
+                    <span>${gamePerf.tdpWatts || curTdp}W</span>
+                    <button id="btnGamePerfTdpInc" class="step-btn" data-focusable="true">+</button>
+                  </div>
+                ` : `<span class="qam-row-label">刷新率</span>`}
+                ${renderSegmented("data-game-perf-hz", buildGamePerfRefreshOptions(sys, true), String(gamePerf.refreshRateHz || 0), "compact")}
               </div>
             </div>
           ` : ""}
 
-          <!-- 3. Refresh Rate + Brightness & Volume Sliders -->
+          <!-- 3. Refresh Rate + Brightness & Volume Sliders (+ Always-Open Per-App Audio Mixer in Companion Modes) -->
           <div class="qam-section compact-pad">
             <div class="qam-section-title">
               <span>显示与音量</span>
@@ -5127,12 +6273,13 @@
             </div>
             <div style="display:flex;flex-direction:column;gap:5px;">
               ${renderSegmented("data-refresh-hz", hzOptions, activeRefreshVal, "compact full")}
-              ${renderStepSlider({ idPrefix: "bright", value: sys.brightnessPercent ?? 70, min: 5, displayText: sys.brightnessSupported ? `亮度 ${sys.brightnessPercent}%` : "外接屏", disabled: !sys.brightnessSupported, iconHtml: sunSvg })}
+              ${(!qamIsDesktop || sys.brightnessSupported) ? renderStepSlider({ idPrefix: "bright", value: sys.brightnessPercent ?? 70, min: 5, displayText: sys.brightnessSupported ? `亮度 ${sys.brightnessPercent}%` : "外接屏", disabled: !sys.brightnessSupported, iconHtml: sunSvg }) : ""}
               ${renderStepSlider({ idPrefix: "vol", value: sys.volumePercent ?? 50, min: 0, muted: !!sys.isMuted, muteBtnId: "btnToggleMute", iconHtml: volSvg })}
+              ${renderAudioMixerDrawer(true, !qamManageHw)}
             </div>
           </div>
 
-          <!-- 4. Clean 3-Row Labeled Segmented Controls: OSD + CPU Boost + Fan -->
+          <!-- 4. OSD + RTSS (+ CPU Boost & Fan only in Full Mode) -->
           <div class="qam-section compact-pad qam-modes-list">
             <div class="qam-labeled-row">
               <span class="qam-row-label">性能悬浮窗</span>
@@ -5155,65 +6302,67 @@
                 ${!rtssInstalled ? `<button class="bento-link-pill" data-rtss-install="true" data-focusable="true">安装</button>` : ""}
               </div>
               <div class="seg-group compact">
-                ${[0, 40, 60, 90, 116].map((v) => `
-                  <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
-                `).join("")}
                 ${(() => {
-                  const isCustom = rtssLimit > 0 && ![40, 60, 90, 116].includes(rtssLimit);
-                  return `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15-300)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
+                  const rtssPresets = buildRtssCapPresets(sys, false);
+                  const isCustom = rtssLimit > 0 && !rtssPresets.includes(rtssLimit);
+                  return rtssPresets.map((v) => `
+                    <button class="seg-btn ${rtssLimit === v ? "active" : ""}" data-rtss-limit="${v}" data-focusable="true">${v === 0 ? "不限" : v}</button>
+                  `).join("") + `<button class="seg-btn ${isCustom ? "active" : ""}" data-rtss-custom="true" data-focusable="true" title="自定义任意锁帧上限 (15–500 FPS)">${isCustom ? `${rtssLimit}✎` : "自定义"}</button>`;
                 })()}
               </div>
             </div>
 
-            <div class="qam-labeled-row">
-              <span class="qam-row-label">CPU 睿频</span>
-              ${renderSegmented("data-cpu-boost", [
-                { value: "off", label: "关睿频" },
-                { value: "efficient", label: "平衡" },
-                { value: "aggressive", label: "满血" }
-              ], boostMode, "compact")}
-            </div>
+            ${qamManageHw ? `
+              <div class="qam-labeled-row">
+                <span class="qam-row-label">CPU 睿频</span>
+                ${renderSegmented("data-cpu-boost", [
+                  { value: "off", label: "关睿频" },
+                  { value: "efficient", label: "平衡" },
+                  { value: "aggressive", label: "满血" }
+                ], boostMode, "compact")}
+              </div>
 
-            <div class="qam-labeled-row">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span class="qam-row-label">风扇控制</span>
-                ${isBiosAutoFanMode(hw) ? `<span class="hh-card-badge">BIOS 自动温控</span>` : ""}
+              <div class="qam-labeled-row">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="qam-row-label">风扇控制</span>
+                  ${isBiosAutoFanMode(hw) ? `<span class="hh-card-badge">BIOS 自动温控</span>` : ""}
+                </div>
+                <div class="seg-group compact">
+                  ${[
+                    { value: "auto", label: "自动静音" },
+                    { value: "curve", label: "温控曲线" },
+                    { value: "manual", label: "手动定速" }
+                  ].map((opt) => {
+                    const biosAuto = isBiosAutoFanMode(hw);
+                    const activeOpt = biosAuto ? opt.value === "auto" : fanMode === opt.value;
+                    const softDis = biosAuto && opt.value !== "auto";
+                    return `
+                      <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
+                    `;
+                  }).join("")}
+                </div>
               </div>
-              <div class="seg-group compact">
-                ${[
-                  { value: "auto", label: "自动静音" },
-                  { value: "curve", label: "温控曲线" },
-                  { value: "manual", label: "手动定速" }
-                ].map((opt) => {
-                  const biosAuto = isBiosAutoFanMode(hw);
-                  const activeOpt = biosAuto ? opt.value === "auto" : fanMode === opt.value;
-                  const softDis = biosAuto && opt.value !== "auto";
-                  return `
-                    <button class="seg-btn ${activeOpt ? "active" : ""} ${softDis ? "is-soft-disabled" : ""}" data-fan-mode="${opt.value}" data-focusable="true">${opt.label}</button>
-                  `;
-                }).join("")}
-              </div>
-            </div>
-            ${!isBiosAutoFanMode(hw) && fanMode === "manual" ? `
-              <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
-                <button id="btnFanPctDec" class="step-btn qam-step" data-focusable="true">−5%</button>
-                <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
-                <span id="fanManualVal" style="font-size:12px;font-weight:700;min-width:34px;text-align:right;">${manualFanPct}%</span>
-                <button id="btnFanPctInc" class="step-btn qam-step" data-focusable="true">+5%</button>
-              </div>
+              ${!isBiosAutoFanMode(hw) && fanMode === "manual" ? `
+                <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
+                  <button id="btnFanPctDec" class="step-btn qam-step" data-focusable="true">−5%</button>
+                  <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
+                  <span id="fanManualVal" style="font-size:12px;font-weight:700;min-width:34px;text-align:right;">${manualFanPct}%</span>
+                  <button id="btnFanPctInc" class="step-btn qam-step" data-focusable="true">+5%</button>
+                </div>
+              ` : ""}
             ` : ""}
           </div>
 
-          <!-- 5. Handheld Quick Actions (Game Fridge + Task Manager + Custom Apps) -->
-          <div class="qam-quick-grid-8 qam-quick-grid-9">
+          <!-- 5. Quick Actions -->
+          <div class="qam-quick-grid-8 ${qamIsDesktop ? "is-desktop-qam-grid" : "qam-quick-grid-9"}">
             <button class="toolbox-tile qam-action-tile ${frozen.length > 0 ? "active" : ""}" data-toolbox="toggle_fridge" data-focusable="true">${svgIcon("fridge")}<span>${frozen.length > 0 ? `解冻(${frozen.length})` : "游戏冰箱"}</span></button>
-            <button class="toolbox-tile qam-action-tile" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>
+            ${!qamIsDesktop ? `<button class="toolbox-tile qam-action-tile" data-toolbox="osk" data-focusable="true">${svgIcon("osk")}<span>屏幕键盘</span></button>` : ""}
             <button class="toolbox-tile qam-action-tile" data-toolbox="screenshot" data-focusable="true">${svgIcon("shot")}<span>区域截屏</span></button>
-            <button id="btnToolboxMouse" class="toolbox-tile qam-action-tile ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>
+            ${!qamIsDesktop ? `<button id="btnToolboxMouse" class="toolbox-tile qam-action-tile ${settings.gamepadMouseModeEnabled ? "active" : ""}" data-focusable="true">${svgIcon("mouse")}<span>手柄鼠标</span></button>` : ""}
             <button class="toolbox-tile qam-action-tile" data-toolbox="taskmgr" data-focusable="true">${svgIcon("taskmgr")}<span>任务管理</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="task_view" data-focusable="true">${svgIcon("switchwin")}<span>切换窗口</span></button>
             <button class="toolbox-tile qam-action-tile" data-toolbox="show_desktop" data-focusable="true">${svgIcon("desktop")}<span>返回桌面</span></button>
-            <button id="btnToggleOfflineWifi" class="toolbox-tile qam-action-tile ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>
+            ${!qamIsDesktop ? `<button id="btnToggleOfflineWifi" class="toolbox-tile qam-action-tile ${sys.wifiRadioOff ? "active" : ""}" data-focusable="true" ${sys.wifiRadioSupported === false ? "disabled" : ""}>${svgIcon("wifi")}<span>${sys.wifiRadioOff ? "开 Wi-Fi" : "关 Wi-Fi"}</span></button>` : ""}
             <button id="btnKillGame" class="toolbox-tile qam-action-tile ${state.killArmed ? "armed" : ""}" data-focusable="true">${svgIcon("closegame")}<span>${state.killArmed ? "确认关闭" : "关闭游戏"}</span></button>
           </div>
           <div class="qam-custom-apps-bar">
@@ -5244,52 +6393,60 @@
                 <span class="pf-label">当前帧率</span>
                 <strong id="qamKpiFps" class="accent-blue">${sys.currentFps > 0 ? `${sys.currentFps} FPS` : "-- FPS"}</strong>
               </div>
-              <div class="qam-kpi-card">
-                <span class="pf-label">APU 功耗</span>
-                <strong id="qamKpiApu">${sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W"}</strong>
-              </div>
+              ${canManageTdpAndFan() ? `
+                <div class="qam-kpi-card">
+                  <span class="pf-label">APU 功耗</span>
+                  <strong id="qamKpiApu">${sys.apuPowerWatts != null ? `${sys.apuPowerWatts.toFixed(1)} W` : "-- W"}</strong>
+                </div>
+              ` : ""}
               <div class="qam-kpi-card">
                 <span class="pf-label">${esc(getShortGpuName())} 频率</span>
                 <strong id="qamKpiGpu">${sys.gpuUsagePercent || 0}% · ${sys.gfxClockMhz || 0}M</strong>
               </div>
               <div class="qam-kpi-card">
-                <span class="pf-label">核心温度</span>
-                <strong id="qamKpiTemp">C ${sys.cpuTempC || "--"}° / G ${sys.gpuTempC || "--"}°</strong>
+                <span class="pf-label">${!canManageTdpAndFan() && (sys.cpuTempC || 0) <= 0 ? "GPU 温度" : "核心温度"}</span>
+                <strong id="qamKpiTemp">${(canManageTdpAndFan() || (sys.cpuTempC || 0) > 0) ? `C ${sys.cpuTempC || "--"}° / G ${sys.gpuTempC || "--"}°` : `GPU ${sys.gpuTempC || "--"}°C`}</strong>
               </div>
               <div class="qam-kpi-card">
                 <span class="pf-label">显存占用</span>
                 <strong id="qamKpiVram">${vramUsedGb}/${vramTotalGb}G (+${sharedGb}G)</strong>
               </div>
               <div class="qam-kpi-card">
-                <span class="pf-label">内存 · 风扇</span>
-                <strong id="qamKpiMem">${sys.usedRamGb || "--"}G · ${hw.fanRpm || 0}RPM</strong>
+                <span class="pf-label">${canManageTdpAndFan() ? "内存 · 风扇" : "系统内存"}</span>
+                <strong id="qamKpiMem">${canManageTdpAndFan() ? `${sys.usedRamGb || "--"}G · ${hw.fanRpm || 0}RPM` : `${sys.usedRamGb || "--"} / ${sys.totalRamGb || "--"}G`}</strong>
               </div>
             </div>
           </div>
 
-          <div class="qam-section">
-            <div class="qam-section-title"><span>CPU 睿频与定速风扇</span></div>
-            <div style="display:flex;flex-direction:column;gap:7px;">
-              ${renderSegmented("data-cpu-boost", [
-                { value: "off", label: "关闭睿频" },
-                { value: "efficient", label: "智能平衡" },
-                { value: "aggressive", label: "积极满血" }
-              ], sys.cpuBoostMode || "off", "compact full")}
-              ${fanMode === "manual" ? `
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <button id="btnFanPctDec" class="step-btn qam-step" data-focusable="true">−5%</button>
-                  <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
-                  <span id="fanManualVal" style="font-size:12px;font-weight:700;min-width:34px;text-align:right;">${manualFanPct}%</span>
-                  <button id="btnFanPctInc" class="step-btn qam-step" data-focusable="true">+5%</button>
-                </div>
-              ` : ""}
+          ${canManageTdpAndFan() ? `
+            <div class="qam-section">
+              <div class="qam-section-title"><span>CPU 睿频与定速风扇</span></div>
+              <div style="display:flex;flex-direction:column;gap:7px;">
+                ${renderSegmented("data-cpu-boost", [
+                  { value: "off", label: "关闭睿频" },
+                  { value: "efficient", label: "智能平衡" },
+                  { value: "aggressive", label: "积极满血" }
+                ], sys.cpuBoostMode || "off", "compact full")}
+                ${fanMode === "manual" ? `
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <button id="btnFanPctDec" class="step-btn qam-step" data-focusable="true">−5%</button>
+                    <input id="fanManualRange" class="hh-range" type="range" min="20" max="100" step="1" value="${manualFanPct}" style="flex:1;" />
+                    <span id="fanManualVal" style="font-size:12px;font-weight:700;min-width:34px;text-align:right;">${manualFanPct}%</span>
+                    <button id="btnFanPctInc" class="step-btn qam-step" data-focusable="true">+5%</button>
+                  </div>
+                ` : ""}
+              </div>
             </div>
-          </div>
+          ` : ""}
 
           <div class="qam-section">
             <div class="qam-section-title"><span>60s 功耗与负载曲线</span></div>
             <div id="qamOsdSparkline" style="margin-bottom:6px;">
-              ${buildSvgChart(sys.apuWattsHistory || [], sys.gpuUsageHistory || [], 85, 100, "#2dd4bf", "#38bdf8", "APU W", "GPU %")}
+              ${(() => {
+                const manageHw = canManageTdpAndFan();
+                const wattCap = manageHw ? 85 : resolvePowerCeiling(sys.apuWattsHistory);
+                return buildSvgChart(sys.apuWattsHistory || [], sys.gpuUsageHistory || [], wattCap, 100, "#2dd4bf", "#38bdf8", manageHw ? "APU W" : "GPU W", "GPU %");
+              })()}
             </div>
             <div id="qamOsdSparkline2">
               ${buildSvgChart(sys.cpuUsageHistory || [], sys.tempHistory || [], 100, 100, "#a78bfa", "#fbbf24", "CPU %", "Temp °C")}
@@ -5332,14 +6489,83 @@
     }
 
     if (state.qamTab === "controls") {
+      const qamIsDesktop = isDesktopCompanionMode();
+      const qamManageHw = canManageTdpAndFan();
+      const curTheme = normalizeUiTheme(settings.uiTheme);
+      const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
+
+      if (qamIsDesktop) {
+        const qamHk = settings.qamHotkey?.displayText || "Ctrl+Alt+O";
+        const fridgeHk = settings.gameFridgeHotkey?.displayText || "Ctrl+Alt+F";
+        const osdHk = settings.osdHotkey?.displayText || "Ctrl+Alt+M";
+        const hasExternalGp = (snap.connectedControllers || 0) > 0;
+
+        return `
+          <div class="qam-body">
+            <div class="qam-compat-pill is-desktop">
+              <span class="qam-compat-model">🖥️ 桌面模式 · ${esc(getRealGpuLabel())}</span>
+              <button id="btnQamOpenModeSettings" class="bento-link-pill" data-focusable="true">切换模式</button>
+            </div>
+
+            <div class="qam-section">
+              <div class="qam-section-title">
+                <span>桌面全局快捷键</span>
+                <button id="btnQamToDesktopHotkeys" class="bento-link-pill" data-focusable="true">自定义 ▸</button>
+              </div>
+              <div class="qam-desktop-hotkeys">
+                <div class="qam-hk-chip"><span>快捷侧栏</span><strong>${esc(qamHk)}</strong></div>
+                <div class="qam-hk-chip"><span>游戏冰箱</span><strong>${esc(fridgeHk)}</strong></div>
+                <div class="qam-hk-chip"><span>性能悬浮</span><strong>${esc(osdHk)}</strong></div>
+              </div>
+              <div class="cw-row qam-compact-row" style="margin-top:6px;">
+                <span class="cw-row-title">启用游戏冰箱热键 (${esc(fridgeHk)})</span>
+                ${renderSwitch("swGameFridgeHotkey", settings.enableGameFridgeHotkey !== false)}
+              </div>
+              ${hasExternalGp ? `
+                <div class="cw-row qam-compact-row">
+                  <span class="cw-row-title">侧栏开启时屏蔽游戏手柄</span>
+                  ${renderSwitch("swMuteGameGamepad", !!settings.muteGameGamepadInOverlay)}
+                </div>
+              ` : ""}
+              ${!snap.isElevated ? `
+                <div class="cw-row qam-compact-row">
+                  <span class="cw-row-title">管理员权限运行</span>
+                  <button id="btnRelaunchAdmin" class="btn btn-sm btn-primary" data-focusable="true">以管理员重启</button>
+                </div>
+              ` : ""}
+            </div>
+
+            <div class="qam-section">
+              <div class="qam-section-title"><span>布局风格与深浅配色</span></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+                ${UI_LAYOUTS.map((l) => `
+                  <button class="pill-btn qam-pill ${curLayout === l.id ? "active" : ""}" data-ui-layout="${l.id}" data-focusable="true">${esc(l.label)}</button>
+                `).join("")}
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+                ${UI_THEMES.map((t) => `
+                  <button class="skin-swatch-btn ${curTheme === t.id ? "active" : ""}" data-ui-theme="${t.id}" data-focusable="true">
+                    <span class="skin-dot ${t.id}"></span>
+                    <span>${esc(t.label)}</span>
+                  </button>
+                `).join("")}
+              </div>
+              <div class="qam-lang-row" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+                <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "zh-CN" ? "active" : ""}" data-ui-lang="zh-CN" data-no-i18n="true" data-focusable="true">简体中文</button>
+                <button class="pill-btn qam-pill ${(window.HD_I18N ? window.HD_I18N.getLang() : "zh-CN") === "en-US" ? "active" : ""}" data-ui-lang="en-US" data-no-i18n="true" data-focusable="true">English</button>
+              </div>
+              <button id="btnQamToConsoleControls" class="btn btn-sm" style="width:100%;" data-focusable="true">打开主控台完整设置 ▸</button>
+            </div>
+          </div>
+        `;
+      }
+
       ensureGpdControllerLoaded();
       const gpd = snap.gpdController || {};
       const draft = state.gpdDraft;
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
       const physicalMenuQam = settings.interceptPhysicalMenuButton !== false;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
-      const curTheme = normalizeUiTheme(settings.uiTheme);
-      const curLayout = settings.uiLayout === "cockpit" ? "cockpit" : "bento";
       const displayModel = getDisplayModel();
       const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
 
@@ -5367,9 +6593,9 @@
             </div>
           </div>
           ` : `
-          <div class="qam-compat-pill">
+          <div class="qam-compat-pill ${!qamManageHw ? "is-coexist" : ""}">
             <span class="qam-compat-model">${esc(displayModel)}</span>
-            <span class="hh-card-badge">通用兼容模式</span>
+            <span class="hh-card-badge ${!qamManageHw ? "live" : ""}">${!qamManageHw ? "🎮 通用掌机" : "通用兼容模式"}</span>
           </div>
           `}
 
@@ -5476,10 +6702,12 @@
               <span class="cw-row-title">机身键盘键呼出屏幕键盘</span>
               ${renderSwitch("swInterceptOsk", interceptOsk)}
             </div>
-            <div class="cw-row qam-compact-row">
-              <span class="cw-row-title">插拔电自动切功耗 (${settings.batteryTdpWatts || 25}W / ${settings.acTdpWatts || 55}W)</span>
-              ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
-            </div>
+            ${canManageTdpAndFan() ? `
+              <div class="cw-row qam-compact-row">
+                <span class="cw-row-title">插拔电自动切功耗 (${settings.batteryTdpWatts || 25}W / ${settings.acTdpWatts || 55}W)</span>
+                ${renderSwitch("swPowerLinkage", !!settings.powerLinkageEnabled)}
+              </div>
+            ` : ""}
             ${!snap.isElevated ? `
             <div class="cw-row qam-compact-row">
               <span class="cw-row-title">管理员权限运行</span>
@@ -5530,20 +6758,22 @@
               ` : games.map((g) => {
                 const isSel = active && active.id === g.id;
                 const gInj = g.injection;
+                const custom = isCustomGame(g);
                 const gSub = gInj?.isInjected
                   ? `已注入 · ${formatConfigSummary(gInj.appliedConfig || DEFAULT_CONFIG, true)}`
-                  : `${g.platform} · ${g.engine} · 原生未注入`;
+                  : `${custom ? "自定义" : g.platform} · ${g.engine} · 原生未注入`;
                 return `
-                  <button class="qam-game-row ${isSel ? "active" : ""}" data-select-game="${esc(g.id)}" data-focusable="true">
+                  <div role="button" tabindex="0" class="qam-game-row ${isSel ? "active" : ""}" data-select-game="${esc(g.id)}" data-focusable="true">
                     <div class="qam-game-row-top">
                       <span class="qam-game-row-title">${esc(g.title)}</span>
-                      <div style="display:flex;gap:4px;flex-shrink:0;">
+                      <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
                         ${g.isCurrentlyRunning ? `<span class="hh-card-badge live">运行中</span>` : ""}
                         <span class="hh-card-badge ${gInj?.isInjected ? "live" : "warn"}">${gInj?.isInjected ? "已注入" : "未注入"}</span>
+                        ${custom ? `<button type="button" class="qam-del-custom-btn" data-remove-custom-game="${esc(g.id)}" title="移除自定义游戏">✕</button>` : ""}
                       </div>
                     </div>
                     <span class="qam-game-row-sub">${esc(gSub)}</span>
-                  </button>
+                  </div>
                 `;
               }).join("")}
             </div>
@@ -5571,8 +6801,10 @@
           </div>
           <span style="font-size:11px;color:var(--text-secondary);">${esc(statusText)}</span>
           <div style="display:flex;gap:6px;margin-top:4px;">
-            <button class="pill-btn small" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
-            <button class="pill-btn small" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
+            ${canManageTdpAndFan() ? `
+              <button class="pill-btn small" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
+              <button class="pill-btn small" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
+            ` : ""}
             <button id="btnQamOpenGamePicker" class="btn btn-sm" style="flex:1;justify-content:space-between;" data-focusable="true">
               <span>切换 (${games.length})</span>
               <span>▸</span>
@@ -5582,20 +6814,37 @@
 
         ${renderMissingComponentsCard(cfg, true)}
 
+        ${(() => {
+          const qamCompat = active ? snap?.gameCompatMap?.[active.id] : null;
+          return qamCompat ? `
+            <div class="compat-verified-card is-compact">
+              <div class="compat-verified-copy">
+                <span class="compat-verified-title">✅ 社区实测 · 代理 ${esc(qamCompat.recommendedProxyDll || "dxgi.dll")}</span>
+                <span class="compat-verified-note">${esc(qamCompat.note || "")}</span>
+              </div>
+              <button id="btnApplyGameCompat" class="btn btn-sm btn-primary" data-focusable="true">套用</button>
+            </div>
+          ` : "";
+        })()}
+
         <div class="qam-section">
-          <div class="qam-section-title"><span>超分与插帧参数</span></div>
+          <div class="qam-section-title">
+            <span>超分与插帧参数</span>
+            <span class="hh-card-badge live">${esc(isDesktopCompanionMode() ? getRealGpuLabel() : (getHwProfile().gpuTierLabel || getShortGpuName()))}</span>
+          </div>
           <div style="display:flex;flex-direction:column;gap:7px;">
-            ${renderSegmented("data-sr-mode", [
-              { value: "fsr4_int8", label: "FSR4" },
-              { value: "fsr4_int8_lite", label: "4 Lite" },
-              { value: "xess", label: "XeSS" },
-              { value: "fsr31", label: "FSR3" }
-            ], cfg.srMode, "compact")}
-            ${renderSegmented("data-fg-type", [
-              { value: "xefg", label: "XeFG" },
-              { value: "optifg", label: "OptiFG" },
-              { value: "nofg", label: "关闭插帧" }
-            ], cfg.fgType, "compact")}
+            ${(() => {
+              const qamPresets = (snap?.presets || []).slice(0, 3);
+              return qamPresets.length > 0 ? `
+                <div class="qam-preset-row">
+                  ${qamPresets.map((p) => `
+                    <button class="pill-btn qam-pill ${state.selectedPresetId === p.id ? "active" : ""}" data-preset="${esc(p.id)}" data-focusable="true" title="${esc(p.name)}">${esc(p.badge || p.name)}</button>
+                  `).join("")}
+                </div>
+              ` : "";
+            })()}
+            ${renderSegmented("data-sr-mode", getSrOptionsForGpu(true), cfg.srMode, "compact")}
+            ${renderSegmented("data-fg-type", getFgOptionsForGpu(true), cfg.fgType, "compact")}
             ${cfg.fgType === "xefg" ? `
               <div class="qam-xefg-mfg-row">
                 ${renderSegmented("data-xefg-mult", [
@@ -5605,19 +6854,18 @@
                 ], String(xeFgMult), "compact")}
                 <button id="swXeFgDmfg" class="pill-btn small qam-dmfg-btn ${xeFgDmfg ? "active" : ""}" role="switch" aria-checked="${xeFgDmfg}" data-focusable="true">DMFG ${xeFgDmfg ? "开" : "关"}</button>
               </div>
-              ${xeFgDmfg ? renderSegmented("data-xefg-dmfg-fps", [
-                { value: "0", label: "DMFG 自动" },
-                { value: "60", label: "60" },
-                { value: "90", label: "90" },
-                { value: "120", label: "120" }
-              ], String(xeFgDmfgTarget), "compact") : ""}
+              ${xeFgDmfg ? (() => {
+                const dmfgOpts = buildDmfgTargetOptions(sys, true);
+                const isCustomDmfg = xeFgDmfgTarget > 0 && !dmfgOpts.some((o) => Number(o.value) === xeFgDmfgTarget);
+                return `<div class="seg-group compact">${dmfgOpts.map((o) => `<button class="seg-btn ${String(xeFgDmfgTarget) === o.value ? "active" : ""}" data-xefg-dmfg-fps="${o.value}" data-focusable="true">${esc(o.label)}</button>`).join("")}<button class="seg-btn ${isCustomDmfg ? "active" : ""}" data-opti-fps-custom="dmfg" data-focusable="true">${isCustomDmfg ? `${xeFgDmfgTarget}✎` : "自定义"}</button></div>`;
+              })() : ""}
             ` : ""}
-            ${renderSegmented("data-fps-limit", [
-              { value: "0", label: "不限帧" },
-              { value: "60", label: "60帧" },
-              { value: "90", label: "90帧" },
-              { value: "116", label: "116" }
-            ], String(cfg.framerateLimit || 0), "compact")}
+            ${(() => {
+              const curCap = Number(cfg.framerateLimit) || 0;
+              const fpsOpts = buildOptiFpsLimitOptions(sys, true);
+              const isCustomCap = curCap > 0 && !fpsOpts.some((o) => Number(o.value) === curCap);
+              return `<div class="seg-group compact">${fpsOpts.map((o) => `<button class="seg-btn ${String(curCap) === o.value ? "active" : ""}" data-fps-limit="${o.value}" data-focusable="true">${esc(o.label)}</button>`).join("")}<button class="seg-btn ${isCustomCap ? "active" : ""}" data-opti-fps-custom="framerateLimit" data-focusable="true">${isCustomCap ? `${curCap}✎` : "自定义"}</button></div>`;
+            })()}
             ${renderSegmented("data-vsync-mode", [
               { value: "on", label: "防撕裂" },
               { value: "auto", label: "跟随" },
@@ -5655,14 +6903,23 @@
     if (IS_QAM) {
       const inGamePicker = state.qamTab === "opti" && state.qamOptiSubView === "games";
       const showXInject = state.qamTab === "opti" && !inGamePicker;
+      const expKey = getHwProfile().experienceModeKey || "full";
+      const hasGamepad = (state.snapshot?.connectedControllers || 0) > 0;
+      const desktopKbdOnly = expKey === "desktop" && !hasGamepad;
+      const qamModeTag = expKey === "desktop" ? "🖥️ 桌面模式" : (expKey === "coexist" ? "🎮 通用掌机" : "⚡ GPD 专享");
       legend.innerHTML = `
-        <div class="legend-group" style="gap:10px;">
-          <span class="legend-item"><span class="gp-btn-glyph a">A</span>${inGamePicker ? "选定" : "确认"}</span>
-          <span class="legend-item"><span class="gp-btn-glyph b">B</span><span ${inGamePicker ? "" : `data-i18n-en="Close"`}>${inGamePicker ? "返回" : "关闭"}</span></span>
-          ${showXInject ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>注入</span>` : ""}
+        <div class="legend-group" style="gap:8px;">
+          ${desktopKbdOnly ? `
+            <span class="footer-mode-tag is-desktop">${qamModeTag}</span>
+            <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">Esc</span><span data-i18n-en="Close">关闭</span></span>
+          ` : `
+            <span class="legend-item"><span class="gp-btn-glyph a">A</span>${inGamePicker ? "选定" : "确认"}</span>
+            <span class="legend-item"><span class="gp-btn-glyph b">B</span><span ${inGamePicker ? "" : `data-i18n-en="Close"`}>${inGamePicker ? "返回" : "关闭"}</span></span>
+            ${showXInject ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>注入</span>` : ""}
+          `}
         </div>
         <div class="legend-group" style="gap:8px;">
-          <button id="btnQamShowConsole" class="btn btn-sm" style="padding:3px 8px;font-size:10.5px;">[START] 控制台</button>
+          <button id="btnQamShowConsole" class="btn btn-sm" style="padding:3px 8px;font-size:10.5px;">${desktopKbdOnly ? "打开主控台" : "[START] 控制台"}</button>
           <button id="btnQamClose" class="win-btn" style="width:24px;height:24px;" aria-label="关闭侧栏">
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="4" x2="12" y2="12"></line><line x1="12" y1="4" x2="4" y2="12"></line></svg>
           </button>
@@ -5675,16 +6932,36 @@
     const inspectTarget = state.tab === "opti" ? getActiveGame() : runningNow;
     const settings = state.snapshot?.settings || {};
     const inOptiTune = state.tab === "opti" && state.optiSubTab === "tune";
+    const expKey = getHwProfile().experienceModeKey || "full";
+    const hasGamepad = (state.snapshot?.connectedControllers || 0) > 0;
+    const desktopKbdOnly = expKey === "desktop" && !hasGamepad;
+    const qamHk = settings.qamHotkey?.displayText || "Ctrl+Alt+O";
+    const fridgeHk = settings.gameFridgeHotkey?.displayText || "Ctrl+Alt+F";
+    const osdHk = settings.osdHotkey?.displayText || "Ctrl+Alt+M";
+    const modeTagLabel = expKey === "desktop" ? "🖥️ 桌面模式" : (expKey === "coexist" ? "🎮 通用掌机" : "⚡ GPD 专享");
+    const footerHwSummary = canManageTdpAndFan()
+      ? `TDP: ${settings.currentTdpWatts || 45}W · 风扇: ${esc(formatFanModeLabel(settings.fanMode))}`
+      : (expKey === "desktop"
+        ? esc(getRealCpuLabel() ? `${getRealGpuLabel()} · ${getRealCpuLabel()}` : getRealGpuLabel())
+        : esc(getDisplayModel()));
     legend.innerHTML = `
-      <div class="legend-group">
-        <span class="legend-item"><span class="gp-btn-glyph a">A</span>确认 / 选择</span>
-        <span class="legend-item"><span class="gp-btn-glyph b">B</span>返回 / 折叠</span>
-        ${inOptiTune ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>一键注入</span>` : ""}
-        <span class="legend-item"><span class="gp-btn-glyph y">Y</span>游戏内菜单</span>
-        <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">LB/RB</span>切换分页</span>
+      <div class="legend-group ${desktopKbdOnly ? "desktop-kbd-legend" : ""}">
+        ${desktopKbdOnly ? `
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">${esc(qamHk)}</span>快捷侧栏</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">${esc(fridgeHk)}</span>游戏冰箱</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">${esc(osdHk)}</span>性能悬浮窗</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">Insert</span>游戏内菜单</span>
+        ` : `
+          <span class="legend-item"><span class="gp-btn-glyph a">A</span>确认 / 选择</span>
+          <span class="legend-item"><span class="gp-btn-glyph b">B</span>返回 / 折叠</span>
+          ${inOptiTune ? `<span class="legend-item"><span class="gp-btn-glyph x">X</span>一键注入</span>` : ""}
+          <span class="legend-item"><span class="gp-btn-glyph y">Y</span>游戏内菜单</span>
+          <span class="legend-item"><span class="keycap-pill" style="height:18px;font-size:10px;">LB/RB</span>切换分页</span>
+        `}
       </div>
       <div class="legend-group" style="color:var(--text-muted);font-size:11px;">
-        <span>TDP 设定: ${settings.currentTdpWatts || 45}W · 风扇: ${esc(formatFanModeLabel(settings.fanMode))}</span>
+        <span class="footer-mode-tag is-${expKey}">${modeTagLabel}</span>
+        <span>${footerHwSummary}</span>
         <span>${inspectTarget ? (runningNow ? `正在运行: ${esc(runningNow.title)}` : `超分目标: ${esc(inspectTarget.title)}`) : "状态: 桌面待命"}</span>
       </div>
     `;
@@ -7094,6 +8371,7 @@
   }
 
   function bindViewEvents() {
+    const viewRoot = document.getElementById("mainView") || document;
     const applySys = async (method, payload, okMsg = null) => {
       try {
         const updated = await rpc(method, payload);
@@ -7449,6 +8727,224 @@
       });
     });
 
+    viewRoot.querySelectorAll("[data-exp-mode]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const mode = el.dataset.expMode || "auto";
+        try {
+          const res = await rpc("setAppExperienceMode", { mode });
+          if (mode === "desktop" || mode === "coexist") {
+            state.audioMixerOpen = true;
+            state._audioAutoFetched = true;
+            refreshAudioSessions(true);
+          }
+          showToast(res?.message || "已切换设备运行模式", "success");
+        } catch (err) {
+          showToast(err.message || "切换运行模式失败", "error");
+        }
+      });
+    });
+
+    document.getElementById("btnSwitchExpMode")?.addEventListener("click", () => {
+      navigateToSettings("system");
+    });
+
+    document.getElementById("btnQamOpenModeSettings")?.addEventListener("click", () => {
+      rpc("showConsole", { tab: "controls", subtab: "system" });
+    });
+
+    document.getElementById("btnQamToDesktopHotkeys")?.addEventListener("click", () => {
+      rpc("showConsole", { tab: "controls", subtab: "gamepad" });
+    });
+
+    document.getElementById("btnCoexistGoGyro")?.addEventListener("click", () => {
+      navigateToSettings("gamepad");
+    });
+
+    document.getElementById("btnDesktopQuickFridge")?.addEventListener("click", async () => {
+      try {
+        const res = await rpc("runToolboxAction", { action: "toggle_fridge", fromQam: false });
+        if (res?.message) showToast(res.message, res.ok ? "success" : "warn");
+      } catch (err) {
+        showToast(err.message || "游戏冰箱操作失败", "error");
+      }
+    });
+
+    document.getElementById("swGameFridgeHotkey")?.addEventListener("click", async () => {
+      const cur = state.snapshot?.settings?.enableGameFridgeHotkey !== false;
+      try {
+        const res = await rpc("setEnableGameFridgeHotkey", { enabled: !cur });
+        showToast(res?.message || "已更新游戏冰箱快捷键设置", "info");
+      } catch (err) {
+        showToast(err.message || "操作失败", "error");
+      }
+    });
+
+    document.querySelectorAll("[data-power-btn-hibernate]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const hibernate = el.dataset.powerBtnHibernate === "true";
+        try {
+          const res = await rpc("setPowerButtonHibernate", { hibernate });
+          showToast(res?.message || "已更新电源键动作", "success");
+        } catch (err) {
+          showToast(err.message || "修改电源键行为失败", "error");
+        }
+      });
+    });
+
+    document.getElementById("btnToggleStandbyNet")?.addEventListener("click", async () => {
+      const currentlyOff = state.snapshot?.powerStandbySettings?.standbyNetworkEnabled === false;
+      try {
+        const res = await rpc("setStandbyNetworkEnabled", { enabled: currentlyOff });
+        showToast(res?.message || "已更新待机联网策略", "success");
+      } catch (err) {
+        showToast(err.message || "修改待机联网策略失败", "error");
+      }
+    });
+
+    const saveBatteryCarePatch = async (patch) => {
+      try {
+        const res = await rpc("setBatteryCareSettings", patch);
+        showToast(res?.message || "已保存电池养护设置", "success");
+      } catch (err) {
+        showToast(err.message || "保存电池养护设置失败", "error");
+      }
+    };
+
+    document.getElementById("swBatteryReminder")?.addEventListener("click", () => {
+      const cur = !!state.snapshot?.settings?.batteryChargeReminderEnabled;
+      saveBatteryCarePatch({ reminderEnabled: !cur });
+    });
+
+    viewRoot.querySelectorAll("[data-batt-reminder-pct]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const pct = Number(el.dataset.battReminderPct || 80);
+        saveBatteryCarePatch({ reminderEnabled: true, reminderPercent: pct });
+      });
+    });
+
+    document.getElementById("swBatteryPlayProtect")?.addEventListener("click", () => {
+      const cur = !!state.snapshot?.settings?.batteryPlayProtectEnabled;
+      saveBatteryCarePatch({ playProtectEnabled: !cur });
+    });
+
+    viewRoot.querySelectorAll("[data-batt-protect-temp]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const tempC = Number(el.dataset.battProtectTemp || 82);
+        saveBatteryCarePatch({ playProtectEnabled: true, playProtectMaxTempC: tempC });
+      });
+    });
+
+    document.getElementById("btnGoBatteryCare")?.addEventListener("click", () => {
+      state.tab = "monitor";
+      state.focusIndex = 0;
+      render();
+      setTimeout(() => {
+        document.querySelector(".battery-care-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 60);
+    });
+
+    document.getElementById("btnBatteryRebootBios")?.addEventListener("click", () => {
+      const modal = document.getElementById("modalBackdrop");
+      const title = document.getElementById("modalTitle");
+      const sub = document.getElementById("modalSubtitle");
+      const body = document.getElementById("modalBody");
+      if (!modal || !title || !sub || !body) return;
+
+      title.textContent = "重启进入 BIOS 设置 80% 硬件限充";
+      sub.textContent = "GPD Win 5 的硬件级充电截止上限与旁路直供由主板 BIOS 固件直接管理";
+      body.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="cw-group" style="padding:12px 14px;display:flex;flex-direction:column;gap:6px;font-size:12px;line-height:1.6;">
+            <strong>操作路径（进入 BIOS 后仅需 3 步）：</strong>
+            <span>1. 切换到顶部 <code>Main</code> 标签页</span>
+            <span>2. 找到 <code>Battery Full Charge Settings</code>（电池满充上限）并选择 <strong>80%</strong></span>
+            <span>3. 按 <code>F4</code> 保存退出并重启进入 Windows，此后插电充到 80% 自动切换硬件旁路直供</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);">⚠️ 请先保存所有未保存的游戏存档与文档再点击下方确认重启。</div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button id="btnBiosCancel" class="btn btn-sm" data-focusable="true">暂不重启</button>
+            <button id="btnBiosConfirmReboot" class="btn btn-sm btn-primary" data-focusable="true">确认重启进 BIOS</button>
+          </div>
+        </div>
+      `;
+      body.querySelector("#btnBiosCancel")?.addEventListener("click", () => {
+        modal.classList.add("hidden");
+        applySpatialFocus();
+      });
+      body.querySelector("#btnBiosConfirmReboot")?.addEventListener("click", async () => {
+        try {
+          const res = await rpc("rebootToBiosForChargeLimit", { confirmed: true });
+          showToast(res?.message || "正在重启进入 BIOS...", res?.ok ? "success" : "warn");
+          if (res?.ok) modal.classList.add("hidden");
+        } catch (err) {
+          showToast(err.message || "重启进入 BIOS 失败", "error");
+        }
+      });
+      localizeSubtree(modal);
+      modal.classList.remove("hidden");
+    });
+
+    document.getElementById("btnApplyGameCompat")?.addEventListener("click", async () => {
+      const active = getActiveGame();
+      if (!active) return;
+      try {
+        const res = await rpc("applyGameCompatPreset", { gameId: active.id });
+        if (res?.config) {
+          state.config = { ...state.config, ...res.config };
+          state.selectedPresetId = res.presetId || "custom";
+          state._userModifiedConfig = true;
+          render();
+        }
+        showToast(res?.message || "已套用社区实测参数", "success");
+      } catch (err) {
+        showToast(err.message || "套用实测参数失败", "error");
+      }
+    });
+
+    document.getElementById("btnToggleAudioMixer")?.addEventListener("click", () => {
+      state.audioMixerOpen = !state.audioMixerOpen;
+      if (state.audioMixerOpen) {
+        refreshAudioSessions(false);
+      } else {
+        render();
+      }
+    });
+
+    document.getElementById("btnRefreshAudioMixer")?.addEventListener("click", () => {
+      refreshAudioSessions(false);
+    });
+
+    document.querySelectorAll("[data-app-mute-pid]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const pid = Number(el.dataset.appMutePid);
+        const nextMuted = el.dataset.appMuted !== "1";
+        const item = (state.audioSessions || []).find((s) => s.pid === pid);
+        if (item) item.isMuted = nextMuted;
+        render();
+        try {
+          await rpc("setAudioSessionMute", { pid, muted: nextMuted });
+        } catch {
+          refreshAudioSessions(true);
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-app-vol-pid]").forEach((el) => {
+      const pid = Number(el.dataset.appVolPid);
+      const onSlide = (flush) => {
+        const val = Math.max(0, Math.min(100, Number(el.value) || 0));
+        const lbl = document.querySelector(`[data-app-vol-label="${pid}"]`);
+        if (lbl) lbl.textContent = `${val}%`;
+        const item = (state.audioSessions || []).find((s) => s.pid === pid);
+        if (item) item.volumePercent = val;
+        scheduleCoalescedControl(`appvol_${pid}`, () => rpc("setAudioSessionVolume", { pid, volumePercent: val }), flush ? 0 : 40, flush);
+      };
+      el.addEventListener("pointerdown", () => { state.isDraggingRange = true; });
+      el.addEventListener("pointerup", () => { state.isDraggingRange = false; state.dragCooldownUntil = Date.now() + 260; });
+      el.addEventListener("input", () => onSlide(false));
+      el.addEventListener("change", () => onSlide(true));
+    });
+
     const installHwSvcHandler = async () => {
       try {
         showToast("正在请求一次性管理员授权并检查 PawnIO 驱动...");
@@ -7685,11 +9181,13 @@
     document.querySelectorAll("[data-game-perf-gyro]").forEach((el) => {
       el.addEventListener("click", () => saveGamePerf({ enabled: true, gyroModeOverride: el.dataset.gamePerfGyro || "" }));
     });
-    document.getElementById("btnHomeGoOpti")?.addEventListener("click", () => {
-      state.tab = "opti";
-      state.optiSubTab = "tune";
-      state.focusIndex = 0;
-      render();
+    viewRoot.querySelectorAll("[data-go-opti], #btnHomeGoOpti").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.tab = "opti";
+        state.optiSubTab = "tune";
+        state.focusIndex = 0;
+        render();
+      });
     });
     document.getElementById("btnHomeGoLibrary")?.addEventListener("click", () => {
       state.tab = "opti";
@@ -8505,6 +10003,14 @@
         render();
       }
     });
+    document.getElementById("btnUpgradeLegacyFnBackKeys")?.addEventListener("click", async () => {
+      if (state.gpdSaving) return;
+      if (state.gpdDraft.l4Key === 0x0069 && (!state.gpdDraft.l4Combo || state.gpdDraft.l4Combo.length === 0)) state.gpdDraft.l4Key = 0x006D;
+      if (state.gpdDraft.l4Key === 0x006A && (!state.gpdDraft.l4Combo || state.gpdDraft.l4Combo.length === 0)) state.gpdDraft.l4Key = 0x006E;
+      if (state.gpdDraft.r4Key === 0x0069 && (!state.gpdDraft.r4Combo || state.gpdDraft.r4Combo.length === 0)) state.gpdDraft.r4Key = 0x006D;
+      if (state.gpdDraft.r4Key === 0x006A && (!state.gpdDraft.r4Combo || state.gpdDraft.r4Combo.length === 0)) state.gpdDraft.r4Key = 0x006E;
+      document.getElementById("btnSaveGpd")?.click();
+    });
     document.getElementById("btnSaveGpd")?.addEventListener("click", async () => {
       if (state.gpdSaving) return;
       state.gpdSaving = true;
@@ -8786,6 +10292,21 @@
         render();
       });
     });
+    document.querySelectorAll("[data-opti-fps-custom]").forEach((el) => {
+      el.addEventListener("click", () => {
+        openCustomOptiFpsModal(el.dataset.optiFpsCustom || "framerateLimit");
+      });
+    });
+    document.getElementById("btnOpenCompatBrowser")?.addEventListener("click", () => {
+      openCompatCatalogModal();
+    });
+    document.querySelectorAll("[data-open-wiki-url]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const url = el.dataset.openWikiUrl || "";
+        if (!url) return;
+        try { await rpc("openExternalUrl", { url }); } catch (err) { showToast(err.message, "error"); }
+      });
+    });
     document.querySelectorAll("[data-vsync-mode]").forEach((el) => {
       el.addEventListener("click", () => {
         state.selectedPresetId = "custom";
@@ -8867,7 +10388,8 @@
     });
 
     document.querySelectorAll("[data-select-game]").forEach((el) => {
-      el.addEventListener("click", async () => {
+      el.addEventListener("click", async (e) => {
+        if (e.target?.closest?.("[data-remove-custom-game], [data-edit-cover]")) return;
         state._userModifiedConfig = false;
         await rpc("selectRunningFallback", { gameId: el.dataset.selectGame });
         if (IS_QAM) {
@@ -8962,7 +10484,8 @@
       });
     });
     document.querySelectorAll("[data-open-game]").forEach((el) => {
-      el.addEventListener("click", async () => {
+      el.addEventListener("click", async (e) => {
+        if (e.target?.closest?.("[data-edit-cover], [data-remove-custom-game]")) return;
         state._userModifiedConfig = false;
         await rpc("selectRunningFallback", { gameId: el.dataset.openGame });
         state.tab = "opti";
@@ -8971,6 +10494,28 @@
         syncConfigFromActiveGame(state.snapshot);
         render();
       });
+    });
+    document.querySelectorAll("[data-edit-cover]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const gid = el.dataset.editCover;
+        if (gid) openGameCoverModal(gid);
+      });
+    });
+    document.querySelectorAll("[data-remove-custom-game]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const gid = el.dataset.removeCustomGame;
+        if (gid) openRemoveCustomGameModal(gid);
+      });
+    });
+    document.getElementById("btnEditGameCover")?.addEventListener("click", () => {
+      const g = getActiveGame();
+      if (g) openGameCoverModal(g.id);
+    });
+    document.getElementById("btnRemoveActiveCustomGame")?.addEventListener("click", () => {
+      const g = getActiveGame();
+      if (g && isCustomGame(g)) openRemoveCustomGameModal(g.id);
     });
     document.getElementById("btnScanGames")?.addEventListener("click", async () => {
       showToast("正在扫描 Steam 与本地游戏目录...");
@@ -8984,7 +10529,7 @@
         state.tab = "opti";
         state.optiSubTab = "tune";
         render();
-        showToast(`已添加 ${entry.title}`, "success");
+        showToast(`已添加 ${entry.title}，正在自动刮削封面...`, "success");
       }
     };
     document.getElementById("btnAddExeInline")?.addEventListener("click", addExeHandler);
@@ -9831,15 +11376,355 @@
     }
   }
 
+  function buildMonitorQuickFpsChips(sys) {
+    const mon = getMonitorRefreshProfile(sys);
+    const base = [40, 60, 75, 90, 116, 120, 140, 144, 157, 162, 180, 200, 233, 240, 300, 310, 320, 360];
+    const set = new Set(base);
+    if (mon.vrrCap >= 30 && mon.vrrCap <= 500) set.add(mon.vrrCap);
+    if (mon.activeHz >= 30 && mon.activeHz <= 500) set.add(mon.activeHz);
+    if (mon.maxVrrCap >= 30 && mon.maxVrrCap <= 500) set.add(mon.maxVrrCap);
+    if (mon.maxHz >= 30 && mon.maxHz <= 500) set.add(mon.maxHz);
+    return Array.from(set).sort((a, b) => a - b);
+  }
+
+  function openCustomOptiFpsModal(mode = "framerateLimit") {
+    const modal = document.getElementById("modalBackdrop");
+    if (!modal) return;
+    const isDmfg = mode === "dmfg";
+    const sysNow = state.snapshot?.systemControl || {};
+    const mon = getMonitorRefreshProfile(sysNow);
+    const curRaw = isDmfg
+      ? (Number(state.config.xeFgDynamicTargetFps) || 0)
+      : (Number(state.config.framerateLimit) || 0);
+    let val = curRaw >= 15 && curRaw <= 500 ? curRaw : (mon.vrrCap || mon.activeHz || 120);
+
+    const applyCap = (targetLimit) => {
+      const lim = targetLimit <= 0 ? 0 : Math.min(500, Math.max(15, Math.round(targetLimit)));
+      state.selectedPresetId = "custom";
+      state._userModifiedConfig = true;
+      if (isDmfg) {
+        state.config.xeFgDynamicTargetFps = lim;
+      } else {
+        state.config.framerateLimit = lim;
+      }
+      modal.classList.add("hidden");
+      render();
+      showToast(
+        isDmfg
+          ? (lim > 0 ? `已设置 DMFG 目标帧率：${lim} FPS（记得点击「一键注入」生效）` : "已恢复 DMFG 自动贴合屏幕刷新率")
+          : (lim > 0 ? `已设置游戏平滑限帧：${lim} FPS（记得点击「一键注入」生效）` : "已关闭游戏内平滑限帧（不限帧）"),
+        "success"
+      );
+    };
+
+    const quickList = buildMonitorQuickFpsChips(sysNow);
+    const monSummary = mon.name
+      ? `主显示器：${mon.name}（当前 ${mon.activeHz}Hz，VRR 推荐 ${mon.vrrCap} FPS）`
+      : `当前主屏：${mon.activeHz}Hz（VRR 推荐 ${mon.vrrCap} FPS）`;
+
+    document.getElementById("modalTitle").textContent = isDmfg ? "自定义 DMFG 目标帧率" : "自定义平滑帧率上限 (Reflex / XeLL)";
+    document.getElementById("modalSubtitle").textContent = `${monSummary} · 支持 15–500 FPS（降低分辨率可设更高刷新上限）`;
+    const body = document.getElementById("modalBody");
+    body.innerHTML = `
+      <div class="rtss-custom-modal">
+        <div class="rtss-custom-hero">
+          <button id="btnOptiFpsDec5" class="step-btn" data-focusable="true">−5</button>
+          <button id="btnOptiFpsDec1" class="step-btn" data-focusable="true">−1</button>
+          <div class="rtss-custom-num-wrap">
+            <input id="inpOptiFpsVal" class="rtss-custom-input" type="number" min="15" max="500" step="1" value="${val}" />
+            <span class="rtss-custom-unit">FPS</span>
+          </div>
+          <button id="btnOptiFpsInc1" class="step-btn" data-focusable="true">+1</button>
+          <button id="btnOptiFpsInc5" class="step-btn" data-focusable="true">+5</button>
+        </div>
+
+        <div class="rtss-custom-slider-wrap">
+          <span>15</span>
+          <input id="rngOptiFpsVal" class="hh-range" type="range" min="15" max="500" step="1" value="${val}" style="flex:1;" />
+          <span>500</span>
+        </div>
+
+        <div class="rtss-custom-chips">
+          ${quickList.map((n) => `
+            <button class="pill-btn small ${val === n ? "active" : ""}" data-opti-chip="${n}" data-focusable="true">${n === mon.vrrCap ? `${n} (VRR)` : n}</button>
+          `).join("")}
+        </div>
+
+        <div class="custom-app-modal-foot">
+          <button id="btnOptiFpsZero" class="btn btn-sm" data-focusable="true">${isDmfg ? "自动贴合 (0)" : "不限帧 (0)"}</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="btnOptiFpsCancel" class="btn btn-sm" data-focusable="true">取消</button>
+            <button id="btnOptiFpsApply" class="btn btn-sm btn-primary" data-focusable="true">确定</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const inp = body.querySelector("#inpOptiFpsVal");
+    const rng = body.querySelector("#rngOptiFpsVal");
+    const syncUi = (next, updateInput = true) => {
+      val = Math.min(500, Math.max(15, Math.round(next)));
+      if (updateInput && inp) inp.value = String(val);
+      if (rng) rng.value = String(val);
+      body.querySelectorAll("[data-opti-chip]").forEach((c) => {
+        c.classList.toggle("active", Number(c.dataset.optiChip) === val);
+      });
+    };
+
+    body.querySelector("#btnOptiFpsDec5")?.addEventListener("click", () => syncUi(val - 5));
+    body.querySelector("#btnOptiFpsDec1")?.addEventListener("click", () => syncUi(val - 1));
+    body.querySelector("#btnOptiFpsInc1")?.addEventListener("click", () => syncUi(val + 1));
+    body.querySelector("#btnOptiFpsInc5")?.addEventListener("click", () => syncUi(val + 5));
+    rng?.addEventListener("input", () => syncUi(Number(rng.value)));
+    inp?.addEventListener("input", () => {
+      const parsed = Number(inp.value);
+      if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 500) syncUi(parsed, false);
+    });
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const parsed = Number(inp.value);
+        applyCap(Number.isFinite(parsed) && parsed > 0 ? parsed : val);
+      }
+    });
+    body.querySelectorAll("[data-opti-chip]").forEach((c) => {
+      c.addEventListener("click", () => syncUi(Number(c.dataset.optiChip)));
+    });
+    body.querySelector("#btnOptiFpsZero")?.addEventListener("click", () => applyCap(0));
+    body.querySelector("#btnOptiFpsCancel")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      applySpatialFocus();
+    });
+    body.querySelector("#btnOptiFpsApply")?.addEventListener("click", () => {
+      const parsed = Number(inp?.value);
+      applyCap(Number.isFinite(parsed) && parsed >= 15 ? parsed : val);
+    });
+
+    localizeSubtree(modal);
+    modal.classList.remove("hidden");
+  }
+
+  async function openCompatCatalogModal() {
+    const modal = document.getElementById("modalBackdrop");
+    if (!modal) return;
+    const hp = getHwProfile();
+    const isNvidiaGpu = hp.gpuVendor === "NVIDIA";
+
+    let catalog = [];
+    let curatedCount = 0;
+    let wikiCount = 0;
+    let updatedAt = "";
+    let installedMatchedIds = new Set();
+    let filterMode = "all"; // "all" | "installed" | "curated" | "wiki"
+    let query = "";
+    let pageLimit = 80;
+    let syncing = false;
+
+    const body = document.getElementById("modalBody");
+    document.getElementById("modalTitle").textContent = "社区实测配置库";
+    document.getElementById("modalSubtitle").textContent = "正在加载本地与 OptiScaler 官方 Wiki 兼容列表...";
+    body.innerHTML = `<div class="audio-mixer-empty" style="padding:28px;">正在读取配置库...</div>`;
+    modal.classList.remove("hidden");
+
+    const loadPayload = (res) => {
+      catalog = Array.isArray(res?.entries) ? res.entries : [];
+      curatedCount = Number(res?.curatedCount) || 0;
+      wikiCount = Number(res?.wikiCount) || 0;
+      updatedAt = res?.updatedAt || "";
+      installedMatchedIds = new Set(Array.isArray(res?.installedMatchedIds) ? res.installedMatchedIds : []);
+    };
+
+    try {
+      const res = await rpc("getCompatCatalog", {});
+      loadPayload(res);
+    } catch (err) {
+      showToast(err.message || "读取社区配置库失败", "error");
+    }
+
+    const updateHeader = () => {
+      document.getElementById("modalTitle").textContent = `社区实测配置库 (${catalog.length} 款)`;
+      document.getElementById("modalSubtitle").textContent =
+        `精选中文 ${curatedCount} 款 · OptiScaler 官方 Wiki ${wikiCount} 款${updatedAt ? ` · 上次同步 ${updatedAt}` : " · 点击右侧可同步 720+ 官方列表"}`;
+    };
+
+    const renderList = () => {
+      updateHeader();
+      const q = query.trim().toLowerCase();
+      let pool = catalog;
+      if (filterMode === "installed") {
+        pool = catalog.filter((e) => installedMatchedIds.has(e.id));
+      } else if (filterMode === "curated") {
+        pool = catalog.filter((e) => e.source !== "optiscaler-wiki");
+      } else if (filterMode === "wiki") {
+        pool = catalog.filter((e) => e.source === "optiscaler-wiki");
+      }
+
+      const filtered = q
+        ? pool.filter((e) =>
+            (e.title || "").toLowerCase().includes(q) ||
+            (e.id || "").toLowerCase().includes(q) ||
+            (e.recommendedProxyDll || "").toLowerCase().includes(q) ||
+            (e.supportedInputs || "").toLowerCase().includes(q) ||
+            (e.note || "").toLowerCase().includes(q))
+        : pool;
+
+      body.querySelectorAll("[data-compat-filter]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.compatFilter === filterMode);
+      });
+      const countAll = body.querySelector("#compatFilterAll");
+      const countInst = body.querySelector("#compatFilterInstalled");
+      const countCur = body.querySelector("#compatFilterCurated");
+      const countWiki = body.querySelector("#compatFilterWiki");
+      if (countAll) countAll.textContent = `全部 (${catalog.length})`;
+      if (countInst) countInst.textContent = `已安装匹配 (${installedMatchedIds.size})`;
+      if (countCur) countCur.textContent = `精选中文 (${curatedCount})`;
+      if (countWiki) countWiki.textContent = `官方 Wiki (${wikiCount})`;
+
+      const listEl = body.querySelector("#compatBrowserList");
+      if (!listEl) return;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="audio-mixer-empty">${q ? `未找到匹配「${esc(query)}」的社区词条` : "当前筛选分类暂无条目"}</div>`;
+        return;
+      }
+
+      const slice = filtered.slice(0, pageLimit);
+      const remaining = filtered.length - slice.length;
+      listEl.innerHTML = slice.map((e) => {
+        const isCaution = e.status === "caution";
+        const isNotWorking = e.status === "not_working";
+        const isWiki = e.source === "optiscaler-wiki";
+        const isInstalled = installedMatchedIds.has(e.id);
+        return `
+          <div class="compat-browser-card ${isCaution ? "is-caution" : ""}">
+            <div class="compat-browser-copy">
+              <div class="compat-browser-title">
+                <span>${esc(e.title)}</span>
+                ${isInstalled ? `<span class="hh-card-badge live">已安装</span>` : ""}
+                <span class="hh-card-badge ${isNotWorking || isCaution ? "" : "live"}">${isNotWorking ? "❌ 不兼容" : (isCaution ? "⚠️ 联机注意" : "✅ 已实测")}</span>
+                <span class="hh-card-badge">${isWiki ? "官方 Wiki" : "精选中文"}</span>
+              </div>
+              <div class="compat-param-chips">
+                <span class="compat-param-chip accent">代理: ${esc(e.recommendedProxyDll || "dxgi.dll")}</span>
+                ${e.supportedInputs ? `<span class="compat-param-chip">输入: ${esc(e.supportedInputs)}</span>` : ""}
+                <span class="compat-param-chip">插帧源: ${esc(formatFgInputBadge(e.recommendedFgInput))}</span>
+                <span class="compat-param-chip">OptiPatcher: ${isNvidiaGpu ? "N 卡跳过" : (e.enableOptiPatcher === false ? "关" : "开")}</span>
+              </div>
+              <div class="compat-browser-note">${esc(e.note || "")}</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;flex-shrink:0;">
+              <button class="btn btn-sm btn-primary" data-apply-compat-id="${esc(e.id)}" data-focusable="true">参考套用</button>
+              ${e.wikiUrl ? `<button class="btn btn-sm" data-modal-wiki-url="${esc(e.wikiUrl)}" data-focusable="true">Wiki ↗</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("") + (remaining > 0 ? `
+        <button id="btnCompatLoadMore" class="btn btn-sm" style="width:100%;" data-focusable="true">加载更多（剩余 ${remaining} 款）</button>
+      ` : "");
+
+      listEl.querySelectorAll("[data-apply-compat-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const entryId = btn.dataset.applyCompatId || "";
+          try {
+            const res = await rpc("applyGameCompatById", { entryId });
+            if (res?.config) {
+              state.config = { ...DEFAULT_CONFIG, ...res.config };
+              state.selectedPresetId = res.presetId || "custom";
+              state._userModifiedConfig = true;
+            }
+            modal.classList.add("hidden");
+            render();
+            showToast(res?.message || "已参考套用社区实测参数", "success");
+          } catch (err) {
+            showToast(err.message || "套用失败", "error");
+          }
+        });
+      });
+
+      listEl.querySelectorAll("[data-modal-wiki-url]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const url = btn.dataset.modalWikiUrl || "";
+          if (!url) return;
+          try { await rpc("openExternalUrl", { url }); } catch (err) { showToast(err.message, "error"); }
+        });
+      });
+
+      listEl.querySelector("#btnCompatLoadMore")?.addEventListener("click", () => {
+        pageLimit += 120;
+        renderList();
+      });
+    };
+
+    body.innerHTML = `
+      <div class="compat-browser-modal">
+        <div class="compat-browser-search">
+          <input id="inpCompatSearch" class="plugin-text-input" type="text" placeholder="搜索 750+ 游戏名 / 代理 DLL / 输入源（如 DLSS、winmm、Cyberpunk、红色沙漠）..." style="flex:1;" />
+          <button id="btnSyncCompatWiki" class="btn btn-sm btn-primary" data-focusable="true">↻ 同步官方 Wiki</button>
+          <button id="btnCompatClose" class="btn btn-sm" data-focusable="true">关闭</button>
+        </div>
+        <div class="compat-filter-bar">
+          <button id="compatFilterAll" class="pill-btn small active" data-compat-filter="all" data-focusable="true">全部 (${catalog.length})</button>
+          <button id="compatFilterInstalled" class="pill-btn small" data-compat-filter="installed" data-focusable="true">已安装匹配 (${installedMatchedIds.size})</button>
+          <button id="compatFilterCurated" class="pill-btn small" data-compat-filter="curated" data-focusable="true">精选中文 (${curatedCount})</button>
+          <button id="compatFilterWiki" class="pill-btn small" data-compat-filter="wiki" data-focusable="true">官方 Wiki (${wikiCount})</button>
+        </div>
+        <div id="compatBrowserList" class="compat-browser-list"></div>
+      </div>
+    `;
+
+    body.querySelector("#inpCompatSearch")?.addEventListener("input", (e) => {
+      query = e.target.value || "";
+      pageLimit = 80;
+      renderList();
+    });
+    body.querySelectorAll("[data-compat-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        filterMode = btn.dataset.compatFilter || "all";
+        pageLimit = 80;
+        renderList();
+      });
+    });
+    body.querySelector("#btnSyncCompatWiki")?.addEventListener("click", async () => {
+      if (syncing) return;
+      syncing = true;
+      const syncBtn = body.querySelector("#btnSyncCompatWiki");
+      if (syncBtn) {
+        syncBtn.disabled = true;
+        syncBtn.textContent = "同步中...";
+      }
+      try {
+        const res = await rpc("syncCompatCatalog", {});
+        loadPayload(res);
+        showToast(res?.message || "同步完成", res?.ok ? "success" : "warn");
+        renderList();
+      } catch (err) {
+        showToast(err.message || "同步官方 Wiki 失败", "error");
+      } finally {
+        syncing = false;
+        if (syncBtn) {
+          syncBtn.disabled = false;
+          syncBtn.textContent = "↻ 同步官方 Wiki";
+        }
+      }
+    });
+    body.querySelector("#btnCompatClose")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      applySpatialFocus();
+    });
+
+    renderList();
+    localizeSubtree(modal);
+  }
+
   function openCustomRtssModal() {
     const modal = document.getElementById("modalBackdrop");
     if (!modal) return;
     const sysNow = state.snapshot?.systemControl || {};
+    const mon = getMonitorRefreshProfile(sysNow);
     const curRaw = Number(sysNow.rtssFpsLimit ?? state.snapshot?.settings?.rtssFpsLimit ?? 0);
-    let val = curRaw >= 15 && curRaw <= 300 ? curRaw : 60;
+    let val = curRaw >= 15 && curRaw <= 500 ? curRaw : (mon.vrrCap || mon.activeHz || 60);
 
     const applyLimit = async (targetLimit) => {
-      const lim = targetLimit <= 0 ? 0 : Math.min(300, Math.max(15, Math.round(targetLimit)));
+      const lim = targetLimit <= 0 ? 0 : Math.min(500, Math.max(15, Math.round(targetLimit)));
       if (lim > 0 && sysNow.rtssInstalled && !sysNow.rtssRunning) {
         showToast("正在自动启动 RTSS 并应用全局锁帧...", "info");
       }
@@ -9858,10 +11743,13 @@
       }
     };
 
-    const quickList = [30, 36, 40, 45, 48, 50, 60, 72, 75, 80, 90, 100, 116, 120, 144];
+    const quickList = buildMonitorQuickFpsChips(sysNow);
+    const monInfo = mon.name
+      ? `主显示器：${mon.name} · 当前 ${mon.activeHz}Hz（VRR 推荐 ${mon.vrrCap} FPS）`
+      : `当前主屏：${mon.activeHz}Hz（VRR 推荐 ${mon.vrrCap} FPS）`;
 
     document.getElementById("modalTitle").textContent = "自定义 RTSS 锁帧";
-    document.getElementById("modalSubtitle").textContent = "输入或拖动 15–300 FPS 任意上限，通过 RTSS 实时写入全局配置，无需重启游戏";
+    document.getElementById("modalSubtitle").textContent = `${monInfo} · 支持 15–500 FPS 任意上限，实时生效无需重启游戏`;
     const body = document.getElementById("modalBody");
     body.innerHTML = `
       <div class="rtss-custom-modal">
@@ -9869,7 +11757,7 @@
           <button id="btnRtssDec5" class="step-btn" data-focusable="true">−5</button>
           <button id="btnRtssDec1" class="step-btn" data-focusable="true">−1</button>
           <div class="rtss-custom-num-wrap">
-            <input id="inpRtssCustomVal" class="rtss-custom-input" type="number" min="15" max="300" step="1" value="${val}" />
+            <input id="inpRtssCustomVal" class="rtss-custom-input" type="number" min="15" max="500" step="1" value="${val}" />
             <span class="rtss-custom-unit">FPS</span>
           </div>
           <button id="btnRtssInc1" class="step-btn" data-focusable="true">+1</button>
@@ -9878,13 +11766,13 @@
 
         <div class="rtss-custom-slider-wrap">
           <span>15</span>
-          <input id="rngRtssCustomVal" class="hh-range" type="range" min="15" max="300" step="1" value="${val}" style="flex:1;" />
-          <span>300</span>
+          <input id="rngRtssCustomVal" class="hh-range" type="range" min="15" max="500" step="1" value="${val}" style="flex:1;" />
+          <span>500</span>
         </div>
 
         <div class="rtss-custom-chips">
           ${quickList.map((n) => `
-            <button class="pill-btn small ${val === n ? "active" : ""}" data-rtss-chip="${n}" data-focusable="true">${n}</button>
+            <button class="pill-btn small ${val === n ? "active" : ""}" data-rtss-chip="${n}" data-focusable="true">${n === mon.vrrCap ? `${n} (VRR)` : n}</button>
           `).join("")}
         </div>
 
@@ -9901,7 +11789,7 @@
     const inp = body.querySelector("#inpRtssCustomVal");
     const rng = body.querySelector("#rngRtssCustomVal");
     const syncUi = (next, updateInput = true) => {
-      val = Math.min(300, Math.max(15, Math.round(next)));
+      val = Math.min(500, Math.max(15, Math.round(next)));
       if (updateInput && inp) inp.value = String(val);
       if (rng) rng.value = String(val);
       body.querySelectorAll("[data-rtss-chip]").forEach((c) => {
@@ -9916,7 +11804,7 @@
     rng?.addEventListener("input", () => syncUi(Number(rng.value)));
     inp?.addEventListener("input", () => {
       const parsed = Number(inp.value);
-      if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 300) {
+      if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 500) {
         syncUi(parsed, false);
       }
     });
@@ -10148,6 +12036,169 @@
     }
   }
 
+  function openRemoveCustomGameModal(gameId) {
+    const game = findGameById(gameId);
+    if (!game || !isCustomGame(game)) return;
+
+    const modal = document.getElementById("modalBackdrop");
+    const titleEl = document.getElementById("modalTitle");
+    const subEl = document.getElementById("modalSubtitle");
+    const body = document.getElementById("modalBody");
+    if (!modal || !titleEl || !subEl || !body) return;
+
+    titleEl.textContent = "移除自定义游戏";
+    subEl.textContent = game.title;
+    body.innerHTML = `
+      <div class="cover-modal-confirm">
+        <p style="margin:0 0 8px;font-size:13px;color:var(--text-primary);">
+          确定要将 <strong>${esc(game.title)}</strong> 从 HaloDeck 游戏库中移除吗？
+        </p>
+        <p style="margin:0 0 12px;font-size:11.5px;color:var(--text-secondary);line-height:1.5;">
+          仅删除 HaloDeck 的自定义列表记录与本地封面缓存，<strong>绝不会删除或修改你的游戏本体文件</strong>。<br />
+          路径：${esc(game.mainExecutablePath || game.installDirectory)}
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button id="btnCancelRemoveCustom" class="btn btn-sm" data-focusable="true">取消</button>
+          <button id="btnConfirmRemoveCustom" class="btn btn-sm btn-danger-soft" data-focusable="true">确认移除</button>
+        </div>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    localizeSubtree(modal);
+
+    body.querySelector("#btnCancelRemoveCustom")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      applySpatialFocus();
+    });
+    body.querySelector("#btnConfirmRemoveCustom")?.addEventListener("click", async () => {
+      try {
+        await rpc("removeCustomGame", { gameId: game.id });
+        modal.classList.add("hidden");
+        showToast(`已移除自定义游戏：${game.title}`, "success");
+        render();
+      } catch (err) {
+        showToast(err?.message || String(err), "error");
+      }
+    });
+  }
+
+  function openGameCoverModal(gameId) {
+    const game = findGameById(gameId);
+    if (!game) return;
+    const custom = isCustomGame(game);
+
+    const modal = document.getElementById("modalBackdrop");
+    const titleEl = document.getElementById("modalTitle");
+    const subEl = document.getElementById("modalSubtitle");
+    const body = document.getElementById("modalBody");
+    if (!modal || !titleEl || !subEl || !body) return;
+
+    const renderCoverModal = (curGame, busyMsg = "") => {
+      titleEl.textContent = custom ? "封面刮削与自定义游戏管理" : "封面刮削与自定义海报";
+      subEl.textContent = curGame.mainExecutablePath || curGame.installDirectory;
+
+      body.innerHTML = `
+        <div class="cover-modal-grid">
+          <div class="cover-modal-preview">
+            ${curGame.coverImageUrl
+              ? `<img src="${esc(curGame.coverImageUrl)}" alt="${esc(curGame.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                 <div class="poster-fallback" style="display:none"><span>${esc(curGame.title)}</span></div>`
+              : `<div class="poster-fallback"><span>暂无封面</span></div>`}
+          </div>
+          <div class="cover-modal-form">
+            ${custom ? `
+              <div class="cover-field">
+                <label for="inpCustomGameTitle">游戏显示名称</label>
+                <div class="cover-input-row">
+                  <input id="inpCustomGameTitle" type="text" value="${esc(curGame.title)}" placeholder="如 鸣潮 / Wuthering Waves" />
+                  <button id="btnSaveCustomTitle" class="btn btn-sm" data-focusable="true" ${busyMsg ? "disabled" : ""}>改名并刮削</button>
+                </div>
+              </div>
+            ` : ""}
+
+            <div class="cover-field">
+              <label for="inpCoverSearchQuery">在线刮削关键词（支持 Steam / 国产二游中英文名）</label>
+              <div class="cover-input-row">
+                <input id="inpCoverSearchQuery" type="text" value="${esc(curGame.title)}" placeholder="输入中英文游戏名，如 鸣潮 / Wuthering Waves / 原神" />
+                <button id="btnScrapeCoverNow" class="btn btn-sm btn-primary" data-focusable="true" ${busyMsg ? "disabled" : ""}>在线刮削</button>
+              </div>
+            </div>
+
+            ${busyMsg ? `<div class="cover-modal-status">${esc(busyMsg)}</div>` : ""}
+
+            <div class="cover-modal-actions">
+              <button id="btnPickLocalCover" class="btn btn-sm" data-focusable="true" ${busyMsg ? "disabled" : ""}>选择本地图片...</button>
+              ${custom ? `<button id="btnDeleteFromCoverModal" class="btn btn-sm btn-danger-soft" data-focusable="true" ${busyMsg ? "disabled" : ""}>移除此自定义游戏</button>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+      localizeSubtree(modal);
+
+      body.querySelector("#btnScrapeCoverNow")?.addEventListener("click", async () => {
+        const q = (body.querySelector("#inpCoverSearchQuery")?.value || "").trim();
+        renderCoverModal(curGame, "正在从 Steam / 在线库匹配高清封面...");
+        try {
+          const res = await rpc("scrapeGameCover", { gameId: curGame.id, query: q || curGame.title });
+          const refreshed = findGameById(curGame.id) || {
+            ...curGame,
+            coverImageUrl: res?.coverImageUrl || curGame.coverImageUrl,
+            heroImageUrl: res?.heroImageUrl || curGame.heroImageUrl
+          };
+          if (res?.found) {
+            showToast(res.message || "封面刮削成功", "success");
+          } else {
+            showToast(res?.message || "未匹配到在线封面，可更换关键词或导入本地图片", "warn");
+          }
+          renderCoverModal(refreshed);
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+          renderCoverModal(curGame);
+        }
+      });
+
+      body.querySelector("#btnSaveCustomTitle")?.addEventListener("click", async () => {
+        const nextTitle = (body.querySelector("#inpCustomGameTitle")?.value || "").trim();
+        if (!nextTitle) {
+          showToast("游戏名称不能为空", "warn");
+          return;
+        }
+        renderCoverModal(curGame, "正在保存名称并刮削封面...");
+        try {
+          const res = await rpc("renameCustomGame", { gameId: curGame.id, title: nextTitle, rescrape: true });
+          const refreshed = findGameById(curGame.id) || { ...curGame, title: nextTitle };
+          showToast(res?.scraped?.found ? `已重命名为「${nextTitle}」并更新封面` : `已重命名为「${nextTitle}」`, "success");
+          renderCoverModal(refreshed);
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+          renderCoverModal(curGame);
+        }
+      });
+
+      body.querySelector("#btnPickLocalCover")?.addEventListener("click", async () => {
+        try {
+          const res = await rpc("pickGameCoverFile", { gameId: curGame.id });
+          if (res?.found) {
+            const refreshed = findGameById(curGame.id) || { ...curGame, coverImageUrl: res.coverImageUrl };
+            showToast(res.message || "已应用本地封面", "success");
+            renderCoverModal(refreshed);
+          } else if (res && !res.found && res.message) {
+            showToast(res.message, "warn");
+          }
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+        }
+      });
+
+      body.querySelector("#btnDeleteFromCoverModal")?.addEventListener("click", () => {
+        openRemoveCustomGameModal(curGame.id);
+      });
+    };
+
+    modal.classList.remove("hidden");
+    renderCoverModal(game);
+  }
+
   function openAppUpdateModal() {
     const modal = document.getElementById("modalBackdrop");
     if (!modal) return;
@@ -10158,6 +12209,7 @@
     }
   }
 
+  document.getElementById("topModeChip")?.addEventListener("click", () => navigateToSettings("system"));
   document.getElementById("btnTopAppVersion")?.addEventListener("click", () => navigateToSettings("about"));
   document.getElementById("btnOpenQam")?.addEventListener("click", () => rpc("toggleQam"));
   document.getElementById("btnMinimize")?.addEventListener("click", () => rpc("minimizeToTray"));

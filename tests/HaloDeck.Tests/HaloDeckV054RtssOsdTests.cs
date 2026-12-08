@@ -111,4 +111,34 @@ public sealed class HaloDeckV054RtssOsdTests
         SettingsStore.Normalize(s);
         Assert.Equal("native", s.OverlayRenderer);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void BuildPayload_DesktopCompanionMode_UsesGpuPowerAndOmitsApuTdpCap(int level)
+    {
+        var desktopMetrics = SampleMetrics with
+        {
+            ApuPowerWatts = 245,
+            TargetTdpWatts = 40,
+            CpuTempC = 0,
+            CpuClockMhz = 0,
+            FanRpm = 0,
+            HasBattery = false,
+            SystemDrawWatts = 300.0,
+            IsDesktopCompanion = true
+        };
+
+        var payload = RtssOsdFormatter.BuildPayload(level, desktopMetrics);
+        string text = payload.Text;
+        Assert.DoesNotContain("APU", text);
+        Assert.DoesNotContain("/40W", text);
+        Assert.DoesNotContain("AC 300W", text);
+        Assert.DoesNotContain("0MHz", text);
+        Assert.Contains("GPU", text);
+        Assert.Contains("245", text);
+        Assert.Contains("RAM", text);
+    }
 }

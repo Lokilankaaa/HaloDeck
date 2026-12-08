@@ -33,10 +33,20 @@ public sealed class RtssSharedMemoryClient : IDisposable
 
     private const int OffsetSignature = 0;
     private const int OffsetVersion = 4;
+    private const int OffsetAppEntrySize = 8;
+    private const int OffsetAppArrOffset = 12;
+    private const int OffsetAppArrSize = 16;
     private const int OffsetOsdEntrySize = 20;
     private const int OffsetOsdArrOffset = 24;
     private const int OffsetOsdArrSize = 28;
     private const int OffsetOsdFrame = 32;
+
+    private const int AppEntryPidOffset = 0;
+    private const int AppEntryTime0Offset = 268;
+    private const int AppEntryTime1Offset = 272;
+    private const int AppEntryFramesOffset = 276;
+    private const int AppEntryFrameTimeOffset = 280;
+    private const int AppEntryMinSize = 284;
 
     private const int OsdLegacyOffset = 0;
     private const int OsdLegacySize = 256;
@@ -376,6 +386,82 @@ public sealed class RtssSharedMemoryClient : IDisposable
         }
     }
 
+    public (int Fps, double FrameTimeMs) TryReadGameFps(int targetPid = 0)
+    {
+        lock (_sync)
+        {
+            try
+            {
+                using var mmf = MemoryMappedFile.OpenExisting(SharedMemoryName, MemoryMappedFileRights.Read);
+                using var view = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+                if (view.Capacity < 40 ||
+                    view.ReadUInt32(OffsetSignature) != RtssSignature ||
+                    view.ReadUInt32(OffsetVersion) < RtssVersion20)
+                {
+                    return (0, 0);
+                }
+
+                uint appEntrySize = view.ReadUInt32(OffsetAppEntrySize);
+                uint appArrOffset = view.ReadUInt32(OffsetAppArrOffset);
+                uint appArrSize = view.ReadUInt32(OffsetAppArrSize);
+                if (appEntrySize < AppEntryMinSize || appArrOffset < 36 || appArrSize == 0)
+                {
+                    return (0, 0);
+                }
+
+                uint count = Math.Min(appArrSize, 256u);
+                if ((long)appArrOffset + (long)count * appEntrySize > view.Capacity)
+                {
+                    return (0, 0);
+                }
+
+                uint nowTicks = unchecked((uint)Environment.TickCount);
+                int bestFps = 0;
+                double bestFtMs = 0;
+                uint bestAge = uint.MaxValue;
+
+                for (uint i = 0; i < count; i++)
+                {
+                    long pos = appArrOffset + (long)i * appEntrySize;
+                    uint pid = view.ReadUInt32(pos + AppEntryPidOffset);
+                    if (pid == 0) continue;
+
+                    uint t0 = view.ReadUInt32(pos + AppEntryTime0Offset);
+                    uint t1 = view.ReadUInt32(pos + AppEntryTime1Offset);
+                    uint frames = view.ReadUInt32(pos + AppEntryFramesOffset);
+                    uint ftUs = view.ReadUInt32(pos + AppEntryFrameTimeOffset);
+
+                    uint age = unchecked(nowTicks - t1);
+                    if (age > 2500u || frames == 0 || t1 == t0) continue;
+
+                    uint dt = unchecked(t1 - t0);
+                    double fpsRaw = dt > 0 ? (frames * 1000.0 / dt) : 0;
+                    int fps = (int)Math.Round(fpsRaw);
+                    if (fps <= 0 || fps > 1000) continue;
+
+                    double ftMs = ftUs > 0 ? Math.Round(ftUs / 1000.0, 1) : Math.Round(1000.0 / fps, 1);
+                    if (targetPid > 0 && pid == (uint)targetPid)
+                    {
+                        return (fps, ftMs);
+                    }
+
+                    if (age < bestAge)
+                    {
+                        bestAge = age;
+                        bestFps = fps;
+                        bestFtMs = ftMs;
+                    }
+                }
+
+                return (bestFps, bestFtMs);
+            }
+            catch
+            {
+                return (0, 0);
+            }
+        }
+    }
+
     public bool UpdateOsd(string text, byte[]? embeddedObjectBuffer = null)
     {
         if (string.IsNullOrEmpty(text))
@@ -543,7 +629,7 @@ public sealed class RtssSharedMemoryClient : IDisposable
     public bool SetGlobalFramerateLimit(int limitFps, out string error)
     {
         error = string.Empty;
-        int clamped = limitFps <= 0 ? 0 : Math.Clamp(limitFps, 15, 300);
+        int clamped = limitFps <= 0 ? 0 : Math.Clamp(limitFps, 15, 500);
 
         lock (_sync)
         {
@@ -597,7 +683,7 @@ public sealed class RtssSharedMemoryClient : IDisposable
             if (_fnGetProfileProperty!("FramerateLimit", buf, sizeof(int)))
             {
                 int val = Marshal.ReadInt32(buf);
-                limitFps = val <= 0 ? 0 : Math.Clamp(val, 15, 300);
+                limitFps = val <= 0 ? 0 : Math.Clamp(val, 15, 500);
                 return true;
             }
             return false;

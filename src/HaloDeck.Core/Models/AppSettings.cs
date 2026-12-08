@@ -211,6 +211,19 @@ public sealed class AppSettings
     public HotkeyBinding InsertHotkey { get; set; } = new() { Modifiers = 0x0001 | 0x0002, VirtualKey = 0x49, DisplayText = "Ctrl + Alt + I" };
     public HotkeyBinding ConsoleHotkey { get; set; } = new() { Modifiers = 0x0002 | 0x0004, VirtualKey = 0x4F, DisplayText = "Ctrl + Shift + O" };
     public HotkeyBinding OsdHotkey { get; set; } = new() { Modifiers = 0x0001 | 0x0002, VirtualKey = 0x4D, DisplayText = "Ctrl + Alt + M" };
+    public HotkeyBinding GameFridgeHotkey { get; set; } = new() { Modifiers = 0x0001 | 0x0002, VirtualKey = 0x46, DisplayText = "Ctrl + Alt + F" };
+
+    // 3-Tier Adaptive Experience Mode: "auto" | "desktop" | "coexist" | "full"
+    // - auto: GPD Win 5 -> full; ROG Ally/Legion Go/other handheld -> coexist; Desktop/Laptop -> desktop
+    public string AppExperienceMode { get; set; } = "auto";
+    // Enable convenient desktop global hotkeys (Alt+X for 440px QAM sidebar & Ctrl+Alt+F for Game Fridge Pro)
+    public bool EnableGameFridgeHotkey { get; set; } = true;
+
+    // Universal Battery Health & Smart Charging Care (Scheme 1 — zero-risk across all handhelds & laptops)
+    public bool BatteryChargeReminderEnabled { get; set; } = false;
+    public int BatteryChargeReminderPercent { get; set; } = 80;
+    public bool BatteryPlayProtectEnabled { get; set; } = false;
+    public int BatteryPlayProtectMaxTempC { get; set; } = 82;
 
     public bool InterceptPhysicalOskButton { get; set; } = true;
     // Short-press of GPD Win 5 physical GPD Tool / gamepad-mouse toggle key emits VK_F13 (0x7C).

@@ -123,6 +123,20 @@ public sealed class ComponentManager
             .FirstOrDefault();
     }
 
+    public string? ResolveNukemDlssgBinaryPath()
+    {
+        var info = _components[ComponentSlot.NukemDlssgToFsr3];
+        if (!info.IsInstalled || string.IsNullOrWhiteSpace(info.InstalledDirectory) || !Directory.Exists(info.InstalledDirectory))
+        {
+            return null;
+        }
+
+        return Directory.EnumerateFiles(info.InstalledDirectory, "*.dll", SearchOption.AllDirectories)
+            .OrderByDescending(f => Path.GetFileName(f).Equals("dlssg_to_fsr3_amd_is_better.dll", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(f => Path.GetFileName(f).Contains("dlssg_to_fsr3", StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault();
+    }
+
     public Task<IReadOnlyList<ComponentInfo>> RefreshCatalogAsync(CancellationToken ct = default)
         => RefreshCatalogAsync(mirrorPrefix: null, ct);
 
@@ -159,6 +173,12 @@ public sealed class ComponentManager
         CancellationToken ct = default)
     {
         var info = _components[slot];
+        if (string.IsNullOrWhiteSpace(info.RepoSlug))
+        {
+            throw new InvalidOperationException(
+                $"{info.DisplayName} 官方仅在外部发布页（{info.HomepageUrl}）提供编译包。请先前往该页面下载压缩包或 DLL，然后点击「导入离线包」即可一键纳管。");
+        }
+
         if (info.LatestAsset is null)
         {
             TryAttachOptionalGitHubToken();
@@ -330,6 +350,11 @@ public sealed class ComponentManager
 
     private async Task FetchLatestReleaseAsync(ComponentInfo info, string? mirrorPrefix, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(info.RepoSlug))
+        {
+            return;
+        }
+
         // Try GitHub REST API first (/releases/latest then /releases?per_page=5).
         // If rate-limited (HTTP 403) or unavailable, fall back to zero-rate-limit Atom + expanded_assets discovery.
         JsonElement? selectedRelease = null;
@@ -777,6 +802,16 @@ public sealed class ComponentManager
             License = "MIT",
             HomepageUrl = "https://github.com/dashdogy/MFG-Unlocker",
             Description = "MIT 开源插件（github.com/dashdogy/MFG-Unlocker），解除 AMD/NVIDIA 上 Intel XeFG 2X 限制以解锁 3X/4X 多帧生成与 DMFG（单机游戏专用，按需自动部署为 .asi 插件）。"
+        },
+        [ComponentSlot.NukemDlssgToFsr3] = new ComponentInfo
+        {
+            Slot = ComponentSlot.NukemDlssgToFsr3,
+            DisplayName = "Nukem9 dlssg-to-fsr3 (RTX 20/30 专用插帧桥接)",
+            RepoSlug = string.Empty,
+            Author = "Nukem9",
+            License = "GPL-3.0",
+            HomepageUrl = "https://www.nexusmods.com/site/mods/738",
+            Description = "供 RTX 20/30 系在原生 DLSS-G 游戏中桥接 FSR 3 帧生成（需从 NexusMods 下载后点击「导入离线包」导入 .zip 或 dlssg_to_fsr3_amd_is_better.dll）。若想零配置开箱即用，推荐使用内置的「DLSS + XeFG」或「DLSS + OptiFG」预设。"
         }
     };
 

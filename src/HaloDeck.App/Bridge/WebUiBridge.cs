@@ -46,6 +46,8 @@ public sealed class WebUiBridge : IDisposable
     private readonly SystemControlService _systemControl;
     private readonly GpdControllerService _gpdController = new();
     private readonly HandheldToolboxService _toolbox = new();
+    private volatile GameCompatibilityCatalog _compatCatalog = GameCompatibilityCatalog.LoadWithWikiCache();
+    private readonly SemaphoreSlim _compatSyncGate = new(1, 1);
     private readonly GameXInputIsolator _xinputIsolator = new();
     private readonly RtssSharedMemoryClient _rtssClient = new();
     private readonly GyroMotionService _gyroService;
@@ -88,6 +90,8 @@ public sealed class WebUiBridge : IDisposable
     private readonly SemaphoreSlim _brightFastGate = new(1, 1);
     private readonly SemaphoreSlim _volFastGate = new(1, 1);
     private readonly TdpLockReconciler _tdpReconciler = new();
+    private readonly BatteryCareEvaluator _batteryCare = new();
+    private readonly object _batteryCareLock = new();
     private bool _wasHardwareServiceReady;
     private DateTime _lastPollTickUtc = DateTime.MinValue;
     private readonly object _saveLock = new();
@@ -109,6 +113,24 @@ public sealed class WebUiBridge : IDisposable
     public event Action? OverlayHudUpdated;
     public event Action<string>? LanguageChanged;
     public event Action<WindowBackdropMode, bool>? WindowBackdropChanged;
+    public event Action<string>? WindowTitleChanged;
+    public event Action<string, string>? BatteryCareNotificationRequested;
+
+    public bool AllowUnsupportedFullModeForVerify { get; set; }
+
+    public string ResolveMainWindowTitle()
+    {
+        var profile = DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState());
+        return profile.ExperienceMode switch
+        {
+            AppExperienceMode.DesktopCompanion => $"HaloDeck · {profile.DisplayModel} 桌面模式",
+            AppExperienceMode.HandheldCoexist => $"HaloDeck · {profile.DisplayModel} 通用掌机",
+            _ => "HaloDeck · GPD 掌机中控"
+        };
+    }
+
+    public bool ShouldManageTdpAndFan =>
+        DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState()).ShouldManageTdpAndFan;
 
     public WindowBackdropMode CurrentWindowBackdrop =>
         UiThemeCatalog.ResolveBackdropMode(_settings.UiTheme, _pluginStore.GetActiveThemeOverride()?.Variables);
@@ -319,6 +341,7 @@ public sealed class WebUiBridge : IDisposable
         }
         _toolbox.Dispose();
         _systemControl.Dispose();
+        _libraryService.ArtworkScraper.Dispose();
     }
 
     public async Task InitializeAsync()
@@ -337,6 +360,32 @@ public sealed class WebUiBridge : IDisposable
         _ = RefreshComponentsCatalogSilentAsync();
         _ = SyncBackButtonHardwareSilentAsync();
         _ = CheckAppUpdateSilentOnStartupAsync();
+        if (!IsVerifyOrCaptureCliRun)
+        {
+            _ = BackfillMissingCustomCoversSilentAsync();
+        }
+        if (!IsVerifyOrCaptureCliRun && _compatCatalog.WikiCount == 0)
+        {
+            _ = SyncCompatCatalogSilentAsync();
+        }
+    }
+
+    private async Task SyncCompatCatalogSilentAsync()
+    {
+        try
+        {
+            var res = await GameCompatibilityCatalog.SyncOfficialWikiAsync(
+                mirrorPrefix: _settings.PluginDownloadMirrorPrefix).ConfigureAwait(false);
+            if (res.Ok && res.Catalog is not null)
+            {
+                _compatCatalog = res.Catalog;
+                BroadcastStateSnapshot();
+            }
+        }
+        catch
+        {
+            // Ignore silent background Wiki sync errors
+        }
     }
 
     private static string CurrentAppVersion
@@ -396,27 +445,35 @@ public sealed class WebUiBridge : IDisposable
     private void SyncInputHubWithGpdConfig(GpdControllerConfig cfg)
     {
         var assigned = CollectAssignedBackButtonFnCodes(cfg);
-        _inputHub.UpdateAssignedBackButtonFnCodes(assigned);
-        var (suppressF14, suppressF15) = GpdV2PacketCodec.ComputeGhostPaddleSuppression(cfg);
+        var (suppressF14, suppressF15, reqF15ForF14, reqF14ForF15) = GpdV2PacketCodec.ComputeGhostPaddlePolicy(cfg);
         // If user explicitly turned on EnableBackButtonHotkeys with no F-key assigned, don't block F14/F15.
         bool manualRawFallback = _settings.EnableBackButtonHotkeys && assigned.Count == 0;
         _inputHub.UpdateFirmwareGhostKeySuppression(
             suppressF14 && !manualRawFallback,
-            suppressF15 && !manualRawFallback);
+            suppressF15 && !manualRawFallback,
+            requireCompanionF15ForF14: reqF15ForF14 && !manualRawFallback,
+            requireCompanionF14ForF15: reqF14ForF15 && !manualRawFallback);
+        _inputHub.UpdateAssignedBackButtonFnCodes(assigned);
     }
 
-    public async Task AttachWebViewAsync(WebView2 webView, string mode)
+    public async Task AttachWebViewAsync(
+        WebView2 webView,
+        string mode,
+        Action<bool>? onProcessFailed = null,
+        Action? onNavigationCompleted = null)
     {
-        if (webView.CoreWebView2 is null)
+        bool newlyAttached = webView.CoreWebView2 is null;
+        if (newlyAttached)
         {
-            var userDataFolder = Path.Combine(
-                HaloDeckPaths.ResolveAppDataRoot(),
-                "WebView2");
+            var userDataFolder = IsVerifyOrCaptureCliRun
+                ? Path.Combine(Path.GetTempPath(), $"HaloDeck_Verify_WV2_{Environment.ProcessId}")
+                : Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "WebView2");
             Directory.CreateDirectory(userDataFolder);
 
-            _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, userDataFolder);
-            var env = await _sharedEnvTask;
-            await webView.EnsureCoreWebView2Async(env);
+            // Disable GPU shader disk cache to avoid corrupt/raced shader cache black tiles on cold Windows autostart.
+            // If an existing msedgewebview2 process still holds userDataFolder with different options (0x800700AA ERROR_BUSY),
+            // gracefully fall back to default options (or an alternate folder) so QAM never fails to render.
+            await EnsureWebViewWithFallbackAsync(webView, userDataFolder);
         }
 
         var core = webView.CoreWebView2!;
@@ -430,6 +487,13 @@ public sealed class WebUiBridge : IDisposable
         core.SetVirtualHostNameToFolderMapping(
             PluginStoreService.PluginVirtualHost,
             _pluginStore.PluginsRoot,
+            CoreWebView2HostResourceAccessKind.Allow);
+
+        var coversCacheDir = Path.Combine(HaloDeckPaths.ResolveAppDataRoot(), "GameCovers");
+        Directory.CreateDirectory(coversCacheDir);
+        core.SetVirtualHostNameToFolderMapping(
+            "covers.halodeck.local",
+            coversCacheDir,
             CoreWebView2HostResourceAccessKind.Allow);
 
         var steamLibraryCache = SteamLibraryScanner.ResolveSteamLibraryCacheDir();
@@ -453,12 +517,112 @@ public sealed class WebUiBridge : IDisposable
             }
         }
 
-        core.WebMessageReceived += async (_, args) =>
+        if (newlyAttached)
         {
-            await HandleWebMessageAsync(webView, args.WebMessageAsJson);
-        };
+            core.WebMessageReceived += async (_, args) =>
+            {
+                await HandleWebMessageAsync(webView, args.WebMessageAsJson);
+            };
+
+            int coldNavRetries = 0;
+            core.NavigationCompleted += (_, args) =>
+            {
+                if (!args.IsSuccess && coldNavRetries < 2)
+                {
+                    coldNavRetries++;
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(350).ConfigureAwait(false);
+                        try
+                        {
+                            await _dispatcher.InvokeAsync(() =>
+                            {
+                                webView.CoreWebView2?.Navigate($"https://app.halodeck.local/index.html?mode={mode}");
+                            });
+                        }
+                        catch { }
+                    });
+                    return;
+                }
+
+                if (args.IsSuccess)
+                {
+                    coldNavRetries = 0;
+                    onNavigationCompleted?.Invoke();
+                }
+            };
+
+            core.ProcessFailed += (_, args) =>
+            {
+                bool browserExited = args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
+                if (browserExited)
+                {
+                    _sharedEnvTask = null;
+                }
+
+                if (browserExited ||
+                    args.ProcessFailedKind is CoreWebView2ProcessFailedKind.GpuProcessExited
+                        or CoreWebView2ProcessFailedKind.RenderProcessExited
+                        or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                {
+                    onProcessFailed?.Invoke(browserExited);
+                }
+            };
+        }
 
         core.Navigate($"https://app.halodeck.local/index.html?mode={mode}");
+    }
+
+    private async Task EnsureWebViewWithFallbackAsync(WebView2 webView, string userDataFolder)
+    {
+        const int HrErrorBusy = unchecked((int)0x800700AA);
+
+        var envOptions = new CoreWebView2EnvironmentOptions("--disable-gpu-shader-disk-cache");
+        var envTask = _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, userDataFolder, envOptions);
+        try
+        {
+            var env = await envTask;
+            await webView.EnsureCoreWebView2Async(env);
+            return;
+        }
+        catch (COMException comEx) when (comEx.ErrorCode == HrErrorBusy)
+        {
+            if (ReferenceEquals(_sharedEnvTask, envTask))
+            {
+                _sharedEnvTask = null;
+            }
+        }
+        catch
+        {
+            if (ReferenceEquals(_sharedEnvTask, envTask))
+            {
+                _sharedEnvTask = null;
+            }
+            throw;
+        }
+
+        // Fallback 1: attach using default environment options (compatible with existing WebView2 browser process on same UDF)
+        var defaultEnvTask = _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, userDataFolder);
+        try
+        {
+            var env = await defaultEnvTask;
+            await webView.EnsureCoreWebView2Async(env);
+            return;
+        }
+        catch (COMException comEx) when (comEx.ErrorCode == HrErrorBusy)
+        {
+            if (ReferenceEquals(_sharedEnvTask, defaultEnvTask))
+            {
+                _sharedEnvTask = null;
+            }
+        }
+
+        // Fallback 2: isolated recovery UDF so a stuck legacy process lock never leaves QAM blank
+        string recoveryFolder = userDataFolder + "_recovery";
+        Directory.CreateDirectory(recoveryFolder);
+        var recEnvTask = _sharedEnvTask ??= CoreWebView2Environment.CreateAsync(null, recoveryFolder, envOptions);
+        var recEnv = await recEnvTask;
+        await webView.EnsureCoreWebView2Async(recEnv);
     }
 
     private GameEntry? ResolveInspectGame()
@@ -528,10 +692,13 @@ public sealed class WebUiBridge : IDisposable
             allowWifiHardwareQuery: uiVisible);
         _latestSystemState = sys;
 
-        // Fan heartbeat when daemon is online:
+        var currentProfile = DetectCurrentDeviceProfile(sys);
+        bool manageTdpAndFan = currentProfile.ShouldManageTdpAndFan;
+
+        // Fan heartbeat when daemon is online AND device mode allows TDP/EC management:
         // - Curve mode: push temperature every >=3.5s or >=2°C delta
         // - Manual mode: sync on startup/mode drift (e.g. after app restart) and refresh temp every >=5s so thermal floor never stays stale
-        if (sys.HardwareService.ServiceRunning && sys.HardwareService.EcReady)
+        if (manageTdpAndFan && sys.HardwareService.ServiceRunning && sys.HardwareService.EcReady)
         {
             int peakTemp = Math.Max(sys.GpuTempC, sys.CpuTempC);
             if (_settings.FanMode is "curve" or "silent" or "balanced")
@@ -564,10 +731,10 @@ public sealed class WebUiBridge : IDisposable
         }
 
         // Handle per-game performance profile & AC/Battery power linkage transitions
-        ApplyDynamicPowerAutomation(sys, updatedRunning);
+        ApplyDynamicPowerAutomation(sys, updatedRunning, manageTdpAndFan);
 
         // Ensure hardware SMU TDP lock stays active on startup, after sleep/hibernate resume, and on SMU drift
-        if (!IsVerifyOrCaptureCliRun)
+        if (!IsVerifyOrCaptureCliRun && manageTdpAndFan)
         {
             ReconcileHardwareTdpLock(sys, updatedRunning, nowUtc);
         }
@@ -631,6 +798,50 @@ public sealed class WebUiBridge : IDisposable
         });
     }
 
+    public void TriggerGameFridgeShortcut()
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var frozen = _toolbox.GetFrozenGames();
+                int pid;
+                string? gameName;
+                bool hasAntiCheat;
+
+                if (frozen.Count > 0)
+                {
+                    pid = frozen[0].Pid;
+                    gameName = frozen[0].GameName;
+                    hasAntiCheat = false;
+                }
+                else if (_runningGame is { IsCurrentlyRunning: true, RunningPid: > 0 and var runPid })
+                {
+                    pid = runPid;
+                    gameName = _runningGame.Title;
+                    hasAntiCheat = _runningGame.AntiCheat?.RiskLevel == AntiCheatRiskLevel.HighRisk;
+                }
+                else
+                {
+                    BroadcastEvent("toast", new
+                    {
+                        kind = "info",
+                        message = "游戏冰箱：当前未检测到运行中的单机游戏，也无已冻结游戏。"
+                    });
+                    return;
+                }
+
+                string msg = _toolbox.ExecuteAction("toggle_fridge", pid, gameName, hasAntiCheat);
+                BroadcastStateSnapshot();
+                BroadcastEvent("toast", new { kind = "success", message = msg });
+            }
+            catch (Exception ex)
+            {
+                BroadcastEvent("toast", new { kind = "error", message = ex.Message });
+            }
+        });
+    }
+
     public void ToggleGamepadMouseMode()
     {
         _settings.GamepadMouseModeEnabled = !_settings.GamepadMouseModeEnabled;
@@ -646,7 +857,7 @@ public sealed class WebUiBridge : IDisposable
         });
     }
 
-    private void ApplyDynamicPowerAutomation(SystemControlState sys, GameEntry? running)
+    private void ApplyDynamicPowerAutomation(SystemControlState sys, GameEntry? running, bool manageTdpAndFan)
     {
         string? runningId = running is { IsCurrentlyRunning: true } ? running.Id : null;
 
@@ -669,7 +880,7 @@ public sealed class WebUiBridge : IDisposable
                 int fallbackWatts = _settings.PowerLinkageEnabled
                     ? (sys.IsAcOnline ? _settings.AcTdpWatts : _settings.BatteryTdpWatts)
                     : _settings.CurrentTdpWatts;
-                if (sys.HardwareService.ServiceRunning)
+                if (manageTdpAndFan && sys.HardwareService.ServiceRunning)
                 {
                     var fallbackTarget = TdpLockPolicy.ComputeStageLimits(
                         fallbackWatts,
@@ -703,7 +914,7 @@ public sealed class WebUiBridge : IDisposable
                 {
                     try { _systemControl.SetRefreshRate(prof.RefreshRateHz, false); } catch { }
                 }
-                if (sys.HardwareService.ServiceRunning && prof.TdpWatts is >= 8 and <= 120)
+                if (manageTdpAndFan && sys.HardwareService.ServiceRunning && prof.TdpWatts is >= 8 and <= 120)
                 {
                     var profTarget = TdpLockPolicy.ComputeStageLimits(
                         prof.TdpWatts,
@@ -723,10 +934,11 @@ public sealed class WebUiBridge : IDisposable
                 SyncGyroEffectiveProfile(running);
                 string hzTag = prof.RefreshRateHz == -1 ? " · 动态Hz" : (prof.RefreshRateHz > 0 ? $" · {prof.RefreshRateHz}Hz" : "");
                 string gyroTag = string.IsNullOrEmpty(prof.GyroModeOverride) ? "" : $" · 陀螺仪:{prof.GyroModeOverride}";
+                string tdpTag = manageTdpAndFan ? $"{prof.TdpWatts}W" : "已同步";
                 BroadcastEvent("toast", new
                 {
                     kind = "info",
-                    message = $"已应用《{running!.Title}》专属档：{prof.TdpWatts}W{hzTag}{gyroTag}"
+                    message = $"已应用《{running!.Title}》专属档：{tdpTag}{hzTag}{gyroTag}"
                 });
             }
             else
@@ -734,6 +946,11 @@ public sealed class WebUiBridge : IDisposable
                 _appliedProfileGameId = runningId;
                 SyncGyroEffectiveProfile(running);
             }
+        }
+
+        if (!manageTdpAndFan)
+        {
+            return;
         }
 
         // 2. AC/Battery Power Linkage when not overridden by an active per-game TDP profile.
@@ -853,6 +1070,80 @@ public sealed class WebUiBridge : IDisposable
                     _settingsStore.Save(_settings);
                 }
             }
+        }
+
+        // 3. Universal Battery Care & Smart Charging evaluation (target reminder + plugged-in play protect)
+        EvaluateBatteryCareTick(sys);
+    }
+
+    private void EvaluateBatteryCareTick(SystemControlState sys)
+    {
+        if (!sys.HasBattery) return;
+
+        var profile = DetectCurrentDeviceProfile(sys);
+        BatteryCareTickResult result;
+        lock (_batteryCareLock)
+        {
+            result = _batteryCare.EvaluateTick(new BatteryCareTickInput(
+                HasBattery: sys.HasBattery,
+                IsAcOnline: sys.IsAcOnline,
+                IsCharging: sys.IsCharging,
+                IsBatteryDischarging: sys.IsBatteryDischarging,
+                IsBypassPower: sys.IsBypassPower,
+                PowerRuntimeMode: sys.PowerRuntimeMode,
+                BatteryPercent: sys.BatteryPercent,
+                BatteryDesignWh: sys.BatteryDesignWh,
+                BatteryFullWh: sys.BatteryFullWh,
+                ChargeWatts: sys.IsCharging ? (sys.BatteryPowerWatts ?? 0) : 0,
+                DischargeWatts: sys.BatteryDischargeWatts,
+                ChargeEtaMinutes: sys.ChargeEtaMinutes,
+                BatteryEtaMinutes: sys.BatteryEtaMinutes,
+                CpuTempC: sys.CpuTempC,
+                GpuTempC: sys.GpuTempC,
+                ReminderEnabled: _settings.BatteryChargeReminderEnabled,
+                ReminderPercent: _settings.BatteryChargeReminderPercent,
+                PlayProtectEnabled: _settings.BatteryPlayProtectEnabled,
+                PlayProtectMaxTempC: _settings.BatteryPlayProtectMaxTempC,
+                CanManageTdp: profile.ShouldManageTdpAndFan && sys.HardwareService.ServiceRunning && sys.HardwareService.SmuReady,
+                CurrentTdpWatts: _settings.CurrentTdpWatts));
+        }
+
+        if (result.ShouldTriggerChargeReminder && !string.IsNullOrWhiteSpace(result.ChargeReminderMessage))
+        {
+            BroadcastEvent("toast", new { kind = "success", message = result.ChargeReminderMessage });
+            BatteryCareNotificationRequested?.Invoke("HaloDeck 电池养护提醒", result.ChargeReminderMessage);
+        }
+
+        if (result.PlayProtectTransition != BatteryPlayProtectTransition.None)
+        {
+            if (result.RecommendedTdpWatts.HasValue && profile.ShouldManageTdpAndFan)
+            {
+                int nextW = Math.Clamp(result.RecommendedTdpWatts.Value, 8, 120);
+                _settings.CurrentTdpWatts = nextW;
+                _settingsStore.Save(_settings);
+                if (sys.HardwareService.ServiceRunning)
+                {
+                    var target = TdpLockPolicy.ComputeStageLimits(
+                        nextW,
+                        _settings.FlatPowerLock,
+                        _settings.UnlockThreeStagePower,
+                        _settings.SlowPptWatts,
+                        _settings.FastPptWatts);
+                    var (ok, _, _) = _systemControl.HardwareClient.SetTdp(target.StapmWatts, target.SlowWatts, target.FastWatts);
+                    if (ok)
+                    {
+                        _tdpReconciler.RecordApplied(DateTime.UtcNow, target);
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.PlayProtectMessage))
+            {
+                string kind = result.PlayProtectTransition == BatteryPlayProtectTransition.Recovered ? "info" : "warn";
+                BroadcastEvent("toast", new { kind, message = result.PlayProtectMessage });
+                BatteryCareNotificationRequested?.Invoke("HaloDeck 护电池联动", result.PlayProtectMessage);
+            }
+            BroadcastStateSnapshot();
         }
     }
 
@@ -1054,6 +1345,9 @@ public sealed class WebUiBridge : IDisposable
                 "addCustomGameByBrowse" => await AddCustomGameByBrowseAsync(payload),
                 "addCustomGamePath" => AddCustomGamePath(payload),
                 "removeCustomGame" => RemoveCustomGame(payload),
+                "scrapeGameCover" => await ScrapeGameCoverAsync(payload),
+                "pickGameCoverFile" => await PickGameCoverFileAsync(payload),
+                "renameCustomGame" => await RenameCustomGameAsync(payload),
                 "readGameConfigAndLog" => ReadGameConfigAndLog(payload),
                 "refreshComponents" => await _componentManager.RefreshCatalogAsync(_settings.PluginDownloadMirrorPrefix),
                 "installComponent" => await InstallComponentAsync(payload),
@@ -1120,6 +1414,19 @@ public sealed class WebUiBridge : IDisposable
                 "setUiTheme" => SetUiTheme(payload),
                 "setUiLayout" => SetUiLayout(payload),
                 "setUiLanguage" => SetUiLanguage(payload),
+                "setAppExperienceMode" => SetAppExperienceMode(payload),
+                "setEnableGameFridgeHotkey" => SetEnableGameFridgeHotkey(payload),
+                "applyGameCompatPreset" => ApplyGameCompatPreset(payload),
+                "applyGameCompatById" => ApplyGameCompatById(payload),
+                "getCompatCatalog" => GetCompatCatalog(),
+                "syncCompatCatalog" => await SyncCompatCatalogAsync().ConfigureAwait(false),
+                "getAudioSessions" => await GetAudioSessionsAsync(),
+                "setAudioSessionVolume" => await SetAudioSessionVolumeAsync(payload),
+                "setAudioSessionMute" => await SetAudioSessionMuteAsync(payload),
+                "setPowerButtonHibernate" => SetPowerButtonHibernate(payload),
+                "setStandbyNetworkEnabled" => SetStandbyNetworkEnabled(payload),
+            "setBatteryCareSettings" => SetBatteryCareSettings(payload),
+            "rebootToBiosForChargeLimit" => RebootToBiosForChargeLimit(payload),
                 "startWindowDrag" => InvokeUiAction(() => RequestStartWindowDrag?.Invoke()),
                 "openPawnIoDownload" => OpenPawnIoDownloadPage(),
                 "relaunchAsAdmin" => RelaunchAsAdmin(payload),
@@ -1174,7 +1481,33 @@ public sealed class WebUiBridge : IDisposable
             baseboardProduct: _systemControl.DmiBaseboardProduct,
             gpuName: string.IsNullOrWhiteSpace(sysState.GpuName) ? _systemControl.GpuAdapterName : sysState.GpuName,
             gpdV2Connected: _gpdController.CachedConfig?.Connected ?? false,
-            ecReady: sysState.HardwareService.EcReady);
+            ecReady: sysState.HardwareService.EcReady,
+            hasBattery: sysState.HasBattery,
+            primaryGpu: _systemControl.PrimaryGpu,
+            preferredExperienceMode: _settings.AppExperienceMode,
+            allowUnsupportedFullOverride: AllowUnsupportedFullModeForVerify);
+    }
+
+    private Dictionary<string, GameCompatPresetEntry> BuildGameCompatMap()
+    {
+        var map = new Dictionary<string, GameCompatPresetEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var game in _cachedGames)
+        {
+            var matched = _compatCatalog.Match(game);
+            if (matched is not null)
+            {
+                map[game.Id] = matched;
+            }
+        }
+        if (_runningGame is not null && !map.ContainsKey(_runningGame.Id))
+        {
+            var matched = _compatCatalog.Match(_runningGame);
+            if (matched is not null)
+            {
+                map[_runningGame.Id] = matched;
+            }
+        }
+        return map;
     }
 
     private object BuildSnapshot()
@@ -1183,12 +1516,36 @@ public sealed class WebUiBridge : IDisposable
         var sysState = EnrichSystemState(_systemControl.GetState(targetPid: ResolveTargetRenderPid()));
         _latestSystemState = sysState;
         var profile = DetectCurrentDeviceProfile(sysState);
+        var primaryGpu = _systemControl.PrimaryGpu;
+        var (powerButtonAction, standbyNetEnabled) = _systemControl.GetPowerStandbyQuickSettings();
+        string shortCpu = DeviceProfileDetector.ExtractShortCpuName(sysState.CpuName);
+        string ramSummary = !string.IsNullOrWhiteSpace(sysState.RamSummary)
+            ? sysState.RamSummary
+            : (sysState.TotalRamGb > 0 ? $"{Math.Round(sysState.TotalRamGb)}GB RAM" : string.Empty);
+        int vramGb = (int)Math.Round(Math.Max(0, profile.DedicatedVramMb) / 1024.0);
+        string gpuWithVram = vramGb > 0 ? $"{profile.ShortGpuName} {vramGb}GB" : profile.ShortGpuName;
+        string desktopSpecSummary = string.IsNullOrEmpty(ramSummary)
+            ? $"{gpuWithVram} · {shortCpu}"
+            : $"{gpuWithVram} · {shortCpu} · {ramSummary}";
         return new
         {
             runningGame = _runningGame,
             activeInspectGame = activeGame,
             games = _cachedGames,
-            presets = PresetCatalog.GetPresets(),
+            presets = PresetCatalog.GetPresetsForGpu(primaryGpu),
+            defaultPresetId = PresetCatalog.GetDefaultPresetIdForGpu(primaryGpu),
+            gameCompatMap = BuildGameCompatMap(),
+            compatCatalogCount = _compatCatalog.Count,
+            compatCuratedCount = _compatCatalog.CuratedCount,
+            compatWikiCount = _compatCatalog.WikiCount,
+            compatCatalogUpdatedAt = _compatCatalog.LastSyncedAt,
+            gpuProfile = primaryGpu,
+            powerStandbySettings = new
+            {
+                powerButtonAction,
+                standbyNetworkEnabled = standbyNetEnabled
+            },
+            batteryCare = BuildBatteryCareSnapshot(sysState, profile),
             components = _componentManager.GetComponents(),
             customExtensions = _componentManager.GetCustomExtensions(_settings.DisabledCustomDlls),
             settings = _settings,
@@ -1198,7 +1555,7 @@ public sealed class WebUiBridge : IDisposable
             userDataDirectory = HaloDeckPaths.ResolveAppDataRoot(),
             logDirectory = HaloDeckPaths.ResolveLogsDirectory(),
             componentsDirectory = _componentManager.ComponentsRoot,
-            dedicatedVramMb = DxgiVramDetector.TryDetectDedicatedVramMb(),
+            dedicatedVramMb = primaryGpu?.DedicatedVramMb ?? DxgiVramDetector.TryDetectDedicatedVramMb(),
             proxyOptions = InjectionEngine.SupportedProxyNames,
             connectedControllers = _inputHub.ConnectedControllerCount,
             isElevated = Win32Interop.IsCurrentProcessElevated(),
@@ -1225,13 +1582,30 @@ public sealed class WebUiBridge : IDisposable
                 dmiProductName = profile.DmiProductName,
                 gpuName = profile.FullGpuName,
                 isGpdWin5 = profile.IsGpdWin5,
+                isHandheld = profile.IsHandheld,
+                isDesktopOrLaptop = profile.IsDesktopOrLaptop,
+                supportsFullHardwareControl = profile.SupportsFullHardwareControl,
+                shouldManageTdpAndFan = profile.ShouldManageTdpAndFan,
+                experienceMode = profile.ExperienceMode.ToString(),
+                experienceModeKey = profile.ExperienceModeKey,
+                experienceModeLabel = profile.ExperienceModeLabel,
+                gpuVendor = profile.GpuVendor.ToString(),
+                gpuTier = profile.GpuTier.ToString(),
+                gpuTierLabel = profile.GpuTierLabel,
+                dedicatedVramMb = profile.DedicatedVramMb,
+                shortCpuName = shortCpu,
+                fullCpuName = sysState.CpuName,
+                ramSummary = ramSummary,
+                desktopSpecSummary = desktopSpecSummary,
                 supportsGpdBackKeys = profile.SupportsGpdBackKeys,
                 supportsEcFan = profile.SupportsEcFan,
                 compatModeLabel = profile.CompatModeLabel,
-                recommendedArch = profile.IsGpdWin5 ? "AMD Strix Halo · RDNA 3.5" : $"AMD · {profile.ShortGpuName}",
+                recommendedArch = profile.IsGpdWin5 ? "AMD Strix Halo · RDNA 3.5" : profile.GpuTierLabel,
                 menuKeyHint = profile.SupportsGpdBackKeys
                     ? "L4/R4 可写 F13(侧栏) / F14(OSD) / Insert(插件)"
-                    : "可在「手柄与按键」一键学习本机侧栏快捷键"
+                    : (profile.IsDesktopOrLaptop
+                        ? "默认 Ctrl+Alt+O 呼出侧栏 · Ctrl+Alt+F 游戏冰箱"
+                        : "可在「手柄与按键」一键学习本机侧栏快捷键")
             }
         };
     }
@@ -1493,7 +1867,9 @@ public sealed class WebUiBridge : IDisposable
         }
 
         var entry = _libraryService.AddCustomGame(selectedPath);
+        _selectedInspectGameId = entry.Id;
         await ScanGamesAsync().ConfigureAwait(false);
+        _ = ScrapeAndApplyArtworkBackgroundAsync(entry, notifyToast: true);
         return entry;
     }
 
@@ -1502,8 +1878,10 @@ public sealed class WebUiBridge : IDisposable
         var path = payload.GetProperty("path").GetString() ?? "";
         var title = payload.TryGetProperty("title", out var t) ? t.GetString() : null;
         var entry = _libraryService.AddCustomGame(path, title);
+        _selectedInspectGameId = entry.Id;
         _cachedGames = _libraryService.ScanAllAsync(_settings.ExcludedGameIds).GetAwaiter().GetResult();
         BroadcastStateSnapshot();
+        _ = ScrapeAndApplyArtworkBackgroundAsync(entry, notifyToast: true);
         return entry;
     }
 
@@ -1511,9 +1889,232 @@ public sealed class WebUiBridge : IDisposable
     {
         var gameId = payload.GetProperty("gameId").GetString() ?? "";
         _libraryService.RemoveCustomGame(gameId);
+        if (string.Equals(_selectedInspectGameId, gameId, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedInspectGameId = null;
+        }
+        if (_runningGame is not null &&
+            string.Equals(_runningGame.Id, gameId, StringComparison.OrdinalIgnoreCase) &&
+            !_runningGame.IsCurrentlyRunning)
+        {
+            _runningGame = null;
+        }
         _cachedGames = _libraryService.ScanAllAsync(_settings.ExcludedGameIds).GetAwaiter().GetResult();
         BroadcastStateSnapshot();
-        return new { removed = true };
+        return new { removed = true, gameId };
+    }
+
+    private async Task<ScrapedGameArtwork> ScrapeGameCoverAsync(JsonElement payload)
+    {
+        var gameId = payload.GetProperty("gameId").GetString() ?? "";
+        var query = payload.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : null;
+        var game = FindGameById(gameId) ?? throw new InvalidOperationException("未找到目标游戏");
+
+        var art = await _libraryService.ArtworkScraper
+            .ScrapeArtworkAsync(game, query, TryExtractExeIconCardPng)
+            .ConfigureAwait(false);
+
+        if (art.Found)
+        {
+            ApplyArtworkToGame(game, art);
+            BroadcastStateSnapshot();
+        }
+        return art;
+    }
+
+    private async Task<ScrapedGameArtwork?> PickGameCoverFileAsync(JsonElement payload)
+    {
+        var gameId = payload.GetProperty("gameId").GetString() ?? "";
+        var game = FindGameById(gameId) ?? throw new InvalidOperationException("未找到目标游戏");
+        string? selectedImg = null;
+
+        await _dispatcher.InvokeAsync(() =>
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = $"选择「{game.Title}」的自定义封面图片",
+                Filter = "图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp|所有文件 (*.*)|*.*"
+            };
+            if (dlg.ShowDialog() == true)
+            {
+                selectedImg = dlg.FileName;
+            }
+        });
+
+        if (string.IsNullOrWhiteSpace(selectedImg))
+        {
+            return null;
+        }
+
+        var art = _libraryService.ArtworkScraper.ImportLocalCoverFile(game.Id, selectedImg);
+        if (art.Found)
+        {
+            ApplyArtworkToGame(game, art);
+            BroadcastStateSnapshot();
+        }
+        return art;
+    }
+
+    private async Task<object> RenameCustomGameAsync(JsonElement payload)
+    {
+        var gameId = payload.GetProperty("gameId").GetString() ?? "";
+        var newTitle = (payload.TryGetProperty("title", out var t) ? t.GetString() : null)?.Trim();
+        var rescrape = payload.TryGetProperty("rescrape", out var rs) && rs.ValueKind == JsonValueKind.True;
+
+        if (string.IsNullOrWhiteSpace(newTitle))
+        {
+            throw new InvalidOperationException("游戏名称不能为空");
+        }
+
+        bool updated = _libraryService.UpdateCustomGameMetadata(gameId, newTitle: newTitle);
+        if (!updated)
+        {
+            throw new InvalidOperationException("仅支持重命名自定义添加的游戏");
+        }
+
+        _cachedGames = await _libraryService.ScanAllAsync(_settings.ExcludedGameIds).ConfigureAwait(false);
+        var target = FindGameById(gameId);
+        ScrapedGameArtwork? scraped = null;
+        if (rescrape && target is not null)
+        {
+            scraped = await _libraryService.ArtworkScraper
+                .ScrapeArtworkAsync(target, newTitle, TryExtractExeIconCardPng)
+                .ConfigureAwait(false);
+            if (scraped.Found)
+            {
+                ApplyArtworkToGame(target, scraped);
+            }
+        }
+
+        BroadcastStateSnapshot();
+        return new { ok = true, title = newTitle, scraped };
+    }
+
+    private void ApplyArtworkToGame(GameEntry game, ScrapedGameArtwork art)
+    {
+        if (!string.IsNullOrWhiteSpace(art.CoverImageUrl))
+        {
+            game.CoverImageUrl = art.CoverImageUrl;
+        }
+        if (!string.IsNullOrWhiteSpace(art.HeroImageUrl))
+        {
+            game.HeroImageUrl = art.HeroImageUrl;
+            game.HeroBlurImageUrl = art.HeroImageUrl;
+        }
+
+        if (game.Platform == GamePlatform.Custom)
+        {
+            _libraryService.UpdateCustomGameMetadata(
+                game.Id,
+                coverImageUrl: game.CoverImageUrl,
+                heroImageUrl: game.HeroImageUrl);
+        }
+
+        var cached = _cachedGames.FirstOrDefault(g => string.Equals(g.Id, game.Id, StringComparison.OrdinalIgnoreCase));
+        if (cached is not null && !ReferenceEquals(cached, game))
+        {
+            cached.CoverImageUrl = game.CoverImageUrl;
+            cached.HeroImageUrl = game.HeroImageUrl;
+            cached.HeroBlurImageUrl = game.HeroBlurImageUrl;
+        }
+    }
+
+    private async Task ScrapeAndApplyArtworkBackgroundAsync(GameEntry entry, bool notifyToast)
+    {
+        try
+        {
+            var art = await _libraryService.ArtworkScraper
+                .ScrapeArtworkAsync(entry, customSearchQuery: null, TryExtractExeIconCardPng)
+                .ConfigureAwait(false);
+
+            if (art.Found)
+            {
+                var current = FindGameById(entry.Id) ?? entry;
+                ApplyArtworkToGame(current, art);
+                BroadcastStateSnapshot();
+                if (notifyToast)
+                {
+                    NotifyToast("success", $"{current.Title}：{art.Message ?? "封面刮削完成"}");
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient background cover scrape failures
+        }
+    }
+
+    private async Task BackfillMissingCustomCoversSilentAsync()
+    {
+        try
+        {
+            await Task.Delay(2500).ConfigureAwait(false);
+            var missing = _cachedGames
+                .Where(g => g.Platform == GamePlatform.Custom && string.IsNullOrWhiteSpace(g.CoverImageUrl))
+                .Take(8)
+                .ToList();
+            if (missing.Count == 0) return;
+
+            bool anyUpdated = false;
+            foreach (var game in missing)
+            {
+                var art = await _libraryService.ArtworkScraper
+                    .ScrapeArtworkAsync(game, customSearchQuery: null, TryExtractExeIconCardPng)
+                    .ConfigureAwait(false);
+                if (art.Found)
+                {
+                    ApplyArtworkToGame(game, art);
+                    anyUpdated = true;
+                }
+            }
+
+            if (anyUpdated)
+            {
+                BroadcastStateSnapshot();
+            }
+        }
+        catch
+        {
+            // Ignore silent cover backfill failures on offline boots
+        }
+    }
+
+    private static bool TryExtractExeIconCardPng(string exePath, string destPngPath)
+    {
+        try
+        {
+            using var icon = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+            if (icon is null) return false;
+
+            const int w = 300;
+            const int h = 450;
+            using var bmp = new System.Drawing.Bitmap(w, h);
+            using var g = System.Drawing.Graphics.FromImage(bmp);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+
+            using var bgBrush = new System.Drawing.Drawing2D.LinearGradientBrush(
+                new System.Drawing.Rectangle(0, 0, w, h),
+                System.Drawing.Color.FromArgb(255, 22, 30, 46),
+                System.Drawing.Color.FromArgb(255, 11, 15, 24),
+                55f);
+            g.FillRectangle(bgBrush, 0, 0, w, h);
+
+            using var glowBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(42, 56, 189, 248));
+            g.FillEllipse(glowBrush, 60, 105, 180, 180);
+
+            using var iconBmp = icon.ToBitmap();
+            int iconSize = 112;
+            g.DrawImage(iconBmp, (w - iconSize) / 2, 136, iconSize, iconSize);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destPngPath)!);
+            bmp.Save(destPngPath, System.Drawing.Imaging.ImageFormat.Png);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private object ReadGameConfigAndLog(JsonElement payload)
@@ -1969,7 +2570,10 @@ public sealed class WebUiBridge : IDisposable
         }
 
         var updated = _systemControl.SetResolution(width, height);
+        EnrichSystemState(updated);
+        _latestSystemState = updated;
         _dispatcher.InvokeAsync(() => RequestRepositionQam?.Invoke());
+        BroadcastEvent("systemTelemetry", updated);
         BroadcastStateSnapshot();
         return updated;
     }
@@ -1999,6 +2603,15 @@ public sealed class WebUiBridge : IDisposable
         state.RtssInstalled = _rtssClient.IsRtssInstalled();
         state.RtssRunning = _rtssClient.IsRtssRunning();
         state.RtssFpsLimit = state.RtssInstalled ? _rtssClient.GetGlobalFramerateLimit() : _settings.RtssFpsLimit;
+        if (state.CurrentFps <= 0 && state.RtssRunning)
+        {
+            var (rtssFps, rtssFtMs) = _rtssClient.TryReadGameFps(ResolveTargetRenderPid());
+            if (rtssFps > 0)
+            {
+                state.CurrentFps = rtssFps;
+                state.FrameTimeMs = rtssFtMs;
+            }
+        }
         state.ActiveOverlayBackend = ActiveOverlayBackend;
         return state;
     }
@@ -2109,6 +2722,324 @@ public sealed class WebUiBridge : IDisposable
         }
         BroadcastStateSnapshot();
         return new { ok = true, uiLanguage = normalized, effectiveLanguage = nextEffective };
+    }
+
+    private object SetAppExperienceMode(JsonElement payload)
+    {
+        string raw = payload.TryGetProperty("mode", out var mp) ? (mp.GetString() ?? "auto") : "auto";
+        string normalized = raw.Trim().ToLowerInvariant() switch
+        {
+            "desktop" or "desktopcompanion" => "desktop",
+            "coexist" or "handheldcoexist" => "coexist",
+            "full" or "gpdfull" => "full",
+            _ => "auto"
+        };
+
+        var currentProfile = DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState());
+        bool downgraded = false;
+        if (normalized == "full" && !currentProfile.SupportsFullHardwareControl && !AllowUnsupportedFullModeForVerify)
+        {
+            normalized = "auto";
+            downgraded = true;
+        }
+
+        _settings.AppExperienceMode = normalized;
+        _settingsStore.Save(_settings);
+        var updatedProfile = DetectCurrentDeviceProfile(_latestSystemState ?? new SystemControlState());
+        WindowTitleChanged?.Invoke(ResolveMainWindowTitle());
+        BroadcastStateSnapshot();
+
+        string msg = downgraded
+            ? $"当前设备非 GPD 掌机，不支持硬件直控，已自动降级为「{updatedProfile.ExperienceModeLabel}」。"
+            : normalized switch
+            {
+                "desktop" => "已切换为「桌面模式」：零驱动运行，隐藏掌机项，专注超分、游戏冰箱、独立混音与性能监控。",
+                "coexist" => "已切换为「通用掌机模式」：保留原厂温控与功耗管理，专注超分、陀螺仪与快捷工具箱。",
+                "full" => "已切换为「GPD 专享模式」：启用完整 SMU 功耗墙、EC 风扇曲线与 GPD 实体背键直控。",
+                _ => $"已切换为「自动适配」，当前生效：{updatedProfile.ExperienceModeLabel}。"
+            };
+        return new { ok = true, mode = normalized, effectiveMode = updatedProfile.ExperienceModeKey, downgraded, message = msg };
+    }
+
+    private object SetEnableGameFridgeHotkey(JsonElement payload)
+    {
+        bool enabled = !payload.TryGetProperty("enabled", out var ep) || ep.GetBoolean();
+        _settings.EnableGameFridgeHotkey = enabled;
+        _settingsStore.Save(_settings);
+        _inputHub.UpdateSettings(_settings);
+        BroadcastStateSnapshot();
+        return new
+        {
+            ok = true,
+            enabled,
+            message = enabled
+                ? $"已开启游戏冰箱全局快捷键 ({_settings.GameFridgeHotkey.DisplayText})"
+                : "已关闭游戏冰箱全局快捷键"
+        };
+    }
+
+    private object ApplyGameCompatPreset(JsonElement payload)
+    {
+        string gameId = payload.TryGetProperty("gameId", out var gp) ? (gp.GetString() ?? "") : "";
+        var game = FindGameById(gameId)
+                   ?? throw new InvalidOperationException("找不到目标游戏记录。");
+        var entry = _compatCatalog.Match(game)
+                    ?? throw new InvalidOperationException($"社区实测库中暂未收录《{game.Title}》的专属兼容方案。");
+
+        var primaryGpu = _systemControl.PrimaryGpu;
+        bool isNvidia = primaryGpu?.Vendor == GpuVendor.Nvidia;
+        string defaultPresetId = PresetCatalog.GetDefaultPresetIdForGpu(primaryGpu);
+        var baseCfg = PresetCatalog.GetById(defaultPresetId).Config.Clone();
+        var applied = GameCompatibilityCatalog.ApplyCompatHint(baseCfg, entry, isNvidiaGpu: isNvidia);
+
+        return new
+        {
+            ok = true,
+            entry,
+            config = applied,
+            presetId = PresetCatalog.MatchPresetId(applied),
+            message = $"已套用《{entry.Title}》社区实测参数（代理 {applied.ProxyDllName}），点击「一键注入」即可生效"
+        };
+    }
+
+    private object GetCompatCatalog()
+    {
+        var cat = _compatCatalog;
+        var matchedMap = BuildGameCompatMap();
+        var matchedEntryIds = matchedMap.Values
+            .Select(v => v.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new
+        {
+            ok = true,
+            entries = cat.AllEntries,
+            totalCount = cat.Count,
+            curatedCount = cat.CuratedCount,
+            wikiCount = cat.WikiCount,
+            updatedAt = cat.LastSyncedAt,
+            installedMatchedIds = matchedEntryIds
+        };
+    }
+
+    private async Task<object> SyncCompatCatalogAsync()
+    {
+        await _compatSyncGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var res = await GameCompatibilityCatalog.SyncOfficialWikiAsync(
+                mirrorPrefix: _settings.PluginDownloadMirrorPrefix).ConfigureAwait(false);
+            if (res.Ok && res.Catalog is not null)
+            {
+                _compatCatalog = res.Catalog;
+                BroadcastStateSnapshot();
+            }
+
+            var cat = _compatCatalog;
+            var matchedEntryIds = BuildGameCompatMap().Values
+                .Select(v => v.Id)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return new
+            {
+                ok = res.Ok,
+                entries = cat.AllEntries,
+                totalCount = cat.Count,
+                curatedCount = cat.CuratedCount,
+                wikiCount = cat.WikiCount,
+                updatedAt = cat.LastSyncedAt,
+                installedMatchedIds = matchedEntryIds,
+                message = res.Message
+            };
+        }
+        finally
+        {
+            _compatSyncGate.Release();
+        }
+    }
+
+    private object ApplyGameCompatById(JsonElement payload)
+    {
+        string entryId = payload.TryGetProperty("entryId", out var ep) ? (ep.GetString() ?? "") : "";
+        var entry = _compatCatalog.AllEntries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException("未找到指定的社区实测配置。");
+
+        var primaryGpu = _systemControl.PrimaryGpu;
+        bool isNvidia = primaryGpu?.Vendor == GpuVendor.Nvidia;
+        string defaultPresetId = PresetCatalog.GetDefaultPresetIdForGpu(primaryGpu);
+        var baseCfg = PresetCatalog.GetById(defaultPresetId).Config.Clone();
+        var applied = GameCompatibilityCatalog.ApplyCompatHint(baseCfg, entry, isNvidiaGpu: isNvidia);
+
+        return new
+        {
+            ok = true,
+            entry,
+            config = applied,
+            presetId = PresetCatalog.MatchPresetId(applied),
+            message = $"已参考套用《{entry.Title}》社区参数（代理 {applied.ProxyDllName} · FGInput {applied.FgInputMode}），点击「一键注入」生效"
+        };
+    }
+
+    private Task<object> GetAudioSessionsAsync()
+    {
+        int highlightPid = ResolveTargetRenderPid();
+        return Task.Run<object>(() =>
+        {
+            var sessions = AudioSessionMixerService.GetAudioSessions(highlightPid);
+            return new { ok = true, sessions };
+        });
+    }
+
+    private Task<object> SetAudioSessionVolumeAsync(JsonElement payload)
+    {
+        int pid = payload.GetProperty("pid").GetInt32();
+        int volume = Math.Clamp(payload.GetProperty("volumePercent").GetInt32(), 0, 100);
+        return Task.Run<object>(() =>
+        {
+            bool ok = AudioSessionMixerService.SetProcessVolume(pid, volume);
+            return new { ok, pid, volumePercent = volume };
+        });
+    }
+
+    private Task<object> SetAudioSessionMuteAsync(JsonElement payload)
+    {
+        int pid = payload.GetProperty("pid").GetInt32();
+        bool muted = payload.GetProperty("muted").GetBoolean();
+        return Task.Run<object>(() =>
+        {
+            bool ok = AudioSessionMixerService.SetProcessMuted(pid, muted);
+            return new { ok, pid, isMuted = muted };
+        });
+    }
+
+    private object SetPowerButtonHibernate(JsonElement payload)
+    {
+        bool hibernate = payload.GetProperty("hibernate").GetBoolean();
+        string msg = _systemControl.SetPowerButtonHibernate(hibernate);
+        var (powerButtonAction, standbyNetworkEnabled) = _systemControl.GetPowerStandbyQuickSettings(forceRefresh: true);
+        BroadcastStateSnapshot();
+        return new
+        {
+            ok = true,
+            message = msg,
+            powerStandbySettings = new { powerButtonAction, standbyNetworkEnabled }
+        };
+    }
+
+    private object BuildBatteryCareSnapshot(SystemControlState sys, DeviceCapabilityProfile profile)
+    {
+        double healthPct = BatteryCareEvaluator.ComputeHealthPercent(sys.BatteryDesignWh, sys.BatteryFullWh);
+        string healthGrade = BatteryCareEvaluator.ClassifyHealthGrade(healthPct);
+        string statusLabel = BatteryCareEvaluator.DescribeChargingStatus(
+            sys.HasBattery,
+            sys.IsAcOnline,
+            sys.IsCharging,
+            sys.IsBatteryDischarging,
+            sys.IsBypassPower,
+            sys.PowerRuntimeMode,
+            sys.BatteryPercent,
+            sys.IsCharging ? (sys.BatteryPowerWatts ?? 0) : 0,
+            sys.BatteryDischargeWatts,
+            sys.ChargeEtaMinutes,
+            sys.BatteryEtaMinutes);
+
+        bool playProtectActive;
+        string playProtectReason;
+        int? savedTdp;
+        bool reminderNotified;
+        lock (_batteryCareLock)
+        {
+            playProtectActive = _batteryCare.IsPlayProtectActive;
+            playProtectReason = _batteryCare.PlayProtectReason;
+            savedTdp = _batteryCare.SavedPreProtectTdpWatts;
+            reminderNotified = _batteryCare.IsReminderNotifiedThisCycle;
+        }
+
+        return new
+        {
+            hasBattery = sys.HasBattery,
+            designWh = sys.BatteryDesignWh,
+            fullWh = sys.BatteryFullWh,
+            remainingWh = sys.BatteryRemainingWh,
+            healthPercent = healthPct,
+            healthGrade,
+            cycleCount = sys.BatteryCycleCount,
+            voltageVolts = sys.VoltageVolts,
+            chemistry = string.IsNullOrWhiteSpace(sys.BatteryChemistry) ? "Li-Ion" : sys.BatteryChemistry,
+            chargingStatusLabel = statusLabel,
+            reminderEnabled = _settings.BatteryChargeReminderEnabled,
+            reminderPercent = _settings.BatteryChargeReminderPercent,
+            reminderNotified,
+            playProtectEnabled = _settings.BatteryPlayProtectEnabled,
+            playProtectMaxTempC = _settings.BatteryPlayProtectMaxTempC,
+            playProtectActive,
+            playProtectReason,
+            playProtectSavedTdpWatts = savedTdp,
+            canThrottleTdpOnProtect = profile.ShouldManageTdpAndFan,
+            isGpdBiosChargeCap = profile.IsGpdWin5 || profile.DisplayModel.Contains("GPD", StringComparison.OrdinalIgnoreCase)
+        };
+    }
+
+    private object SetBatteryCareSettings(JsonElement payload)
+    {
+        if (payload.TryGetProperty("reminderEnabled", out var re) && re.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            _settings.BatteryChargeReminderEnabled = re.GetBoolean();
+            lock (_batteryCareLock) _batteryCare.ResetReminderState();
+        }
+        if (payload.TryGetProperty("reminderPercent", out var rp) && rp.ValueKind == JsonValueKind.Number)
+        {
+            _settings.BatteryChargeReminderPercent = Math.Clamp(rp.GetInt32(), 60, 95);
+            lock (_batteryCareLock) _batteryCare.ResetReminderState();
+        }
+        if (payload.TryGetProperty("playProtectEnabled", out var pe) && pe.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            _settings.BatteryPlayProtectEnabled = pe.GetBoolean();
+        }
+        if (payload.TryGetProperty("playProtectMaxTempC", out var pt) && pt.ValueKind == JsonValueKind.Number)
+        {
+            _settings.BatteryPlayProtectMaxTempC = Math.Clamp(pt.GetInt32(), 75, 92);
+        }
+
+        _settingsStore.Save(_settings);
+        if (_latestSystemState is { } latest)
+        {
+            EvaluateBatteryCareTick(latest);
+        }
+        BroadcastStateSnapshot();
+
+        string msg = _settings.BatteryChargeReminderEnabled || _settings.BatteryPlayProtectEnabled
+            ? $"已更新电池养护设置（提醒 {_settings.BatteryChargeReminderPercent}% · 温控 {_settings.BatteryPlayProtectMaxTempC}°C）"
+            : "已保存电池养护设置";
+        return new { ok = true, message = msg };
+    }
+
+    private object RebootToBiosForChargeLimit(JsonElement payload)
+    {
+        bool confirmed = payload.ValueKind == JsonValueKind.Object &&
+                         payload.TryGetProperty("confirmed", out var c) &&
+                         c.ValueKind == JsonValueKind.True;
+        if (!confirmed)
+        {
+            return new { ok = false, message = "需要确认后才能重启进入 BIOS" };
+        }
+
+        var (ok, msg) = _systemControl.RebootToUefiFirmware();
+        return new { ok, message = msg };
+    }
+
+    private object SetStandbyNetworkEnabled(JsonElement payload)
+    {
+        bool enabled = payload.GetProperty("enabled").GetBoolean();
+        string msg = _systemControl.SetStandbyNetworkEnabled(enabled);
+        var (powerButtonAction, standbyNetworkEnabled) = _systemControl.GetPowerStandbyQuickSettings(forceRefresh: true);
+        BroadcastStateSnapshot();
+        return new
+        {
+            ok = true,
+            message = msg,
+            powerStandbySettings = new { powerButtonAction, standbyNetworkEnabled }
+        };
     }
 
     private async Task<object> ToggleOfflineWifiAsync(JsonElement payload)
@@ -2856,7 +3787,7 @@ public sealed class WebUiBridge : IDisposable
     private async Task<object> SetRtssFpsLimitAsync(JsonElement payload)
     {
         int raw = payload.TryGetProperty("limit", out var lp) ? lp.GetInt32() : 0;
-        int limit = raw <= 0 ? 0 : Math.Clamp(raw, 15, 300);
+        int limit = raw <= 0 ? 0 : Math.Clamp(raw, 15, 500);
         bool allowInstall = payload.TryGetProperty("allowInstall", out var ip) && ip.GetBoolean();
 
         if (!_rtssClient.IsRtssInstalled(forceProbe: true))
@@ -3257,7 +4188,8 @@ public sealed class WebUiBridge : IDisposable
 
         static void AddIfFn(HashSet<ushort> dst, ushort code)
         {
-            if (code is >= 0x0068 and <= 0x006B) dst.Add(code);
+            // F13..F16 (legacy/QAM/Console) and F18..F20 (zero-ghost OSD / Insert / Console); F17 (0x006C) is dedicated to Gyro.
+            if ((code is >= 0x0068 and <= 0x006B) || (code is >= 0x006D and <= 0x006F)) dst.Add(code);
         }
 
         if (cfg.L4ComboCodes is { Count: >= 2 })
@@ -3513,7 +4445,7 @@ public sealed class WebUiBridge : IDisposable
         if (!haveLocal)
         {
             using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(90) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.6.8");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.7.0");
             var candidates = HaloDeck.Core.Plugins.PluginRegistryClient.BuildDownloadCandidateUrls(
                 ViGEmVirtualGamepad.OfficialViGEmBusInstallerUrl,
                 _settings.PluginDownloadMirrorPrefix);
@@ -3918,14 +4850,16 @@ public sealed class WebUiBridge : IDisposable
             scheduler.Connect();
             dynamic rootFolder = scheduler.GetFolder("\\");
 
-            // Skip redundant re-registration on every startup if the task already matches current exePath
+            // Skip redundant re-registration on every startup if the task already matches current exePath and logon delay
             try
             {
                 dynamic? existing = rootFolder.GetTask(ElevatedStartupTaskName);
                 if (existing is not null && (bool)existing.Enabled && (int)existing.Definition.Principal.RunLevel == 1)
                 {
                     dynamic actions = existing.Definition.Actions;
-                    if ((int)actions.Count >= 1)
+                    dynamic triggers = existing.Definition.Triggers;
+                    string? curDelay = (int)triggers.Count >= 1 ? triggers[1].Delay as string : null;
+                    if ((int)actions.Count >= 1 && string.Equals(curDelay, "PT5S", StringComparison.OrdinalIgnoreCase))
                     {
                         string? curPath = actions[1].Path as string;
                         string? curArgs = actions[1].Arguments as string;
@@ -3956,6 +4890,7 @@ public sealed class WebUiBridge : IDisposable
 
             dynamic trigger = task.Triggers.Create(9); // TASK_TRIGGER_LOGON
             trigger.Enabled = true;
+            trigger.Delay = "PT5S"; // Let DWM, GPU driver, and DPI scaling settle before starting WebView2 host
 
             dynamic action = task.Actions.Create(0); // TASK_ACTION_EXEC
             action.Path = exePath;

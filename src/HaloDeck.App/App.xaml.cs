@@ -21,7 +21,15 @@ namespace HaloDeck.App;
 
 public partial class App : System.Windows.Application
 {
+    private const string SingleInstanceMutexName = "HaloDeck.SingleInstance.Mutex";
+    private const string SingleInstanceShowConsoleEvent = "HaloDeck.SingleInstance.ShowConsole";
+    private const string SingleInstanceToggleQamEvent = "HaloDeck.SingleInstance.ToggleQam";
+
     private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _showConsoleEvent;
+    private EventWaitHandle? _toggleQamEvent;
+    private RegisteredWaitHandle? _showConsoleWaitHandle;
+    private RegisteredWaitHandle? _toggleQamWaitHandle;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private System.Windows.Forms.ToolStripMenuItem? _trayOpenConsoleItem;
     private System.Windows.Forms.ToolStripMenuItem? _trayToggleQamItem;
@@ -90,10 +98,11 @@ public partial class App : System.Windows.Application
 
         if (!isVerifyMode)
         {
+            string scopedMutexName = GetScopedSingleInstanceName(SingleInstanceMutexName);
             bool acquired = false;
             for (int attempt = 0; attempt < (relaunchWaitPid > 0 ? 25 : 1); attempt++)
             {
-                _singleInstanceMutex = new Mutex(true, "HaloDeck.SingleInstance.Mutex", out bool isNew);
+                _singleInstanceMutex = new Mutex(true, scopedMutexName, out bool isNew);
                 if (isNew)
                 {
                     acquired = true;
@@ -109,6 +118,17 @@ public partial class App : System.Windows.Application
 
             if (!acquired)
             {
+                if (startQam && TrySignalExistingInstance(GetScopedSingleInstanceName(SingleInstanceToggleQamEvent)))
+                {
+                    Shutdown(0);
+                    return;
+                }
+                if (!startMinimized && !startQam && TrySignalExistingInstance(GetScopedSingleInstanceName(SingleInstanceShowConsoleEvent)))
+                {
+                    Shutdown(0);
+                    return;
+                }
+
                 System.Windows.MessageBox.Show(
                     "HaloDeck 已在后台运行，可通过右下角托盘图标或组合键 (Select + RB / Ctrl+Alt+O) 呼出。",
                     "HaloDeck",
@@ -123,6 +143,10 @@ public partial class App : System.Windows.Application
             ? new SettingsStore(Path.Combine(Path.GetTempPath(), $"HaloDeck_Verify_{Environment.ProcessId}"))
             : new SettingsStore();
         var settings = settingsStore.Load();
+        if ((verifyGui || captureDocs) && !cliArgs.Any(a => string.Equals(a, "--desktop-mode", StringComparison.OrdinalIgnoreCase)))
+        {
+            settings.AppExperienceMode = "full";
+        }
 
         if (!isVerifyMode && settings.RunAsAdministrator && !Win32Interop.IsCurrentProcessElevated() && !noAutoElevate)
         {
@@ -163,6 +187,10 @@ public partial class App : System.Windows.Application
             backgroundAutoInjector,
             _inputHub,
             Dispatcher);
+        if ((verifyGui || captureDocs) && !cliArgs.Any(a => string.Equals(a, "--desktop-mode", StringComparison.OrdinalIgnoreCase)))
+        {
+            _bridge.AllowUnsupportedFullModeForVerify = true;
+        }
 
         await _bridge.InitializeAsync();
 
@@ -237,6 +265,7 @@ public partial class App : System.Windows.Application
 
         ApplyOverlayHudFromSettings();
         InstallTopmostGuardianHooks();
+        RegisterSingleInstanceIpcWaiters();
         _inputHub.StartPolling();
 
         _pollTimer = new DispatcherTimer
@@ -435,6 +464,11 @@ public partial class App : System.Windows.Application
             Dispatcher.InvokeAsync(() => _bridge.CycleOverlayHud());
         };
 
+        _inputHub.ToggleGameFridgeRequested += () =>
+        {
+            Dispatcher.InvokeAsync(() => _bridge.TriggerGameFridgeShortcut());
+        };
+
         _inputHub.ToggleMouseModeRequested += () =>
         {
             Dispatcher.InvokeAsync(() => _bridge.ToggleGamepadMouseMode());
@@ -474,6 +508,29 @@ public partial class App : System.Windows.Application
             {
                 _mainWindow?.ApplyBackdrop(backdrop, isLight);
                 _qamWindow?.ApplyBackdrop(backdrop, isLight);
+            });
+        };
+
+        _bridge.WindowTitleChanged += title =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                if (_mainWindow is not null) _mainWindow.Title = title;
+            });
+        };
+
+        _bridge.BatteryCareNotificationRequested += (title, message) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                try
+                {
+                    _trayIcon?.ShowBalloonTip(4500, title, message, System.Windows.Forms.ToolTipIcon.Info);
+                }
+                catch
+                {
+                    // Ignore tray balloon failures on systems with disabled notifications
+                }
             });
         };
 
@@ -591,6 +648,7 @@ public partial class App : System.Windows.Application
         ++_consoleCloseVersion;
         _isConsoleClosingShieldActive = false;
         RestoreMainBoundsIfParked();
+        EnsureMainWindowWithinVisibleScreen();
         _mainWindow.Opacity = 1.0;
         _mainWindow.IsHitTestVisible = true;
         _inputHub?.SuppressUntilGamepadRelease();
@@ -610,15 +668,57 @@ public partial class App : System.Windows.Application
         {
             _mainWindow.Show();
         }
-        if (_mainWindow.WindowState == WindowState.Minimized)
+        var mainHwnd = new WindowInteropHelper(_mainWindow).Handle;
+        if (_mainWindow.WindowState == WindowState.Minimized ||
+            (mainHwnd != 0 && Win32Interop.IsIconic(mainHwnd)))
         {
+            if (mainHwnd != 0)
+            {
+                Win32Interop.ShowWindow(mainHwnd, Win32Interop.SW_RESTORE);
+            }
             _mainWindow.WindowState = WindowState.Normal;
         }
         _mainWindow.Activate();
-        var mainHwnd = new WindowInteropHelper(_mainWindow).Handle;
         Win32Interop.ForceForegroundWindow(mainHwnd, makeTopmost: false);
+        if (mainHwnd != 0 && !Win32Interop.IsWindowOrChildForeground(mainHwnd))
+        {
+            _mainWindow.Topmost = true;
+            _mainWindow.Topmost = false;
+            _mainWindow.Activate();
+            Win32Interop.ForceForegroundWindow(mainHwnd, makeTopmost: false);
+        }
         _mainWindow.ConsoleWebView.Focus();
         UpdateUiActiveFlag();
+    }
+
+    private void EnsureMainWindowWithinVisibleScreen()
+    {
+        if (_mainWindow is null) return;
+
+        double winW = _mainWindow.ActualWidth > 0 ? _mainWindow.ActualWidth : _mainWindow.Width;
+        double winH = _mainWindow.ActualHeight > 0 ? _mainWindow.ActualHeight : _mainWindow.Height;
+        if (double.IsNaN(winW) || winW <= 0) winW = 1200;
+        if (double.IsNaN(winH) || winH <= 0) winH = 640;
+
+        double vsLeft = SystemParameters.VirtualScreenLeft;
+        double vsTop = SystemParameters.VirtualScreenTop;
+        double vsWidth = SystemParameters.VirtualScreenWidth;
+        double vsHeight = SystemParameters.VirtualScreenHeight;
+
+        bool outOfBounds =
+            double.IsNaN(_mainWindow.Left) ||
+            double.IsNaN(_mainWindow.Top) ||
+            _mainWindow.Left < vsLeft - winW + 60 ||
+            _mainWindow.Left > vsLeft + vsWidth - 60 ||
+            _mainWindow.Top < vsTop - winH + 60 ||
+            _mainWindow.Top > vsTop + vsHeight - 60;
+
+        if (outOfBounds)
+        {
+            var work = SystemParameters.WorkArea;
+            _mainWindow.Left = work.Left + Math.Max(0, (work.Width - winW) / 2.0);
+            _mainWindow.Top = work.Top + Math.Max(0, (work.Height - winH) / 2.0);
+        }
     }
 
     private void HideMainConsoleAndRestoreGame()
@@ -766,7 +866,22 @@ public partial class App : System.Windows.Application
         if (fgElevated && _lastElevatedQamHintPid != fgPid)
         {
             _lastElevatedQamHintPid = fgPid;
-            _bridge?.NotifyToast("warn", "检测到当前游戏以管理员权限运行，建议在「手柄与设置」点击「立即提权重启」以获得完整焦点与 Insert 按键穿透");
+            const string msg = "检测到当前游戏以管理员权限运行（如《鸣潮》等 ACE 反作弊游戏），普通权限侧栏可能被遮挡或无法获取焦点。建议在「设置」开启「以管理员身份运行」并重启，或将游戏切为「无边框窗口」。";
+            _bridge?.NotifyToast("warn", msg);
+            try { _trayIcon?.ShowBalloonTip(5000, "HaloDeck · 检测到管理员权限游戏", msg, System.Windows.Forms.ToolTipIcon.Warning); } catch { }
+        }
+        else if (!fgElevated &&
+                 !_qamWindow.EverFocusedSinceShow &&
+                 msSinceShown >= 350 &&
+                 Win32Interop.IsD3DExclusiveFullscreenActive() &&
+                 _lastElevatedQamHintPid != fgPid &&
+                 fgPid != 0 &&
+                 fgPid != (uint)Environment.ProcessId)
+        {
+            _lastElevatedQamHintPid = fgPid;
+            const string fsMsg = "检测到当前游戏处于独占全屏，Windows 侧栏可能被压在画面底层。请将游戏图像模式切为「无边框窗口」(Borderless) 或按 Alt+Enter。";
+            _bridge?.NotifyToast("warn", fsMsg);
+            try { _trayIcon?.ShowBalloonTip(5000, "HaloDeck · 独占全屏提示", fsMsg, System.Windows.Forms.ToolTipIcon.Info); } catch { }
         }
 
         if (FrontendFocusArbitrator.ShouldAutoDismissQamOnExternalForeground(
@@ -777,7 +892,9 @@ public partial class App : System.Windows.Application
                 (uint)Environment.ProcessId,
                 tabTipVisible,
                 externalForegroundIsElevated: fgElevated,
-                selfIsElevated: selfElevated))
+                selfIsElevated: selfElevated,
+                qamWebViewInitialized: _qamWindow.WebViewInitialized,
+                qamEverFocusedSinceShow: _qamWindow.EverFocusedSinceShow))
         {
             _qamWindow.HideWithoutRestoringGame();
             UpdateUiActiveFlag();
@@ -932,7 +1049,8 @@ public partial class App : System.Windows.Application
             mainFocused,
             desktopHasNoForeground,
             qamFocusBlockedByElevation,
-            tabTipVisible: tabTipVisible);
+            tabTipVisible: tabTipVisible,
+            qamEverFocusedSinceShow: _qamWindow?.EverFocusedSinceShow ?? true);
 
         _inputHub.ActiveUiTarget = nextTarget;
 
@@ -989,6 +1107,7 @@ public partial class App : System.Windows.Application
             int shownTargetWatts = sys.HardwareService.ServiceRunning && sys.HardwareService.AppliedTdpWatts > 0
                 ? sys.HardwareService.AppliedTdpWatts
                 : s.CurrentTdpWatts;
+            bool isDesktopCompanion = !_bridge.ShouldManageTdpAndFan;
             var metrics = new RtssOsdMetrics(
                 CurrentFps: sys.CurrentFps,
                 FrameTimeMs: sys.FrameTimeMs,
@@ -1012,7 +1131,8 @@ public partial class App : System.Windows.Application
                 BatteryPowerWatts: sys.BatteryPowerWatts,
                 EstimatedStandbyMinutes: sys.EstimatedStandbyMinutes,
                 Position: s.OverlayPosition,
-                Opacity: s.OverlayOpacity);
+                Opacity: s.OverlayOpacity,
+                IsDesktopCompanion: isDesktopCompanion);
 
             var payload = RtssOsdFormatter.BuildPayload(s.OverlayLevel, metrics);
             if (_bridge.RtssClient.UpdateOsd(payload.Text, payload.EmbeddedObjectBuffer))
@@ -1035,7 +1155,7 @@ public partial class App : System.Windows.Application
         {
             _overlayHudWindow.ApplySettings(s.OverlayLevel, s.OverlayPosition, s.OverlayOpacity);
         }
-        _overlayHudWindow.UpdateMetrics(sys, _bridge.RunningGame, s.CurrentTdpWatts);
+        _overlayHudWindow.UpdateMetrics(sys, _bridge.RunningGame, s.CurrentTdpWatts, isDesktopCompanion: !_bridge.ShouldManageTdpAndFan);
 
         if (checkZOrderCover && _overlayHudWindow.IsVisible)
         {
@@ -1103,10 +1223,133 @@ public partial class App : System.Windows.Application
         if (_trayIcon is not null) _trayIcon.Text = isEn ? "HaloDeck · Handheld Control Center" : "HaloDeck · GPD Win 5 掌机全能中控";
     }
 
+    public static string ResolveSingleInstanceObjectName(string baseName, string? desktopName)
+    {
+        if (string.IsNullOrWhiteSpace(desktopName) ||
+            string.Equals(desktopName.Trim(), "Default", StringComparison.OrdinalIgnoreCase))
+        {
+            return baseName;
+        }
+
+        var sb = new System.Text.StringBuilder(Math.Min(desktopName.Length, 64));
+        foreach (char ch in desktopName.Trim())
+        {
+            if (sb.Length >= 64) break;
+            if ((ch >= 'A' && ch <= 'Z') ||
+                (ch >= 'a' && ch <= 'z') ||
+                (ch >= '0' && ch <= '9') ||
+                ch == '-' || ch == '_')
+            {
+                sb.Append(ch);
+            }
+            else
+            {
+                sb.Append('_');
+            }
+        }
+
+        string sanitized = sb.ToString();
+        return string.IsNullOrWhiteSpace(sanitized) ? baseName : $"{baseName}.{sanitized}";
+    }
+
+    private static string GetScopedSingleInstanceName(string baseName) =>
+        ResolveSingleInstanceObjectName(baseName, Win32Interop.GetCurrentDesktopName());
+
+    private static bool TrySignalExistingInstance(string eventName)
+    {
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(eventName, out var evt))
+            {
+                using (evt)
+                {
+                    try { Win32Interop.AllowSetForegroundWindow(Win32Interop.ASFW_ANY); } catch { }
+                    return evt.Set();
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private void RegisterSingleInstanceIpcWaiters()
+    {
+        try
+        {
+            _showConsoleEvent = new EventWaitHandle(
+                false,
+                EventResetMode.AutoReset,
+                GetScopedSingleInstanceName(SingleInstanceShowConsoleEvent));
+            _showConsoleWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _showConsoleEvent,
+                (_, _) =>
+                {
+                    if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    {
+                        _ = Dispatcher.InvokeAsync(() =>
+                        {
+                            try
+                            {
+                                ShowOrActivateMainConsole();
+                            }
+                            catch
+                            {
+                                // Ignore transient activation failures from background IPC wakeups
+                            }
+                        });
+                    }
+                },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+
+            _toggleQamEvent = new EventWaitHandle(
+                false,
+                EventResetMode.AutoReset,
+                GetScopedSingleInstanceName(SingleInstanceToggleQamEvent));
+            _toggleQamWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _toggleQamEvent,
+                (_, _) =>
+                {
+                    if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    {
+                        _ = Dispatcher.InvokeAsync(async () =>
+                        {
+                            try
+                            {
+                                if (_qamWindow is not null)
+                                {
+                                    await _qamWindow.ToggleOverlayAsync();
+                                    UpdateUiActiveFlag();
+                                    ScheduleOverlayTopmostBurst(forceReband: true);
+                                }
+                            }
+                            catch
+                            {
+                                // Ignore transient QAM toggle failures from background IPC wakeups
+                            }
+                        });
+                    }
+                },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch { }
+    }
+
     private void ShutdownApplication() => ShutdownApplicationWithCode(0);
 
     private void ShutdownApplicationWithCode(int exitCode)
     {
+        try { _showConsoleWaitHandle?.Unregister(null); } catch { }
+        try { _toggleQamWaitHandle?.Unregister(null); } catch { }
+        try { _showConsoleEvent?.Dispose(); } catch { }
+        try { _toggleQamEvent?.Dispose(); } catch { }
+        _showConsoleWaitHandle = null;
+        _toggleQamWaitHandle = null;
+        _showConsoleEvent = null;
+        _toggleQamEvent = null;
         _pollTimer?.Stop();
         _topmostGuardTimer?.Stop();
         if (_winEventHookForeground != 0)
@@ -1176,6 +1419,11 @@ public partial class App : System.Windows.Application
         else if (e.Reason == SessionSwitchReason.SessionUnlock)
         {
             _inputHub?.ReinstallKeyboardHook();
+            Dispatcher.BeginInvoke(() =>
+            {
+                _qamWindow?.NotifyDisplayOrDwmChanged();
+                _mainWindow?.NotifyDisplayOrDwmChanged();
+            });
             if (ShouldSuppressLegacyOsk())
             {
                 _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
@@ -1208,6 +1456,11 @@ public partial class App : System.Windows.Application
         {
             _inputHub?.ReinstallKeyboardHook();
             _bridge?.NotifySystemPowerResume($"WM_POWERBROADCAST:0x{wp:X}");
+            Dispatcher.BeginInvoke(() =>
+            {
+                _qamWindow?.NotifyDisplayOrDwmChanged();
+                _mainWindow?.NotifyDisplayOrDwmChanged();
+            });
             if (ShouldSuppressLegacyOsk())
             {
                 _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
@@ -1225,6 +1478,11 @@ public partial class App : System.Windows.Application
                     {
                         _inputHub?.ReinstallKeyboardHook();
                         _bridge?.NotifySystemPowerResume("DisplayWake");
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            _qamWindow?.NotifyDisplayOrDwmChanged();
+                            _mainWindow?.NotifyDisplayOrDwmChanged();
+                        });
                         if (ShouldSuppressLegacyOsk())
                         {
                             _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);

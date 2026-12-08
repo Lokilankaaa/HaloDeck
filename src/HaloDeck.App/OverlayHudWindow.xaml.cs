@@ -150,7 +150,7 @@ public partial class OverlayHudWindow : Window
         RootCard.MinWidth = _latchedMinWidth;
     }
 
-    public void UpdateMetrics(SystemControlState sys, GameEntry? runningGame, int targetTdpWatts)
+    public void UpdateMetrics(SystemControlState sys, GameEntry? runningGame, int targetTdpWatts, bool isDesktopCompanion = false)
     {
         if (_level <= 0)
         {
@@ -190,7 +190,15 @@ public partial class OverlayHudWindow : Window
             string fpsPart = sys.CurrentFps > 0
                 ? $"{sys.CurrentFps} FPS · "
                 : (runningGame is { IsCurrentlyRunning: true } ? "-- FPS · " : "");
-            CompactLineText.Text = $"{gameTag}{fpsPart}APU {sys.ApuPowerWatts}W · GPU {sys.GpuTempC}°/CPU {sys.CpuTempC}° · {batStr}";
+            if (isDesktopCompanion)
+            {
+                string cpuTempTag = sys.CpuTempC > 0 ? $"/CPU {sys.CpuTempC}°" : "";
+                CompactLineText.Text = $"{gameTag}{fpsPart}GPU {sys.ApuPowerWatts}W · GPU {sys.GpuTempC}°{cpuTempTag} · RAM {sys.UsedRamGb:F1}G";
+            }
+            else
+            {
+                CompactLineText.Text = $"{gameTag}{fpsPart}APU {sys.ApuPowerWatts}W · GPU {sys.GpuTempC}°/CPU {sys.CpuTempC}° · {batStr}";
+            }
         }
         else if (_level == 2)
         {
@@ -203,8 +211,17 @@ public partial class OverlayHudWindow : Window
                 ? $" | FAN {sys.HardwareService.FanRpm}RPM"
                 : "";
             double vramGb = sys.VramUsedMb / 1024.0;
-            CompactLineText.Text =
-                $"{fpsPart}APU {sys.ApuPowerWatts}W/{shownTargetWatts}W | GPU {sys.GpuUsagePercent}% {sys.GpuTempC}°C VRAM {vramGb:F1}G | CPU {sys.CpuUsagePercent}% {sys.CpuTempC}°C{fanPart} | {batStr}";
+            if (isDesktopCompanion)
+            {
+                string cpuTempTag = sys.CpuTempC > 0 ? $" {sys.CpuTempC}°C" : "";
+                CompactLineText.Text =
+                    $"{fpsPart}GPU {sys.GpuUsagePercent}% {sys.ApuPowerWatts}W {sys.GpuTempC}°C VRAM {vramGb:F1}G | CPU {sys.CpuUsagePercent}%{cpuTempTag} | RAM {sys.UsedRamGb:F1}G";
+            }
+            else
+            {
+                CompactLineText.Text =
+                    $"{fpsPart}APU {sys.ApuPowerWatts}W/{shownTargetWatts}W | GPU {sys.GpuUsagePercent}% {sys.GpuTempC}°C VRAM {vramGb:F1}G | CPU {sys.CpuUsagePercent}% {sys.CpuTempC}°C{fanPart} | {batStr}";
+            }
         }
         else
         {
@@ -224,12 +241,18 @@ public partial class OverlayHudWindow : Window
             HeaderRightText.Text = $"{sys.ScreenWidth}×{sys.ScreenHeight} @ {hzLabel}";
             FpsLineText.Text = sys.CurrentFps > 0
                 ? $"帧率: {sys.CurrentFps} FPS ({sys.FrameTimeMs:F1} ms)"
-                : (sys.HardwareService.DaemonVersion >= 3 ? "帧率: 待检测 DX/全屏渲染" : "帧率: 升级硬件服务 v3 解锁");
+                : (isDesktopCompanion
+                    ? (sys.RtssRunning ? "帧率: RTSS 采集就绪" : "帧率: 启动 RTSS 采集")
+                    : (sys.HardwareService.DaemonVersion >= 3 ? "帧率: 待检测 DX/全屏渲染" : "帧率: 升级硬件服务 v3 解锁"));
 
-            string smuBadge = sys.HardwareService.SmuReady ? $" (设定 {shownTargetWatts}W)" : "";
-            ApuLineText.Text = $"APU: {sys.ApuPowerWatts} W{smuBadge}";
+            string smuBadge = !isDesktopCompanion && sys.HardwareService.SmuReady ? $" (设定 {shownTargetWatts}W)" : "";
+            ApuLineText.Text = isDesktopCompanion
+                ? $"GPU 功耗: {sys.ApuPowerWatts} W"
+                : $"APU: {sys.ApuPowerWatts} W{smuBadge}";
             GpuLineText.Text = $"GPU: {sys.GpuUsagePercent}% · {sys.GfxClockMhz} MHz · {sys.GpuTempC}°C";
-            CpuLineText.Text = $"CPU: {sys.CpuUsagePercent}% · {sys.CpuClockMhz} MHz · {sys.CpuTempC}°C";
+            string cpuClkPart = sys.CpuClockMhz > 0 ? $" · {sys.CpuClockMhz} MHz" : "";
+            string cpuTmpPart = sys.CpuTempC > 0 ? $" · {sys.CpuTempC}°C" : "";
+            CpuLineText.Text = $"CPU: {sys.CpuUsagePercent}%{cpuClkPart}{cpuTmpPart}";
 
             double vramUsedGb = sys.VramUsedMb / 1024.0;
             double vramTotalGb = sys.VramTotalMb > 0 ? sys.VramTotalMb / 1024.0 : 16.0;
@@ -240,25 +263,31 @@ public partial class OverlayHudWindow : Window
             RamLineText.Text = sys.VramUsedMb > 0 || sys.VramTotalMb > 0
                 ? $"{vramPart} · RAM {sys.UsedRamGb:F1}G"
                 : vramPart;
-            FanLineText.Text = sys.HardwareService.ServiceRunning && sys.HardwareService.EcReady
+            FanLineText.Text = !isDesktopCompanion && sys.HardwareService.ServiceRunning && sys.HardwareService.EcReady
                 ? $"风扇: {sys.HardwareService.FanRpm} RPM ({sys.HardwareService.FanMode})"
                 : $"调度: {sys.CpuBoostMode}";
             string bypassOrWatts = sys.IsBypassPower
                 ? $"整机 ≈{sys.SystemDrawWatts:F1}W · 旁路直供"
                 : $"整机 ≈{sys.SystemDrawWatts:F1}W / 输入≈{sys.EstimatedChargerWatts ?? 0:F0}W";
-            PowerLineText.Text = sys.PowerRuntimeMode switch
-            {
-                "charging" => $"{bypassOrWatts} · 正在充电 {sys.BatteryPercent}% (+{sys.BatteryPowerWatts ?? 0:F1}W)",
-                "ac_sustained" => $"{bypassOrWatts} · 持续供电 ({sys.BatteryPercent}%)",
-                "ac_discharging" => $"整机 ≈{sys.SystemDrawWatts:F1}W · 电池放电-{sys.BatteryDischargeWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)",
-                _ => !sys.HasBattery
-                    ? $"整机: ≈{sys.SystemDrawWatts:F1}W (AC 直连)"
-                    : $"整机: {sys.SystemDrawWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)"
-            };
+            PowerLineText.Text = isDesktopCompanion
+                ? (!string.IsNullOrWhiteSpace(sys.RamSummary)
+                    ? $"内存: {sys.UsedRamGb:F1}/{sys.TotalRamGb:F0}G ({sys.RamSummary})"
+                    : $"内存: {sys.UsedRamGb:F1}/{sys.TotalRamGb:F0}G")
+                : sys.PowerRuntimeMode switch
+                {
+                    "charging" => $"{bypassOrWatts} · 正在充电 {sys.BatteryPercent}% (+{sys.BatteryPowerWatts ?? 0:F1}W)",
+                    "ac_sustained" => $"{bypassOrWatts} · 持续供电 ({sys.BatteryPercent}%)",
+                    "ac_discharging" => $"整机 ≈{sys.SystemDrawWatts:F1}W · 电池放电-{sys.BatteryDischargeWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)",
+                    _ => !sys.HasBattery
+                        ? $"整机: ≈{sys.SystemDrawWatts:F1}W (AC 直连)"
+                        : $"整机: {sys.SystemDrawWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)"
+                };
 
             if (_level >= 4)
             {
-                ApuWattsLine.Points = BuildPolylinePoints(sys.ApuWattsHistory, 280, 34, 85);
+                double peakW = sys.ApuWattsHistory.Length > 0 ? sys.ApuWattsHistory.Max() : 0;
+                double wattsMax = isDesktopCompanion ? Math.Max(120, peakW * 1.15) : 85;
+                ApuWattsLine.Points = BuildPolylinePoints(sys.ApuWattsHistory, 280, 34, wattsMax);
                 GpuUsageLine.Points = BuildPolylinePoints(sys.GpuUsageHistory, 280, 34, 100);
             }
         }

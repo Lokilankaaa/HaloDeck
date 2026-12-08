@@ -16,15 +16,22 @@ public sealed class FrozenGameRecord
     public string ProcessName { get; set; } = string.Empty;
     public DateTime FrozenAtUtc { get; set; }
     public long ProcessStartTicksUtc { get; set; }
+    public bool WasMutedBeforeFreeze { get; set; }
+    public bool MutedByFridge { get; set; }
+    public int ReleasedRamMb { get; set; }
 }
 
 /// <summary>
-/// Non-admin handheld quick toolbox + "Game Fridge" (NtSuspendProcess / NtResumeProcess)
+/// Non-admin handheld quick toolbox + "Game Fridge Pro" (WASAPI auto-mute + minimize + NtSuspendProcess + WorkingSet trim)
 /// for single-player games, with guaranteed resume-all cleanup on app exit.
 /// </summary>
 public sealed class HandheldToolboxService : IDisposable
 {
     private const uint ProcessSuspendResume = 0x0800;
+    private const uint ProcessSetQuota = 0x0100;
+    private const uint ProcessQueryLimitedInfo = 0x1000;
+    private const uint ProcessQueryInfo = 0x0400;
+    private const uint ProcessFridgeFull = ProcessSuspendResume | ProcessSetQuota | ProcessQueryInfo;
     public const string GpdKeyboardExePath = @"C:\Program Files\GPD\GPDKeyboard.exe";
     public static bool IsGpdXboxKeyboardAvailable => File.Exists(GetTabTipExePath());
 
@@ -39,6 +46,10 @@ public sealed class HandheldToolboxService : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(nint hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool K32EmptyWorkingSet(nint hProcess);
 
     private readonly object _lock = new();
     private readonly Dictionary<int, FrozenGameRecord> _frozenProcesses = new();
@@ -123,6 +134,7 @@ public sealed class HandheldToolboxService : IDisposable
     public string ToggleGameFridge(int pid, string gameName, bool hasAntiCheat)
     {
         int restoredPid = 0;
+        bool restoreAudioUnmute = false;
         string resultMsg;
         lock (_lock)
         {
@@ -134,7 +146,8 @@ public sealed class HandheldToolboxService : IDisposable
                 _frozenProcesses.Remove(pid);
                 SavePersistedFrozenGamesLocked();
                 restoredPid = pid;
-                resultMsg = $"已解冻恢复「{existing.GameName}」继续运行";
+                restoreAudioUnmute = existing.MutedByFridge && !existing.WasMutedBeforeFreeze;
+                resultMsg = $"☀️ 已解冻恢复「{existing.GameName}」继续运行";
             }
             else if (pid > 0 && IsProcessEffectivelySuspended(pid))
             {
@@ -144,7 +157,8 @@ public sealed class HandheldToolboxService : IDisposable
                 _frozenProcesses.Remove(pid);
                 SavePersistedFrozenGamesLocked();
                 restoredPid = pid;
-                resultMsg = $"已解冻恢复「{gameName}」继续运行";
+                restoreAudioUnmute = true;
+                resultMsg = $"☀️ 已解冻恢复「{gameName}」继续运行";
             }
             else if (_frozenProcesses.Count > 0 && (pid <= 0 || pid == Environment.ProcessId))
             {
@@ -154,7 +168,8 @@ public sealed class HandheldToolboxService : IDisposable
                 _frozenProcesses.Remove(first.Pid);
                 SavePersistedFrozenGamesLocked();
                 restoredPid = first.Pid;
-                resultMsg = $"已解冻恢复「{first.GameName}」继续运行";
+                restoreAudioUnmute = first.MutedByFridge && !first.WasMutedBeforeFreeze;
+                resultMsg = $"☀️ 已解冻恢复「{first.GameName}」继续运行";
             }
             else
             {
@@ -178,18 +193,75 @@ public sealed class HandheldToolboxService : IDisposable
                 long startTicks = 0;
                 try { startTicks = proc.StartTime.ToUniversalTime().Ticks; } catch { }
 
-                nint hProc = OpenProcess(ProcessSuspendResume, false, pid);
+                long wsBeforeBytes = 0;
+                try { wsBeforeBytes = proc.WorkingSet64; } catch { }
+
+                // 1. Auto-mute process audio via WASAPI before freezing so audio buffers never buzz or leak
+                bool mutedByFridge = false;
+                bool wasMutedBefore = false;
+                try
+                {
+                    mutedByFridge = AudioSessionMixerService.TrySetProcessMuted(pid, true, out wasMutedBefore);
+                }
+                catch { }
+
+                // 2. Auto-minimize game window cleanly before suspending threads so user instantly regains desktop
+                try
+                {
+                    nint mainHwnd = Win32Interop.FindMainWindowForProcess(pid);
+                    if (mainHwnd != 0 && Win32Interop.IsWindow(mainHwnd) && !Win32Interop.IsIconic(mainHwnd))
+                    {
+                        Win32Interop.ShowWindowAsync(mainHwnd, Win32Interop.SW_MINIMIZE);
+                        Thread.Sleep(50);
+                    }
+                }
+                catch { }
+
+                bool canTrimRam = true;
+                nint hProc = OpenProcess(ProcessFridgeFull, false, pid);
                 if (hProc == 0)
                 {
+                    canTrimRam = false;
+                    hProc = OpenProcess(ProcessSuspendResume, false, pid);
+                }
+                if (hProc == 0)
+                {
+                    if (mutedByFridge && !wasMutedBefore)
+                    {
+                        try { AudioSessionMixerService.SetProcessMuted(pid, false); } catch { }
+                    }
                     throw new InvalidOperationException($"无法获取进程挂起句柄 (Win32={Marshal.GetLastWin32Error()})。");
                 }
 
+                int releasedRamMb = 0;
                 try
                 {
                     int st = NtSuspendProcess(hProc);
                     if (st < 0)
                     {
+                        if (mutedByFridge && !wasMutedBefore)
+                        {
+                            try { AudioSessionMixerService.SetProcessMuted(pid, false); } catch { }
+                        }
                         throw new InvalidOperationException($"挂起游戏进程失败 (NTSTATUS=0x{st:X8})。");
+                    }
+
+                    // 3. Gently page out idle working-set RAM so browsing/video/work stays silky smooth while frozen
+                    if (canTrimRam)
+                    {
+                        try
+                        {
+                            if (K32EmptyWorkingSet(hProc))
+                            {
+                                proc.Refresh();
+                                long wsAfterBytes = proc.WorkingSet64;
+                                if (wsBeforeBytes > wsAfterBytes)
+                                {
+                                    releasedRamMb = (int)Math.Round((wsBeforeBytes - wsAfterBytes) / (1024.0 * 1024.0));
+                                }
+                            }
+                        }
+                        catch { }
                     }
                 }
                 finally
@@ -203,16 +275,27 @@ public sealed class HandheldToolboxService : IDisposable
                     GameName = gameName,
                     ProcessName = procName,
                     FrozenAtUtc = DateTime.UtcNow,
-                    ProcessStartTicksUtc = startTicks
+                    ProcessStartTicksUtc = startTicks,
+                    WasMutedBeforeFreeze = wasMutedBefore,
+                    MutedByFridge = mutedByFridge,
+                    ReleasedRamMb = releasedRamMb
                 };
                 SavePersistedFrozenGamesLocked();
-                return $"❄️ 已冻结挂起「{gameName}」（功耗降为 0，再次点击即可秒恢复）";
+
+                var details = new List<string> { "GPU 归零" };
+                if (mutedByFridge) details.Add("已自动静音");
+                if (releasedRamMb >= 10) details.Add($"释放 {releasedRamMb} MB 内存");
+                return $"❄️ 已冻结「{gameName}」（{string.Join(" · ", details)}，随时一键秒回）";
             }
         }
 
-        // After process is fully resumed and lock is released, asynchronously restore its window if sleep minimized it
+        // After process is fully resumed and lock is released, restore audio mute and bring window back
         if (restoredPid > 0)
         {
+            if (restoreAudioUnmute)
+            {
+                try { AudioSessionMixerService.SetProcessMuted(restoredPid, false); } catch { }
+            }
             RestoreResumedGameWindowAsync(restoredPid);
         }
         return resultMsg;
@@ -220,24 +303,28 @@ public sealed class HandheldToolboxService : IDisposable
 
     public int ResumeAllFrozenProcesses()
     {
-        var resumedPids = new List<int>();
+        var resumedItems = new List<(int Pid, bool ShouldUnmute)>();
         lock (_lock)
         {
             foreach (var item in _frozenProcesses.Values.ToList())
             {
                 if (ResumeSingleProcessLocked(item.Pid, item.ProcessName))
                 {
-                    resumedPids.Add(item.Pid);
+                    resumedItems.Add((item.Pid, item.MutedByFridge && !item.WasMutedBeforeFreeze));
                 }
             }
             _frozenProcesses.Clear();
             SavePersistedFrozenGamesLocked();
         }
-        foreach (int pid in resumedPids)
+        foreach (var (pid, shouldUnmute) in resumedItems)
         {
+            if (shouldUnmute)
+            {
+                try { AudioSessionMixerService.SetProcessMuted(pid, false); } catch { }
+            }
             RestoreResumedGameWindowAsync(pid);
         }
-        return resumedPids.Count;
+        return resumedItems.Count;
     }
 
     private static bool ResumeSingleProcessLocked(int pid, string expectedProcessName)

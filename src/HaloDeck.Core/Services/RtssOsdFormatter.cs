@@ -26,7 +26,8 @@ public sealed record RtssOsdMetrics(
     double? BatteryPowerWatts,
     int? EstimatedStandbyMinutes,
     string Position = "top-center",
-    double Opacity = 0.86);
+    double Opacity = 0.86,
+    bool IsDesktopCompanion = false);
 
 public sealed record RtssOsdPayload(string Text, byte[]? EmbeddedObjectBuffer);
 
@@ -109,15 +110,25 @@ public static class RtssOsdFormatter
         if (clampedLevel == 1)
         {
             // Sleek single-line Steam Deck pill (1 row tall, auto-fitted width)
-            string body = string.Concat(
-                " <C2><FR> <C7>FPS",
-                " <C8>| ",
-                $"<C7>APU <C3>{m.ApuPowerWatts}<C7>W",
-                " <C8>| ",
-                $"<C4>G <C3>{m.GpuTempC}<C7>C ",
-                $"<C5>C <C3>{m.CpuTempC}<C7>C",
-                " <C8>| ",
-                $"<C6>{powerTag}<C> ");
+            string body = m.IsDesktopCompanion
+                ? string.Concat(
+                    " <C2><FR> <C7>FPS",
+                    " <C8>| ",
+                    $"<C7>GPU <C3>{m.ApuPowerWatts}<C7>W",
+                    " <C8>| ",
+                    $"<C4>G <C3>{m.GpuTempC}<C7>C",
+                    m.CpuTempC > 0 ? $" <C5>C <C3>{m.CpuTempC}<C7>C" : string.Empty,
+                    " <C8>| ",
+                    $"<C6>RAM <C3>{m.UsedRamGb.ToString("F1", ic)}G<C> ")
+                : string.Concat(
+                    " <C2><FR> <C7>FPS",
+                    " <C8>| ",
+                    $"<C7>APU <C3>{m.ApuPowerWatts}<C7>W",
+                    " <C8>| ",
+                    $"<C4>G <C3>{m.GpuTempC}<C7>C ",
+                    $"<C5>C <C3>{m.CpuTempC}<C7>C",
+                    " <C8>| ",
+                    $"<C6>{powerTag}<C> ");
 
             int cols = QuantizeCardCols(MeasureMaxVisibleLineChars(body) + 2, minCols: 42);
             return new RtssOsdPayload(
@@ -131,18 +142,28 @@ public static class RtssOsdFormatter
 
         if (clampedLevel == 2)
         {
-            // Compact 1-line horizontal handheld telemetry bar (fits cleanly at 1080p & 720p)
-            string body = string.Concat(
-                " <C2><FR> <C7>FPS",
-                " <C8>| ",
-                $"<C7>APU <C3>{m.ApuPowerWatts}<C7>/{m.TargetTdpWatts}W",
-                " <C8>| ",
-                $"<C4>GPU <C3>{m.GpuUsagePercent}% {m.GpuTempC}<C7>C <C3>{vramUsedGb.ToString("F1", ic)}<C7>G",
-                " <C8>| ",
-                $"<C5>CPU <C3>{m.CpuUsagePercent}% {m.CpuTempC}<C7>C",
-                fanChip,
-                " <C8>| ",
-                $"<C6>{powerTag}<C> ");
+            // Compact 1-line horizontal telemetry bar
+            string cpuTempPart = m.CpuTempC > 0 ? $" {m.CpuTempC}<C7>C" : string.Empty;
+            string body = m.IsDesktopCompanion
+                ? string.Concat(
+                    " <C2><FR> <C7>FPS",
+                    " <C8>| ",
+                    $"<C4>GPU <C3>{m.GpuUsagePercent}% {m.ApuPowerWatts}W {m.GpuTempC}<C7>C <C3>{vramUsedGb.ToString("F1", ic)}<C7>G",
+                    " <C8>| ",
+                    $"<C5>CPU <C3>{m.CpuUsagePercent}%{cpuTempPart}",
+                    " <C8>| ",
+                    $"<C6>RAM <C3>{m.UsedRamGb.ToString("F1", ic)}G<C> ")
+                : string.Concat(
+                    " <C2><FR> <C7>FPS",
+                    " <C8>| ",
+                    $"<C7>APU <C3>{m.ApuPowerWatts}<C7>/{m.TargetTdpWatts}W",
+                    " <C8>| ",
+                    $"<C4>GPU <C3>{m.GpuUsagePercent}% {m.GpuTempC}<C7>C <C3>{vramUsedGb.ToString("F1", ic)}<C7>G",
+                    " <C8>| ",
+                    $"<C5>CPU <C3>{m.CpuUsagePercent}% {m.CpuTempC}<C7>C",
+                    fanChip,
+                    " <C8>| ",
+                    $"<C6>{powerTag}<C> ");
 
             int cols = QuantizeCardCols(MeasureMaxVisibleLineChars(body) + 2, minCols: 60);
             return new RtssOsdPayload(
@@ -157,9 +178,20 @@ public static class RtssOsdFormatter
         string fanLine = m.FanRpm > 0 ? $"  <C7>FAN <C3>{m.FanRpm}" : string.Empty;
 
         var lines = new StringBuilder(380);
-        lines.Append($" <C2><FR> <C7>FPS (<FT>ms)   <C7>APU <C3>{m.ApuPowerWatts}<C7>/{m.TargetTdpWatts}W   <C6>{powerTag}\n");
-        lines.Append($" <C4>GPU <C3>{m.GpuUsagePercent,3}%  {m.GfxClockMhz,4}<C7>MHz  <C3>{m.GpuTempC,2}<C7>C   {vramStr}\n");
-        lines.Append($" <C5>CPU <C3>{m.CpuUsagePercent,3}%  {m.CpuClockMhz,4}<C7>MHz  <C3>{m.CpuTempC,2}<C7>C   <C7>RAM <C3>{m.UsedRamGb.ToString("F1", ic)}G{fanLine}");
+        if (m.IsDesktopCompanion)
+        {
+            string cpuClkStr = m.CpuClockMhz > 0 ? $"  <C3>{m.CpuClockMhz,4}<C7>MHz" : string.Empty;
+            string cpuTmpStr = m.CpuTempC > 0 ? $"  <C3>{m.CpuTempC,2}<C7>C" : string.Empty;
+            lines.Append($" <C2><FR> <C7>FPS (<FT>ms)   <C7>GPU <C3>{m.ApuPowerWatts}<C7>W   <C6>RAM <C3>{m.UsedRamGb.ToString("F1", ic)}G\n");
+            lines.Append($" <C4>GPU <C3>{m.GpuUsagePercent,3}%  {m.GfxClockMhz,4}<C7>MHz  <C3>{m.GpuTempC,2}<C7>C   {vramStr}\n");
+            lines.Append($" <C5>CPU <C3>{m.CpuUsagePercent,3}%{cpuClkStr}{cpuTmpStr}");
+        }
+        else
+        {
+            lines.Append($" <C2><FR> <C7>FPS (<FT>ms)   <C7>APU <C3>{m.ApuPowerWatts}<C7>/{m.TargetTdpWatts}W   <C6>{powerTag}\n");
+            lines.Append($" <C4>GPU <C3>{m.GpuUsagePercent,3}%  {m.GfxClockMhz,4}<C7>MHz  <C3>{m.GpuTempC,2}<C7>C   {vramStr}\n");
+            lines.Append($" <C5>CPU <C3>{m.CpuUsagePercent,3}%  {m.CpuClockMhz,4}<C7>MHz  <C3>{m.CpuTempC,2}<C7>C   <C7>RAM <C3>{m.UsedRamGb.ToString("F1", ic)}G{fanLine}");
+        }
 
         int cardCols = QuantizeCardCols(MeasureMaxVisibleLineChars(lines.ToString()) + 2, minCols: 48);
 

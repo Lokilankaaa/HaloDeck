@@ -3,11 +3,11 @@
 ; resumable self-updates always retain write permissions without UAC prompts.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.8"
+  #define MyAppVersion "0.7.0"
 #endif
 
 #ifndef MyAppVersionNumeric
-  #define MyAppVersionNumeric "0.6.8.0"
+  #define MyAppVersionNumeric "0.7.0.0"
 #endif
 
 #ifndef SourceDir
@@ -35,7 +35,8 @@ AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 VersionInfoVersion={#MyAppVersionNumeric}
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyAppVersionNumeric}
+VersionInfoProductTextVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes

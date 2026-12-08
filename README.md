@@ -4,11 +4,11 @@
 
 **简体中文** | [English](README.en.md)
 
-**面向 AMD Windows 掌机的总控台、440px 游戏内快捷侧栏 (QAM)、零驱动陀螺仪、OptiScaler 超分管理与 Decky 风格 C# 插件平台**
-*GPD Win 5 (Strix Halo / Radeon 8060S) 旗舰深度适配 · 兼容主流 AMD Windows 掌机 · 中英双语热切换*
+**Windows 掌机总控台、440px 液态玻璃游戏内侧栏 (QAM)、700+ OptiScaler 超分管理、电池养护与 Decky 风格 C# 插件平台**
+*GPD Win 5 (Strix Halo / Radeon 8060S) 旗舰原生满血适配 · 通用掌机原厂共存 & 全系 Windows PC（NVIDIA / AMD / Intel）零驱动轻量模式 · 中英双语热切换*
 
 [![Release](https://img.shields.io/github/v/release/Lokilankaaa/HaloDeck?display_name=tag&style=flat-square&color=0A84FF)](https://github.com/Lokilankaaa/HaloDeck/releases)
-[![License](https://img.shields.io/github/license/Lokilankaaa/HaloDeck?style=flat-square&color=30D158)](LICENSE)
+[![License](https://img.shields.io/license/Lokilankaaa/HaloDeck?style=flat-square&color=30D158)](LICENSE)
 [![Platform](https://img.shields.io/badge/.NET%208-Windows%2010%2F11%20x64-1f6feb?style=flat-square)](HaloDeck.sln)
 [![Language](https://img.shields.io/badge/i18n-中文%20%2F%20English-7c3aed?style=flat-square)](README.en.md)
 [![AI Skill](https://img.shields.io/badge/Agent%20Skill-halodeck--plugin--dev-ff7b00?style=flat-square)](.agents/skills/halodeck-plugin-dev/SKILL.md)
@@ -16,13 +16,13 @@
 
 </div>
 
-HaloDeck 将 **开放 TDP / 稳帧省电 / 双风扇 EC 控温**、**零驱动 BMI160/BMI260 陀螺仪体感瞄准 & Cemuhook DSU**、**无钩子 ETW 帧率悬浮窗**、**OptiScaler (FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X 多帧生成)**、**Decky 风格插件商店（内置零依赖 `.NET 8` C# 插件运行器 `--plugin-worker`）** 以及 **应用内免限流原地自我更新** 集于一身。提供 **1200×640 主控台** 与 **440px 快捷侧栏 (QAM)** 双端一致体验，全程原生支持掌机手柄（`方向键 / A / B / X / Y / LB / RB`）与触控操作。
+HaloDeck 将 **GPD Win 5 原生 SMU 功耗墙 / 双风扇 EC 控温 / 零冲突背键**、**零驱动 BMI160/BMI260 陀螺仪体感瞄准 & Cemuhook DSU**、**电池健康与智能充电养护**、**无钩子 ETW / NVML / RTSS 帧率悬浮窗**、**OptiScaler 超分管理（700+ 官方兼容库 · FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X / RTX 40/50 原生 DLSS-G）**、**自定义/非 Steam 游戏自动封面刮削**、**游戏冰箱一键冻结**、**Decky 风格插件商店（内置零依赖 `.NET 8` C# 插件运行器 `--plugin-worker`）** 以及 **应用内断点续传原地自我更新** 集于一身。在非 GPD 掌机（ROG Ally / Legion Go 等）与台式机/笔记本上自动启用 **零内核驱动共存/桌面轻量模式**，不与原厂控制中心冲突。
 
 ---
 
 ## 界面与官方插件实拍
 
-> 内置 **掌机大磁贴 (`Bento`) / 桌面仪表盘 (`Cockpit`)** 双布局、**极光深色 (`Aurora`) / 凝霜浅色 (`Frost`)** 双主题，以及 **简体中文 / English / 自动** 无损实时切换。
+> 内置 **掌机大磁贴 (`Bento`) / 桌面仪表盘 (`Cockpit`)** 双布局、**极光深色 (`Aurora`) / 凝霜浅色 (`Frost`) / 液态暗玻璃 (`Liquid Dark`) / 液态冰晶 (`Liquid Light`)** 四套主题，以及 **简体中文 / English / 自动** 无损实时切换。
 
 ### 掌机总控台 (`HaloDeck Console`)
 

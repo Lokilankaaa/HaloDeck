@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     {
         _bridge = bridge;
         InitializeComponent();
+        Title = _bridge.ResolveMainWindowTitle();
         _backdropMode = _bridge.CurrentWindowBackdrop;
         _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
         StateChanged += (_, _) => UpdateRootPaddingForWindowState();
@@ -109,16 +110,92 @@ public partial class MainWindow : Window
         }
     }
 
+    public void NotifyDisplayOrDwmChanged()
+    {
+        ApplyBackdrop(_backdropMode, _solidLightTone);
+        if (IsVisible)
+        {
+            RefreshWebViewCompositorSurface();
+        }
+    }
+
+    public void RefreshWebViewCompositorSurface()
+    {
+        try
+        {
+            UpdateLayout();
+            ConsoleWebView.InvalidateMeasure();
+            ConsoleWebView.InvalidateArrange();
+            ConsoleWebView.InvalidateVisual();
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0)
+            {
+                Win32Interop.RefreshWindowSurface(hwnd);
+            }
+            if (ConsoleWebView.CoreWebView2 is { } core)
+            {
+                _ = core.ExecuteScriptAsync("window.__hoForceRepaint && window.__hoForceRepaint()");
+            }
+        }
+        catch
+        {
+            // Ignore transient surface invalidation errors
+        }
+    }
+
     public Task EnsureInitializedOffscreenForVerifyAsync()
     {
-        return _webViewInitTask ??= InitializeWebViewCoreAsync();
+        return EnsureWebViewInitializedSafeAsync();
+    }
+
+    private async Task EnsureWebViewInitializedSafeAsync()
+    {
+        var task = _webViewInitTask ??= InitializeWebViewCoreAsync();
+        try
+        {
+            await task;
+        }
+        catch
+        {
+            if (ReferenceEquals(_webViewInitTask, task))
+            {
+                _webViewInitTask = null;
+            }
+            throw;
+        }
     }
 
     private async Task InitializeWebViewCoreAsync()
     {
-        await _bridge.AttachWebViewAsync(ConsoleWebView, "console");
-        WebViewInitialized = true;
         ApplyBackdrop(_backdropMode, _solidLightTone);
+        await _bridge.AttachWebViewAsync(
+            ConsoleWebView,
+            "console",
+            onProcessFailed: browserExited =>
+            {
+                Dispatcher.BeginInvoke(async () =>
+                {
+                    try
+                    {
+                        if (browserExited)
+                        {
+                            WebViewInitialized = false;
+                            _webViewInitTask = null;
+                            if (IsVisible) await EnsureWebViewInitializedSafeAsync();
+                        }
+                        else
+                        {
+                            ApplyBackdrop(_backdropMode, _solidLightTone);
+                            RefreshWebViewCompositorSurface();
+                            ConsoleWebView.CoreWebView2?.Reload();
+                        }
+                    }
+                    catch { }
+                });
+            },
+            onNavigationCompleted: () => Dispatcher.BeginInvoke(RefreshWebViewCompositorSurface));
+        WebViewInitialized = true;
+        RefreshWebViewCompositorSurface();
     }
 
     public void SetFullscreenMode(bool fullscreen)
