@@ -19,6 +19,7 @@ public sealed class GameLibraryService
     private readonly SteamLibraryScanner _steamScanner = new();
     private readonly EpicGogXboxScanner _otherScanner = new();
     private readonly InjectionEngine _injectionEngine;
+    private readonly GameArtworkScraper _artworkScraper;
     private readonly string _customGamesPath;
 
     public GameLibraryService(InjectionEngine injectionEngine, string? appDataRoot = null)
@@ -26,7 +27,10 @@ public sealed class GameLibraryService
         _injectionEngine = injectionEngine;
         var root = HaloDeckPaths.ResolveAppDataRoot(appDataRoot);
         _customGamesPath = Path.Combine(root, "custom_games.json");
+        _artworkScraper = new GameArtworkScraper(appDataRoot);
     }
+
+    public GameArtworkScraper ArtworkScraper => _artworkScraper;
 
     public async Task<IReadOnlyList<GameEntry>> ScanAllAsync(IEnumerable<string>? excludedIds = null, CancellationToken ct = default)
     {
@@ -85,6 +89,18 @@ public sealed class GameLibraryService
         game.AntiCheat = AntiCheatDetector.Detect(game.InstallDirectory, game.TargetRenderDirectory);
         game.AutoInjectExcluded = excluded?.Contains(game.Id) ?? false;
 
+        // Attach locally cached scraped/custom artwork when available (serves offline via covers.halodeck.local)
+        var (cachedCover, cachedHero) = _artworkScraper.TryGetCachedArtwork(game.Id);
+        if (!string.IsNullOrWhiteSpace(cachedCover))
+        {
+            game.CoverImageUrl = cachedCover;
+        }
+        if (!string.IsNullOrWhiteSpace(cachedHero))
+        {
+            game.HeroImageUrl = cachedHero;
+            game.HeroBlurImageUrl ??= cachedHero;
+        }
+
         RefreshInjectionStatus(game);
         return game;
     }
@@ -134,16 +150,19 @@ public sealed class GameLibraryService
     public GameEntry AddCustomGame(string pathInput, string? customTitle = null)
     {
         string installDir;
+        string targetRenderDir;
         string? exePath = null;
 
         if (File.Exists(pathInput))
         {
             exePath = Path.GetFullPath(pathInput);
-            installDir = Path.GetDirectoryName(exePath)!;
+            targetRenderDir = Path.GetDirectoryName(exePath)!;
+            installDir = GameArtworkScraper.ResolveSmartInstallRoot(exePath);
         }
         else if (Directory.Exists(pathInput))
         {
             installDir = Path.GetFullPath(pathInput);
+            targetRenderDir = installDir;
         }
         else
         {
@@ -153,9 +172,7 @@ public sealed class GameLibraryService
         var idHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(installDir.ToLowerInvariant())))[..12];
         var title = !string.IsNullOrWhiteSpace(customTitle)
             ? customTitle.Trim()
-            : exePath is not null
-                ? Path.GetFileNameWithoutExtension(exePath)
-                : Path.GetFileName(installDir.TrimEnd(Path.DirectorySeparatorChar));
+            : GameArtworkScraper.InferCustomGameTitle(exePath, installDir);
 
         var entry = new GameEntry
         {
@@ -163,7 +180,7 @@ public sealed class GameLibraryService
             Title = title,
             Platform = GamePlatform.Custom,
             InstallDirectory = installDir,
-            TargetRenderDirectory = installDir,
+            TargetRenderDirectory = targetRenderDir,
             MainExecutablePath = exePath
         };
 
@@ -176,8 +193,40 @@ public sealed class GameLibraryService
         return entry;
     }
 
+    public bool UpdateCustomGameMetadata(
+        string gameId,
+        string? newTitle = null,
+        string? coverImageUrl = null,
+        string? heroImageUrl = null)
+    {
+        var existing = LoadCustomGames();
+        var item = existing.FirstOrDefault(g => string.Equals(g.Id, gameId, StringComparison.OrdinalIgnoreCase));
+        if (item is null)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(newTitle))
+        {
+            item.Title = newTitle.Trim();
+        }
+        if (coverImageUrl is not null)
+        {
+            item.CoverImageUrl = string.IsNullOrWhiteSpace(coverImageUrl) ? null : coverImageUrl;
+        }
+        if (heroImageUrl is not null)
+        {
+            item.HeroImageUrl = string.IsNullOrWhiteSpace(heroImageUrl) ? null : heroImageUrl;
+            item.HeroBlurImageUrl = item.HeroImageUrl;
+        }
+
+        SaveCustomGames(existing);
+        return true;
+    }
+
     public void RemoveCustomGame(string gameId)
     {
+        _artworkScraper.DeleteCachedArtwork(gameId);
         var existing = LoadCustomGames();
         if (existing.RemoveAll(g => string.Equals(g.Id, gameId, StringComparison.OrdinalIgnoreCase)) > 0)
         {

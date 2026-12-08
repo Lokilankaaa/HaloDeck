@@ -866,7 +866,22 @@ public partial class App : System.Windows.Application
         if (fgElevated && _lastElevatedQamHintPid != fgPid)
         {
             _lastElevatedQamHintPid = fgPid;
-            _bridge?.NotifyToast("warn", "检测到当前游戏以管理员权限运行，建议在「手柄与设置」点击「立即提权重启」以获得完整焦点与 Insert 按键穿透");
+            const string msg = "检测到当前游戏以管理员权限运行（如《鸣潮》等 ACE 反作弊游戏），普通权限侧栏可能被遮挡或无法获取焦点。建议在「设置」开启「以管理员身份运行」并重启，或将游戏切为「无边框窗口」。";
+            _bridge?.NotifyToast("warn", msg);
+            try { _trayIcon?.ShowBalloonTip(5000, "HaloDeck · 检测到管理员权限游戏", msg, System.Windows.Forms.ToolTipIcon.Warning); } catch { }
+        }
+        else if (!fgElevated &&
+                 !_qamWindow.EverFocusedSinceShow &&
+                 msSinceShown >= 350 &&
+                 Win32Interop.IsD3DExclusiveFullscreenActive() &&
+                 _lastElevatedQamHintPid != fgPid &&
+                 fgPid != 0 &&
+                 fgPid != (uint)Environment.ProcessId)
+        {
+            _lastElevatedQamHintPid = fgPid;
+            const string fsMsg = "检测到当前游戏处于独占全屏，Windows 侧栏可能被压在画面底层。请将游戏图像模式切为「无边框窗口」(Borderless) 或按 Alt+Enter。";
+            _bridge?.NotifyToast("warn", fsMsg);
+            try { _trayIcon?.ShowBalloonTip(5000, "HaloDeck · 独占全屏提示", fsMsg, System.Windows.Forms.ToolTipIcon.Info); } catch { }
         }
 
         if (FrontendFocusArbitrator.ShouldAutoDismissQamOnExternalForeground(
@@ -877,7 +892,9 @@ public partial class App : System.Windows.Application
                 (uint)Environment.ProcessId,
                 tabTipVisible,
                 externalForegroundIsElevated: fgElevated,
-                selfIsElevated: selfElevated))
+                selfIsElevated: selfElevated,
+                qamWebViewInitialized: _qamWindow.WebViewInitialized,
+                qamEverFocusedSinceShow: _qamWindow.EverFocusedSinceShow))
         {
             _qamWindow.HideWithoutRestoringGame();
             UpdateUiActiveFlag();
@@ -1032,7 +1049,8 @@ public partial class App : System.Windows.Application
             mainFocused,
             desktopHasNoForeground,
             qamFocusBlockedByElevation,
-            tabTipVisible: tabTipVisible);
+            tabTipVisible: tabTipVisible,
+            qamEverFocusedSinceShow: _qamWindow?.EverFocusedSinceShow ?? true);
 
         _inputHub.ActiveUiTarget = nextTarget;
 
@@ -1401,6 +1419,11 @@ public partial class App : System.Windows.Application
         else if (e.Reason == SessionSwitchReason.SessionUnlock)
         {
             _inputHub?.ReinstallKeyboardHook();
+            Dispatcher.BeginInvoke(() =>
+            {
+                _qamWindow?.NotifyDisplayOrDwmChanged();
+                _mainWindow?.NotifyDisplayOrDwmChanged();
+            });
             if (ShouldSuppressLegacyOsk())
             {
                 _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
@@ -1433,6 +1456,11 @@ public partial class App : System.Windows.Application
         {
             _inputHub?.ReinstallKeyboardHook();
             _bridge?.NotifySystemPowerResume($"WM_POWERBROADCAST:0x{wp:X}");
+            Dispatcher.BeginInvoke(() =>
+            {
+                _qamWindow?.NotifyDisplayOrDwmChanged();
+                _mainWindow?.NotifyDisplayOrDwmChanged();
+            });
             if (ShouldSuppressLegacyOsk())
             {
                 _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);
@@ -1450,6 +1478,11 @@ public partial class App : System.Windows.Application
                     {
                         _inputHub?.ReinstallKeyboardHook();
                         _bridge?.NotifySystemPowerResume("DisplayWake");
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            _qamWindow?.NotifyDisplayOrDwmChanged();
+                            _mainWindow?.NotifyDisplayOrDwmChanged();
+                        });
                         if (ShouldSuppressLegacyOsk())
                         {
                             _ = HandheldToolboxService.SuppressLegacyOskAcrossSleepWakeAsync(shouldSuppress: true);

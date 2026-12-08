@@ -6,6 +6,21 @@
   window.addEventListener("error", (e) => window.__hoErrors.push(e.message || String(e)));
   window.addEventListener("unhandledrejection", (e) => window.__hoErrors.push(String(e.reason || e)));
 
+  // Lightweight compositor repaint nudge used by QamWindow/MainWindow after cold boot, DPI switch, or DWM resume
+  window.__hoForceRepaint = () => {
+    try {
+      const root = document.documentElement;
+      if (!root) return;
+      root.style.transform = "translateZ(0)";
+      void root.offsetHeight;
+      requestAnimationFrame(() => {
+        root.style.transform = "";
+      });
+    } catch {
+      // Ignore transient style errors
+    }
+  };
+
   const IS_QAM = new URLSearchParams(window.location.search).get("mode") === "qam";
   document.body.classList.toggle("mode-qam", IS_QAM);
   document.body.classList.toggle("mode-console", !IS_QAM);
@@ -1895,6 +1910,20 @@
     if (snap.activeInspectGame) return snap.activeInspectGame;
     if (snap.runningGame && snap.runningGame.isCurrentlyRunning) return snap.runningGame;
     return (snap.games || [])[0] || null;
+  }
+
+  function isCustomGame(game) {
+    return !!game && (game.platform === "Custom" || String(game.id || "").startsWith("custom:"));
+  }
+
+  function findGameById(gameId) {
+    if (!gameId) return null;
+    const snap = state.snapshot;
+    const fromList = (snap?.games || []).find((g) => g.id === gameId);
+    if (fromList) return fromList;
+    if (snap?.activeInspectGame?.id === gameId) return snap.activeInspectGame;
+    if (snap?.runningGame?.id === gameId) return snap.runningGame;
+    return null;
   }
 
   function syncAmbientBackdrop(game) {
@@ -5496,7 +5525,13 @@
             <div class="hero-body" style="padding:8px 12px 10px;gap:7px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div class="cap-strip">${active ? renderCapabilities(active) : ""}</div>
-                <div style="display:flex;gap:5px;flex-shrink:0;">
+                <div style="display:flex;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+                  ${active && (isCustomGame(active) || !active.coverImageUrl)
+                    ? `<button id="btnEditGameCover" class="btn btn-sm" data-focusable="true" title="在线刮削或导入本地封面">${active.coverImageUrl ? "换封面" : "刮削封面"}</button>`
+                    : ""}
+                  ${isCustomGame(active)
+                    ? `<button id="btnRemoveActiveCustomGame" class="btn btn-sm btn-danger-soft" data-focusable="true" title="从游戏库移除此自定义游戏">移除</button>`
+                    : ""}
                   <button id="btnOpenConsoleGamePicker" class="btn btn-sm btn-primary" data-focusable="true">切换游戏 (${games.length}) ▸</button>
                   <button id="btnAddExeInline" class="btn btn-sm" data-focusable="true">+ EXE</button>
                 </div>
@@ -5915,18 +5950,26 @@
               const caps = g.nativeUpscalers || {};
               const capTag = caps.hasDlssG ? "DLSS-G" : caps.hasDlss ? "DLSS" : caps.hasXeSs ? "XeSS" : "常规";
               const isSel = active && active.id === g.id;
+              const custom = isCustomGame(g);
               return `
-                <button class="lib-list-row ${isSel ? "active" : ""}" data-open-game="${esc(g.id)}" data-focusable="true">
+                <div role="button" tabindex="0" class="lib-list-row ${isSel ? "active" : ""}" data-open-game="${esc(g.id)}" data-focusable="true">
                   <div class="lib-list-main">
                     <strong>${esc(g.title)}</strong>
                     <span class="lib-list-path">${esc(g.platform)} · ${esc(g.engine)} · ${esc(g.targetRenderDirectory)}</span>
                   </div>
                   <div class="lib-list-badges">
+                    ${custom ? `<span class="pill-badge">自定义</span>` : ""}
                     <span class="pill-badge ${caps.hasDlss ? "blue" : ""}">${capTag}</span>
                     ${g.isCurrentlyRunning ? `<span class="pill-badge live">运行中</span>` : ""}
                     <span class="pill-badge ${g.injection?.isInjected ? "blue" : ""}">${g.injection?.isInjected ? "已注入" : "原生未注入"}</span>
+                    ${custom || !g.coverImageUrl
+                      ? `<button type="button" class="lib-row-act-btn" data-edit-cover="${esc(g.id)}" title="刮削 / 更换封面">${g.coverImageUrl ? "封面" : "刮封面"}</button>`
+                      : ""}
+                    ${custom
+                      ? `<button type="button" class="lib-row-act-btn is-danger" data-remove-custom-game="${esc(g.id)}" title="从游戏库移除此自定义游戏">删除</button>`
+                      : ""}
                   </div>
-                </button>
+                </div>
               `;
             }).join("")}
           </div>
@@ -5939,11 +5982,12 @@
           ` : filtered.map((g) => {
             const caps = g.nativeUpscalers || {};
             const capTag = caps.hasDlssG ? "DLSS-G" : caps.hasDlss ? "DLSS" : caps.hasXeSs ? "XeSS" : "常规";
-            const statusText = g.injection?.isInjected ? "已注入 · 可配置" : g.isCurrentlyRunning ? "运行中" : `${g.engine}`;
+            const custom = isCustomGame(g);
+            const statusText = g.injection?.isInjected ? "已注入 · 可配置" : g.isCurrentlyRunning ? "运行中" : (custom ? `自定义 · ${g.engine}` : `${g.engine}`);
             return `
-              <button class="poster-card ${active && active.id === g.id ? "active" : ""}"
-                      data-open-game="${esc(g.id)}"
-                      data-focusable="true">
+              <div role="button" tabindex="0" class="poster-card ${active && active.id === g.id ? "active" : ""}"
+                   data-open-game="${esc(g.id)}"
+                   data-focusable="true">
                 ${g.coverImageUrl
                   ? `<img class="poster-img" src="${esc(g.coverImageUrl)}" alt="${esc(g.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
                      <div class="poster-fallback" style="display:none"><span style="font-weight:700;color:#c7d2e4">${esc(g.title)}</span></div>`
@@ -5951,15 +5995,34 @@
                 <div class="poster-scrim"></div>
                 <div class="poster-top">
                   <span class="pill-badge ${caps.hasDlss ? "blue" : ""}">${capTag}</span>
-                  ${g.injection?.isInjected
-                    ? `<span class="pill-badge blue">已注入</span>`
-                    : g.isCurrentlyRunning ? `<span class="pill-badge live">运行中</span>` : ""}
+                  <div class="poster-top-right">
+                    ${g.injection?.isInjected
+                      ? `<span class="pill-badge blue">已注入</span>`
+                      : g.isCurrentlyRunning ? `<span class="pill-badge live">运行中</span>` : ""}
+                    ${custom || !g.coverImageUrl ? `
+                      <button type="button" class="poster-icon-btn" data-edit-cover="${esc(g.id)}" title="在线刮削或导入本地封面" aria-label="刮削封面">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                          <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                          <polyline points="21 15 16 10 5 21"></polyline>
+                        </svg>
+                      </button>
+                    ` : ""}
+                    ${custom ? `
+                      <button type="button" class="poster-icon-btn is-danger" data-remove-custom-game="${esc(g.id)}" title="移除自定义游戏" aria-label="删除自定义游戏">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                          <line x1="18" y1="6" x2="6" y2="18"></line>
+                          <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                      </button>
+                    ` : ""}
+                  </div>
                 </div>
                 <div class="poster-bottom">
                   <div class="poster-title">${esc(g.title)}</div>
                   <div class="poster-sub">${esc(statusText)}</div>
                 </div>
-              </button>
+              </div>
             `;
           }).join("")}
         </div>`}
@@ -6695,20 +6758,22 @@
               ` : games.map((g) => {
                 const isSel = active && active.id === g.id;
                 const gInj = g.injection;
+                const custom = isCustomGame(g);
                 const gSub = gInj?.isInjected
                   ? `已注入 · ${formatConfigSummary(gInj.appliedConfig || DEFAULT_CONFIG, true)}`
-                  : `${g.platform} · ${g.engine} · 原生未注入`;
+                  : `${custom ? "自定义" : g.platform} · ${g.engine} · 原生未注入`;
                 return `
-                  <button class="qam-game-row ${isSel ? "active" : ""}" data-select-game="${esc(g.id)}" data-focusable="true">
+                  <div role="button" tabindex="0" class="qam-game-row ${isSel ? "active" : ""}" data-select-game="${esc(g.id)}" data-focusable="true">
                     <div class="qam-game-row-top">
                       <span class="qam-game-row-title">${esc(g.title)}</span>
-                      <div style="display:flex;gap:4px;flex-shrink:0;">
+                      <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
                         ${g.isCurrentlyRunning ? `<span class="hh-card-badge live">运行中</span>` : ""}
                         <span class="hh-card-badge ${gInj?.isInjected ? "live" : "warn"}">${gInj?.isInjected ? "已注入" : "未注入"}</span>
+                        ${custom ? `<button type="button" class="qam-del-custom-btn" data-remove-custom-game="${esc(g.id)}" title="移除自定义游戏">✕</button>` : ""}
                       </div>
                     </div>
                     <span class="qam-game-row-sub">${esc(gSub)}</span>
-                  </button>
+                  </div>
                 `;
               }).join("")}
             </div>
@@ -10323,7 +10388,8 @@
     });
 
     document.querySelectorAll("[data-select-game]").forEach((el) => {
-      el.addEventListener("click", async () => {
+      el.addEventListener("click", async (e) => {
+        if (e.target?.closest?.("[data-remove-custom-game], [data-edit-cover]")) return;
         state._userModifiedConfig = false;
         await rpc("selectRunningFallback", { gameId: el.dataset.selectGame });
         if (IS_QAM) {
@@ -10418,7 +10484,8 @@
       });
     });
     document.querySelectorAll("[data-open-game]").forEach((el) => {
-      el.addEventListener("click", async () => {
+      el.addEventListener("click", async (e) => {
+        if (e.target?.closest?.("[data-edit-cover], [data-remove-custom-game]")) return;
         state._userModifiedConfig = false;
         await rpc("selectRunningFallback", { gameId: el.dataset.openGame });
         state.tab = "opti";
@@ -10427,6 +10494,28 @@
         syncConfigFromActiveGame(state.snapshot);
         render();
       });
+    });
+    document.querySelectorAll("[data-edit-cover]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const gid = el.dataset.editCover;
+        if (gid) openGameCoverModal(gid);
+      });
+    });
+    document.querySelectorAll("[data-remove-custom-game]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const gid = el.dataset.removeCustomGame;
+        if (gid) openRemoveCustomGameModal(gid);
+      });
+    });
+    document.getElementById("btnEditGameCover")?.addEventListener("click", () => {
+      const g = getActiveGame();
+      if (g) openGameCoverModal(g.id);
+    });
+    document.getElementById("btnRemoveActiveCustomGame")?.addEventListener("click", () => {
+      const g = getActiveGame();
+      if (g && isCustomGame(g)) openRemoveCustomGameModal(g.id);
     });
     document.getElementById("btnScanGames")?.addEventListener("click", async () => {
       showToast("正在扫描 Steam 与本地游戏目录...");
@@ -10440,7 +10529,7 @@
         state.tab = "opti";
         state.optiSubTab = "tune";
         render();
-        showToast(`已添加 ${entry.title}`, "success");
+        showToast(`已添加 ${entry.title}，正在自动刮削封面...`, "success");
       }
     };
     document.getElementById("btnAddExeInline")?.addEventListener("click", addExeHandler);
@@ -11945,6 +12034,169 @@
     } catch (err) {
       body.innerHTML = `<div style="padding:14px;color:#f87171;">探针运行失败：${esc(err?.message || String(err))}</div>`;
     }
+  }
+
+  function openRemoveCustomGameModal(gameId) {
+    const game = findGameById(gameId);
+    if (!game || !isCustomGame(game)) return;
+
+    const modal = document.getElementById("modalBackdrop");
+    const titleEl = document.getElementById("modalTitle");
+    const subEl = document.getElementById("modalSubtitle");
+    const body = document.getElementById("modalBody");
+    if (!modal || !titleEl || !subEl || !body) return;
+
+    titleEl.textContent = "移除自定义游戏";
+    subEl.textContent = game.title;
+    body.innerHTML = `
+      <div class="cover-modal-confirm">
+        <p style="margin:0 0 8px;font-size:13px;color:var(--text-primary);">
+          确定要将 <strong>${esc(game.title)}</strong> 从 HaloDeck 游戏库中移除吗？
+        </p>
+        <p style="margin:0 0 12px;font-size:11.5px;color:var(--text-secondary);line-height:1.5;">
+          仅删除 HaloDeck 的自定义列表记录与本地封面缓存，<strong>绝不会删除或修改你的游戏本体文件</strong>。<br />
+          路径：${esc(game.mainExecutablePath || game.installDirectory)}
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button id="btnCancelRemoveCustom" class="btn btn-sm" data-focusable="true">取消</button>
+          <button id="btnConfirmRemoveCustom" class="btn btn-sm btn-danger-soft" data-focusable="true">确认移除</button>
+        </div>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    localizeSubtree(modal);
+
+    body.querySelector("#btnCancelRemoveCustom")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      applySpatialFocus();
+    });
+    body.querySelector("#btnConfirmRemoveCustom")?.addEventListener("click", async () => {
+      try {
+        await rpc("removeCustomGame", { gameId: game.id });
+        modal.classList.add("hidden");
+        showToast(`已移除自定义游戏：${game.title}`, "success");
+        render();
+      } catch (err) {
+        showToast(err?.message || String(err), "error");
+      }
+    });
+  }
+
+  function openGameCoverModal(gameId) {
+    const game = findGameById(gameId);
+    if (!game) return;
+    const custom = isCustomGame(game);
+
+    const modal = document.getElementById("modalBackdrop");
+    const titleEl = document.getElementById("modalTitle");
+    const subEl = document.getElementById("modalSubtitle");
+    const body = document.getElementById("modalBody");
+    if (!modal || !titleEl || !subEl || !body) return;
+
+    const renderCoverModal = (curGame, busyMsg = "") => {
+      titleEl.textContent = custom ? "封面刮削与自定义游戏管理" : "封面刮削与自定义海报";
+      subEl.textContent = curGame.mainExecutablePath || curGame.installDirectory;
+
+      body.innerHTML = `
+        <div class="cover-modal-grid">
+          <div class="cover-modal-preview">
+            ${curGame.coverImageUrl
+              ? `<img src="${esc(curGame.coverImageUrl)}" alt="${esc(curGame.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                 <div class="poster-fallback" style="display:none"><span>${esc(curGame.title)}</span></div>`
+              : `<div class="poster-fallback"><span>暂无封面</span></div>`}
+          </div>
+          <div class="cover-modal-form">
+            ${custom ? `
+              <div class="cover-field">
+                <label for="inpCustomGameTitle">游戏显示名称</label>
+                <div class="cover-input-row">
+                  <input id="inpCustomGameTitle" type="text" value="${esc(curGame.title)}" placeholder="如 鸣潮 / Wuthering Waves" />
+                  <button id="btnSaveCustomTitle" class="btn btn-sm" data-focusable="true" ${busyMsg ? "disabled" : ""}>改名并刮削</button>
+                </div>
+              </div>
+            ` : ""}
+
+            <div class="cover-field">
+              <label for="inpCoverSearchQuery">在线刮削关键词（支持 Steam / 国产二游中英文名）</label>
+              <div class="cover-input-row">
+                <input id="inpCoverSearchQuery" type="text" value="${esc(curGame.title)}" placeholder="输入中英文游戏名，如 鸣潮 / Wuthering Waves / 原神" />
+                <button id="btnScrapeCoverNow" class="btn btn-sm btn-primary" data-focusable="true" ${busyMsg ? "disabled" : ""}>在线刮削</button>
+              </div>
+            </div>
+
+            ${busyMsg ? `<div class="cover-modal-status">${esc(busyMsg)}</div>` : ""}
+
+            <div class="cover-modal-actions">
+              <button id="btnPickLocalCover" class="btn btn-sm" data-focusable="true" ${busyMsg ? "disabled" : ""}>选择本地图片...</button>
+              ${custom ? `<button id="btnDeleteFromCoverModal" class="btn btn-sm btn-danger-soft" data-focusable="true" ${busyMsg ? "disabled" : ""}>移除此自定义游戏</button>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+      localizeSubtree(modal);
+
+      body.querySelector("#btnScrapeCoverNow")?.addEventListener("click", async () => {
+        const q = (body.querySelector("#inpCoverSearchQuery")?.value || "").trim();
+        renderCoverModal(curGame, "正在从 Steam / 在线库匹配高清封面...");
+        try {
+          const res = await rpc("scrapeGameCover", { gameId: curGame.id, query: q || curGame.title });
+          const refreshed = findGameById(curGame.id) || {
+            ...curGame,
+            coverImageUrl: res?.coverImageUrl || curGame.coverImageUrl,
+            heroImageUrl: res?.heroImageUrl || curGame.heroImageUrl
+          };
+          if (res?.found) {
+            showToast(res.message || "封面刮削成功", "success");
+          } else {
+            showToast(res?.message || "未匹配到在线封面，可更换关键词或导入本地图片", "warn");
+          }
+          renderCoverModal(refreshed);
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+          renderCoverModal(curGame);
+        }
+      });
+
+      body.querySelector("#btnSaveCustomTitle")?.addEventListener("click", async () => {
+        const nextTitle = (body.querySelector("#inpCustomGameTitle")?.value || "").trim();
+        if (!nextTitle) {
+          showToast("游戏名称不能为空", "warn");
+          return;
+        }
+        renderCoverModal(curGame, "正在保存名称并刮削封面...");
+        try {
+          const res = await rpc("renameCustomGame", { gameId: curGame.id, title: nextTitle, rescrape: true });
+          const refreshed = findGameById(curGame.id) || { ...curGame, title: nextTitle };
+          showToast(res?.scraped?.found ? `已重命名为「${nextTitle}」并更新封面` : `已重命名为「${nextTitle}」`, "success");
+          renderCoverModal(refreshed);
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+          renderCoverModal(curGame);
+        }
+      });
+
+      body.querySelector("#btnPickLocalCover")?.addEventListener("click", async () => {
+        try {
+          const res = await rpc("pickGameCoverFile", { gameId: curGame.id });
+          if (res?.found) {
+            const refreshed = findGameById(curGame.id) || { ...curGame, coverImageUrl: res.coverImageUrl };
+            showToast(res.message || "已应用本地封面", "success");
+            renderCoverModal(refreshed);
+          } else if (res && !res.found && res.message) {
+            showToast(res.message, "warn");
+          }
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+        }
+      });
+
+      body.querySelector("#btnDeleteFromCoverModal")?.addEventListener("click", () => {
+        openRemoveCustomGameModal(curGame.id);
+      });
+    };
+
+    modal.classList.remove("hidden");
+    renderCoverModal(game);
   }
 
   function openAppUpdateModal() {

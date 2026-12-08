@@ -18,8 +18,12 @@ public partial class QamWindow : Window
     private int _transitionVersion;
     private WindowBackdropMode _backdropMode = WindowBackdropMode.None;
     private bool _solidLightTone;
+    private HwndSource? _hwndSource;
+    private bool _everFocusedSinceShow;
+    private long _lastGpuRecoveryTickMs;
 
     public bool WebViewInitialized { get; private set; }
+    public bool EverFocusedSinceShow => _everFocusedSinceShow;
     public nint PreviousForegroundHwnd => _previousForegroundHwnd;
     public DateTime ShownAtUtc => _shownAtUtc;
     public bool IsClosingShieldActive => _isClosingShieldActive;
@@ -33,17 +37,26 @@ public partial class QamWindow : Window
         _backdropMode = _bridge.CurrentWindowBackdrop;
         _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
         PositionOnRightEdge();
+        Activated += (_, _) => _everFocusedSinceShow = true;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        Dispatcher.BeginInvoke(PositionOnRightEdge);
+        Dispatcher.BeginInvoke(NotifyDisplayOrDwmChanged);
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        NotifyDisplayOrDwmChanged();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _hwndSource?.RemoveHook(QamWndProc);
+        _hwndSource = null;
         base.OnClosed(e);
     }
 
@@ -51,9 +64,98 @@ public partial class QamWindow : Window
     {
         base.OnSourceInitialized(e);
         var hwnd = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(QamWndProc);
         Win32Interop.ApplyFocusableTopmostOverlayStyle(hwnd);
         Win32Interop.EnableRoundedCorners(hwnd);
         ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
+    }
+
+    private nint QamWndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (msg is Win32Interop.WM_DWMCOMPOSITIONCHANGED
+            or Win32Interop.WM_DISPLAYCHANGE
+            or Win32Interop.WM_DPICHANGED)
+        {
+            Dispatcher.BeginInvoke(NotifyDisplayOrDwmChanged);
+        }
+        return 0;
+    }
+
+    public void NotifyDisplayOrDwmChanged()
+    {
+        PositionOnRightEdge();
+        ApplyBackdrop(_backdropMode, _solidLightTone);
+        if (IsVisible)
+        {
+            RefreshWebViewCompositorSurface();
+        }
+    }
+
+    public void RefreshWebViewCompositorSurface()
+    {
+        try
+        {
+            UpdateLayout();
+            QamWebView.InvalidateMeasure();
+            QamWebView.InvalidateArrange();
+            QamWebView.InvalidateVisual();
+
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0)
+            {
+                Win32Interop.RefreshWindowSurface(hwnd);
+            }
+
+            if (QamWebView.CoreWebView2 is { } core)
+            {
+                _ = core.ExecuteScriptAsync("window.__hoForceRepaint && window.__hoForceRepaint()");
+            }
+        }
+        catch
+        {
+            // Ignore transient surface invalidation errors while hidden or shutting down
+        }
+    }
+
+    public void RecoverFromWebViewProcessFailure(bool browserExited)
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastGpuRecoveryTickMs < 1500)
+        {
+            return;
+        }
+        _lastGpuRecoveryTickMs = now;
+
+        Dispatcher.BeginInvoke(async () =>
+        {
+            try
+            {
+                if (browserExited)
+                {
+                    WebViewInitialized = false;
+                    _webViewInitTask = null;
+                    if (IsVisible)
+                    {
+                        await (_webViewInitTask ??= InitializeWebViewCoreAsync());
+                    }
+                }
+                else
+                {
+                    ApplyBackdrop(_backdropMode, _solidLightTone);
+                    PositionOnRightEdge();
+                    RefreshWebViewCompositorSurface();
+                    if (QamWebView.CoreWebView2 is { } core)
+                    {
+                        core.Reload();
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore recovery errors during shutdown
+            }
+        });
     }
 
     public void ApplyBackdrop(WindowBackdropMode mode, bool solidLightTone = false)
@@ -119,7 +221,10 @@ public partial class QamWindow : Window
                 Win32Interop.GetForegroundWindow(),
                 Win32Interop.IsWindowOrChildForeground(hwnd)))
         {
-            Win32Interop.ForceForegroundOverlay(hwnd);
+            if (Win32Interop.ForceForegroundOverlay(hwnd))
+            {
+                _everFocusedSinceShow = true;
+            }
             QamWebView.Focus();
         }
     }
@@ -158,35 +263,84 @@ public partial class QamWindow : Window
         }
 
         _shownAtUtc = DateTime.UtcNow;
+        _everFocusedSinceShow = false;
         _bridge.RefreshActiveGameForOverlay();
-        _bridge.MuteActiveGameControllerInput(_previousForegroundHwnd);
+        var prevHwnd = _previousForegroundHwnd;
+        _ = Task.Run(() => _bridge.MuteActiveGameControllerInput(prevHwnd));
 
         PositionOnRightEdge();
         Topmost = true;
         Show();
+        PositionOnRightEdge();
+        ApplyBackdrop(_backdropMode, _solidLightTone);
         Activate();
 
         var qamHwnd = new WindowInteropHelper(this).Handle;
         Win32Interop.ApplyFocusableTopmostOverlayStyle(qamHwnd);
-        Win32Interop.ForceForegroundOverlay(qamHwnd);
+        if (Win32Interop.ForceForegroundOverlay(qamHwnd))
+        {
+            _everFocusedSinceShow = true;
+        }
 
-        await (_webViewInitTask ??= InitializeWebViewCoreAsync());
+        await EnsureWebViewInitializedSafeAsync();
         if (!IsVisible || ver != _transitionVersion) return;
 
         _shownAtUtc = DateTime.UtcNow;
+        PositionOnRightEdge();
+        ApplyBackdrop(_backdropMode, _solidLightTone);
         Activate();
-        Win32Interop.ForceForegroundOverlay(qamHwnd);
+        if (Win32Interop.ForceForegroundOverlay(qamHwnd))
+        {
+            _everFocusedSinceShow = true;
+        }
         QamWebView.Focus();
+        RefreshWebViewCompositorSurface();
         ClosingShieldChanged?.Invoke();
+
+        // Post-show compositor nudge ensures DirectComposition / Win11 Acrylic paints cleanly after cold boot or DPI switch
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            await Task.Delay(180);
+            if (!IsVisible || ver != _transitionVersion) return;
+            PositionOnRightEdge();
+            RefreshWebViewCompositorSurface();
+            if (Win32Interop.IsWindowOrChildForeground(qamHwnd))
+            {
+                _everFocusedSinceShow = true;
+            }
+        });
+    }
+
+    private async Task EnsureWebViewInitializedSafeAsync()
+    {
+        var task = _webViewInitTask ??= InitializeWebViewCoreAsync();
+        try
+        {
+            await task;
+        }
+        catch
+        {
+            if (ReferenceEquals(_webViewInitTask, task))
+            {
+                _webViewInitTask = null;
+            }
+            throw;
+        }
     }
 
     private async Task InitializeWebViewCoreAsync()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         Win32Interop.EnableRoundedCorners(hwnd);
-        await _bridge.AttachWebViewAsync(QamWebView, "qam");
-        WebViewInitialized = true;
+        // Set DefaultBackgroundColor BEFORE EnsureCoreWebView2Async to avoid black/white surface flash during cold boot
         ApplyBackdrop(_backdropMode, _solidLightTone);
+        await _bridge.AttachWebViewAsync(
+            QamWebView,
+            "qam",
+            onProcessFailed: RecoverFromWebViewProcessFailure,
+            onNavigationCompleted: () => Dispatcher.BeginInvoke(RefreshWebViewCompositorSurface));
+        WebViewInitialized = true;
+        RefreshWebViewCompositorSurface();
     }
 
     public void HideWithoutRestoringGame(bool restoreController = true)

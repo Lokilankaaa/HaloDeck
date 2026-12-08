@@ -60,11 +60,20 @@ internal static class Win32Interop
 
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int MA_NOACTIVATE = 3;
+    public const int WM_DISPLAYCHANGE = 0x007E;
     public const int WM_NCLBUTTONDOWN = 0x00A1;
+    public const int WM_DPICHANGED = 0x02E0;
+    public const int WM_DWMCOMPOSITIONCHANGED = 0x031E;
     public const nint HTCAPTION = 2;
     public const uint GW_HWNDPREV = 3;
+    public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
+    public const uint RDW_INVALIDATE = 0x0001;
+    public const uint RDW_ERASE = 0x0004;
+    public const uint RDW_ALLCHILDREN = 0x0080;
+    public const uint RDW_UPDATENOW = 0x0100;
+    public const uint RDW_FRAME = 0x0400;
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
@@ -161,7 +170,31 @@ internal static class Win32Interop
     public static extern bool BringWindowToTop(nint hWnd);
 
     [DllImport("user32.dll")]
+    public static extern nint SetActiveWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
     public static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ClipCursor(nint lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool RedrawWindow(nint hWnd, nint lprcUpdate, nint hrgnUpdate, uint flags);
+
+    public static void RefreshWindowSurface(nint hwnd)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd)) return;
+        try
+        {
+            _ = RedrawWindow(hwnd, 0, 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME);
+        }
+        catch
+        {
+            // Ignore transient repaint failures
+        }
+    }
 
     [DllImport("user32.dll")]
     private static extern int SetWindowCompositionAttribute(nint hwnd, ref WindowCompositionAttributeData data);
@@ -540,8 +573,12 @@ internal static class Win32Interop
             SetWindowLong(hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE);
         }
 
+        try { AllowSetForegroundWindow(ASFW_ANY); } catch { }
+
         if (makeTopmost)
         {
+            // Release any game cursor clip so pointer/touch reaches QAM even over fullscreen games
+            try { ClipCursor(0); } catch { }
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         }
 
@@ -559,6 +596,7 @@ internal static class Win32Interop
 
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
+            SetActiveWindow(hwnd);
         }
         finally
         {
@@ -568,13 +606,18 @@ internal static class Win32Interop
             }
         }
 
-        // If summoned via XInput polling while an elevated/fullscreen game holds ForegroundLockTimeout,
-        // emit inert VK 0xFF tap to unlock foreground permission cleanly without Alt/Menu side effects.
+        // If summoned via XInput / RawInput while an elevated, ACE-protected, or fullscreen game
+        // holds ForegroundLockTimeout, emit inert VK 0xFF tap and escalate to SwitchToThisWindow.
         if (GetForegroundWindow() != 0 && !IsWindowOrChildForeground(hwnd))
         {
             SendSyntheticChordBreak();
+            ShowWindow(hwnd, SW_SHOW);
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
+            if (!IsWindowOrChildForeground(hwnd))
+            {
+                SwitchToThisWindow(hwnd, false);
+            }
             if (!IsWindowOrChildForeground(hwnd))
             {
                 SwitchToThisWindow(hwnd, true);
@@ -691,7 +734,7 @@ internal static class Win32Interop
         }
 
         const uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_SHOWWINDOW;
-        if (forceReband)
+        if (forceReband && HasVisibleWindowAbove(hwnd, allowedAboveHwnd))
         {
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
         }
