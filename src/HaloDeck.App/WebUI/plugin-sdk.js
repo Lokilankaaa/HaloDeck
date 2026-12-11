@@ -324,6 +324,12 @@
           action: "toast",
           args: { message: String(message || ""), kind: kind || "info" }
         }, "*");
+      },
+      hideAndFocusGame(options) {
+        return callHost("hideAndFocusGame", options || {});
+      },
+      hideQam() {
+        return callHost("hideQam", {});
       }
     },
 

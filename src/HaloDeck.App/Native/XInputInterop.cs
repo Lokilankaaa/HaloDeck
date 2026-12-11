@@ -118,18 +118,7 @@ internal static class XInputInterop
                 }
                 any = true;
                 connectedCount++;
-                combined.wButtons |= state.Gamepad.wButtons;
-                combined.bLeftTrigger = Math.Max(combined.bLeftTrigger, state.Gamepad.bLeftTrigger);
-                combined.bRightTrigger = Math.Max(combined.bRightTrigger, state.Gamepad.bRightTrigger);
-
-                if (Math.Abs(state.Gamepad.sThumbLX) > Math.Abs(combined.sThumbLX))
-                    combined.sThumbLX = state.Gamepad.sThumbLX;
-                if (Math.Abs(state.Gamepad.sThumbLY) > Math.Abs(combined.sThumbLY))
-                    combined.sThumbLY = state.Gamepad.sThumbLY;
-                if (Math.Abs(state.Gamepad.sThumbRX) > Math.Abs(combined.sThumbRX))
-                    combined.sThumbRX = state.Gamepad.sThumbRX;
-                if (Math.Abs(state.Gamepad.sThumbRY) > Math.Abs(combined.sThumbRY))
-                    combined.sThumbRY = state.Gamepad.sThumbRY;
+                MergeGamepadState(ref combined, in state.Gamepad);
             }
             else
             {
@@ -162,12 +151,25 @@ internal static class XInputInterop
         return gp.wButtons != 0 || gp.bLeftTrigger > triggerDeadzone || gp.bRightTrigger > triggerDeadzone;
     }
 
-    public static bool HasAnyActiveInput(short stickDeadzone = 18000, byte triggerDeadzone = 30)
+    internal static void MergeGamepadState(ref XInputGamepad combined, in XInputGamepad next)
     {
-        if (!TryGetCombinedGamepadState(out var gp, out _))
-        {
-            return false;
-        }
+        combined.wButtons |= next.wButtons;
+        combined.bLeftTrigger = Math.Max(combined.bLeftTrigger, next.bLeftTrigger);
+        combined.bRightTrigger = Math.Max(combined.bRightTrigger, next.bRightTrigger);
+
+        // Cast to int before Math.Abs: Math.Abs(short.MinValue /* -32768 */) throws OverflowException.
+        if (Math.Abs((int)next.sThumbLX) > Math.Abs((int)combined.sThumbLX))
+            combined.sThumbLX = next.sThumbLX;
+        if (Math.Abs((int)next.sThumbLY) > Math.Abs((int)combined.sThumbLY))
+            combined.sThumbLY = next.sThumbLY;
+        if (Math.Abs((int)next.sThumbRX) > Math.Abs((int)combined.sThumbRX))
+            combined.sThumbRX = next.sThumbRX;
+        if (Math.Abs((int)next.sThumbRY) > Math.Abs((int)combined.sThumbRY))
+            combined.sThumbRY = next.sThumbRY;
+    }
+
+    internal static bool IsGamepadInputActive(in XInputGamepad gp, short stickDeadzone = 18000, byte triggerDeadzone = 30)
+    {
         return gp.wButtons != 0 ||
                gp.bLeftTrigger > triggerDeadzone ||
                gp.bRightTrigger > triggerDeadzone ||
@@ -175,6 +177,15 @@ internal static class XInputInterop
                Math.Abs((int)gp.sThumbLY) > stickDeadzone ||
                Math.Abs((int)gp.sThumbRX) > stickDeadzone ||
                Math.Abs((int)gp.sThumbRY) > stickDeadzone;
+    }
+
+    public static bool HasAnyActiveInput(short stickDeadzone = 18000, byte triggerDeadzone = 30)
+    {
+        if (!TryGetCombinedGamepadState(out var gp, out _))
+        {
+            return false;
+        }
+        return IsGamepadInputActive(in gp, stickDeadzone, triggerDeadzone);
     }
 
     private static bool TryGetSingleState(uint userIndex, out XInputState state)

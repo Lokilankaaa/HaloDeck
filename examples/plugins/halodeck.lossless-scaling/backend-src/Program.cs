@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 namespace HaloDeck.Plugin.LosslessScaling;
 
-internal static class Program
+public static class Program
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -304,9 +304,73 @@ internal static class Program
         return new { ok = true, backupCreated, settingsPath, status = updated };
     }
 
+    private static readonly HashSet<string> BlockedForegroundProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "HaloDeck",
+        "LosslessScaling",
+        "explorer",
+        "SearchHost",
+        "SearchApp",
+        "StartMenuExperienceHost",
+        "ShellExperienceHost",
+        "TextInputHost",
+        "TabTip",
+        "LockApp"
+    };
+
+    private static readonly HashSet<string> BlockedForegroundClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "Windows.UI.Core.CoreWindow",
+        "IPTip_Main_Window"
+    };
+
+    public static (bool Allowed, string Reason) ClassifyForegroundTarget(string? processName, string? className)
+    {
+        if (!string.IsNullOrWhiteSpace(className) && BlockedForegroundClasses.Contains(className.Trim()))
+        {
+            return (false, "desktop_shell");
+        }
+
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return (true, "ok");
+        }
+
+        string clean = processName.Trim();
+        if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean[..^4];
+        }
+
+        if (clean.Equals("HaloDeck", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, "halodeck_window");
+        }
+
+        if (clean.Equals("LosslessScaling", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, "lossless_window");
+        }
+
+        if (BlockedForegroundProcesses.Contains(clean))
+        {
+            return (false, "desktop_shell");
+        }
+
+        return (true, "ok");
+    }
+
     private static object LaunchOrRestart(JsonElement? p)
     {
         bool restart = GetBool(p, "restart") ?? false;
+        bool minimizeAfterStart = GetBool(p, "minimizeAfterStart") ?? true;
+        int waitReadyMs = Math.Clamp(GetInt(p, "waitReadyMs") ?? 4500, 500, 10000);
+
         string exePath = FindLosslessScalingExe();
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
         {
@@ -327,29 +391,145 @@ internal static class Program
                 rp.Dispose();
             }
             Thread.Sleep(250);
+            foreach (var rp in runningProcs) rp.Dispose();
             runningProcs = [];
         }
 
+        bool startedNew = false;
         if (runningProcs.Length == 0)
         {
-            Process.Start(new ProcessStartInfo
+            string workDir = Path.GetDirectoryName(exePath) ?? "";
+            if (!Win32Native.TryStartDetached(exePath, workDir, startMinimized: minimizeAfterStart))
             {
-                FileName = exePath,
-                WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
-                UseShellExecute = true
-            });
-            Thread.Sleep(450);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    WorkingDirectory = workDir,
+                    UseShellExecute = true,
+                    WindowStyle = minimizeAfterStart ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal
+                });
+            }
+            startedNew = true;
         }
 
         foreach (var rp in runningProcs) rp.Dispose();
-        return new { ok = true, isRunning = IsLosslessScalingRunning(), installPath = exePath, restarted = restart };
+
+        bool ready = WaitForLosslessScalingReady(waitReadyMs, minimizeAfterStart && startedNew, out bool isRunning, out bool lsElevated);
+        return new
+        {
+            ok = true,
+            isRunning,
+            ready,
+            lsElevated,
+            installPath = exePath,
+            restarted = restart
+        };
+    }
+
+    private static bool WaitForLosslessScalingReady(
+        int timeoutMs,
+        bool minimizeWindowIfShown,
+        out bool isRunning,
+        out bool lsElevated)
+    {
+        isRunning = false;
+        lsElevated = false;
+        var sw = Stopwatch.StartNew();
+        bool sawWindowOrIdle = false;
+
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            var procs = Process.GetProcessesByName("LosslessScaling");
+            try
+            {
+                if (procs.Length > 0)
+                {
+                    isRunning = true;
+                    foreach (var proc in procs)
+                    {
+                        try
+                        {
+                            if (proc.HasExited) continue;
+                            if (Win32Native.IsProcessElevated(proc.Id))
+                            {
+                                lsElevated = true;
+                            }
+
+                            try { proc.Refresh(); } catch { }
+                            nint hwnd = 0;
+                            try { hwnd = proc.MainWindowHandle; } catch { }
+                            if (hwnd == 0)
+                            {
+                                hwnd = Win32Native.FindTopLevelWindowForPid(proc.Id);
+                            }
+
+                            if (hwnd != 0)
+                            {
+                                sawWindowOrIdle = true;
+                                try { proc.WaitForInputIdle(300); } catch { }
+                                // Give WPF SourceInitialized/Loaded time to finish RegisterHotKey
+                                Thread.Sleep(400);
+                                if (minimizeWindowIfShown)
+                                {
+                                    Win32Native.MinimizeWindowNoActivate(hwnd);
+                                }
+                                return true;
+                            }
+
+                            try
+                            {
+                                if (proc.WaitForInputIdle(120) && sw.ElapsedMilliseconds >= 1200)
+                                {
+                                    // Running minimized to system tray (no visible top-level window)
+                                    sawWindowOrIdle = true;
+                                    Thread.Sleep(300);
+                                    return true;
+                                }
+                            }
+                            catch
+                            {
+                                // Elevated process or no message queue yet
+                                if (sw.ElapsedMilliseconds >= 1600)
+                                {
+                                    sawWindowOrIdle = true;
+                                    return true;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var pr in procs) pr.Dispose();
+            }
+
+            Thread.Sleep(100);
+        }
+
+        isRunning = IsLosslessScalingRunning();
+        return sawWindowOrIdle || isRunning;
     }
 
     private static object TriggerScaleHotkey(JsonElement? p)
     {
-        int delayMs = Math.Clamp(GetInt(p, "delayMs") ?? 180, 0, 2000);
+        int delayMs = Math.Clamp(GetInt(p, "delayMs") ?? 120, 0, 2000);
         string overridePath = GetString(p, "settingsPathOverride") ?? "";
         string hkStr = GetString(p, "hotkeyOverride") ?? "";
+        bool requireValidForeground = GetBool(p, "requireValidForeground") ?? true;
+
+        if (!IsLosslessScalingRunning())
+        {
+            throw new InvalidOperationException("Lossless Scaling 未运行，请先启动小黄鸭后再触发补帧。");
+        }
+
+        if (IsLosslessScalingElevated() && !Win32Native.IsCurrentProcessElevated())
+        {
+            throw new InvalidOperationException(
+                "小黄鸭正以管理员权限运行，而 HaloDeck 当前为普通权限，Windows 安全策略 (UIPI) 会拦截补帧热键。请以管理员身份运行 HaloDeck，或关闭小黄鸭的「以管理员身份启动」。");
+        }
+
         if (string.IsNullOrWhiteSpace(hkStr))
         {
             hkStr = BuildStatus(overridePath, "", "", "").Hotkey;
@@ -357,8 +537,74 @@ internal static class Program
 
         var (mods, mainVk, normalizedRaw) = ParseHotkeyToVks(hkStr);
         if (delayMs > 0) Thread.Sleep(delayMs);
-        Win32SendInput.SendChord(mods, mainVk, 45);
-        return new { ok = true, hotkey = normalizedRaw, delayMs, mainVk = (int)mainVk, modCount = mods.Length };
+
+        int fgPid = 0;
+        string fgProcName = "";
+        if (requireValidForeground)
+        {
+            nint fgHwnd = Win32Native.GetForegroundWindow();
+            if (fgHwnd == 0)
+            {
+                throw new InvalidOperationException("当前没有活动的游戏前台窗口，已取消发送补帧热键，请先切回游戏窗口。");
+            }
+
+            Win32Native.GetWindowThreadProcessId(fgHwnd, out uint uPid);
+            fgPid = (int)uPid;
+            fgProcName = Win32Native.TryGetProcessName(fgPid);
+            string fgClass = Win32Native.GetWindowClassName(fgHwnd);
+            var (allowed, reason) = ClassifyForegroundTarget(fgProcName, fgClass);
+            if (!allowed)
+            {
+                string msg = reason switch
+                {
+                    "halodeck_window" => "当前前台窗口仍为 HaloDeck，已拦截补帧热键以防止误缩放侧边栏，请先切回游戏窗口。",
+                    "lossless_window" => "当前前台窗口是小黄鸭自身，无法直接对其补帧，请先切回游戏窗口。",
+                    _ => "当前前台为系统桌面/任务栏而非游戏窗口，请先切回游戏后再触发补帧。"
+                };
+                throw new InvalidOperationException(msg);
+            }
+        }
+
+        bool sent = Win32SendInput.SendChord(mods, mainVk, 55);
+        if (!sent)
+        {
+            throw new InvalidOperationException("发送补帧热键被 Windows 拦截（请检查管理员权限是否一致）。");
+        }
+
+        return new
+        {
+            ok = true,
+            hotkey = normalizedRaw,
+            delayMs,
+            mainVk = (int)mainVk,
+            modCount = mods.Length,
+            targetPid = fgPid,
+            targetProcess = fgProcName
+        };
+    }
+
+    private static bool IsLosslessScalingElevated()
+    {
+        var procs = Process.GetProcessesByName("LosslessScaling");
+        try
+        {
+            foreach (var proc in procs)
+            {
+                try
+                {
+                    if (!proc.HasExited && Win32Native.IsProcessElevated(proc.Id))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+        finally
+        {
+            foreach (var pr in procs) pr.Dispose();
+        }
     }
 
     private static object OpenSettingsFolder(JsonElement? p)
@@ -724,10 +970,251 @@ internal static class Program
         ProfileConfig DefaultConfig,
         ProfileConfig? GameConfig);
 
+    private static class Win32Native
+    {
+        private const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
+        private const uint CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
+        private const uint STARTF_USESHOWWINDOW = 0x00000001;
+        private const short SW_SHOWNORMAL = 1;
+        private const short SW_MINIMIZE = 6;
+        private const short SW_SHOWMINNOACTIVE = 7;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const uint TOKEN_QUERY = 0x0008;
+        private const int TokenElevation = 20;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public uint cb;
+            public string? lpReserved;
+            public string? lpDesktop;
+            public string? lpTitle;
+            public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2;
+            public nint lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public nint hProcess;
+            public nint hThread;
+            public uint dwProcessId;
+            public uint dwThreadId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_ELEVATION
+        {
+            public uint TokenIsElevated;
+        }
+
+        private delegate bool EnumWindowsProc(nint hWnd, nint lParam);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessW(
+            string? lpApplicationName,
+            StringBuilder? lpCommandLine,
+            nint lpProcessAttributes,
+            nint lpThreadAttributes,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+            uint dwCreationFlags,
+            nint lpEnvironment,
+            string? lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern nint OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern nint GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(nint hObject);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetTokenInformation(
+            nint tokenHandle,
+            int tokenInformationClass,
+            out TOKEN_ELEVATION tokenInformation,
+            uint tokenInformationLength,
+            out uint returnLength);
+
+        [DllImport("user32.dll")]
+        public static extern nint GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassNameW(nint hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindowVisible(nint hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern nint GetWindow(nint hWnd, uint uCmd);
+
+        public static bool TryStartDetached(string exePath, string workingDir, bool startMinimized)
+        {
+            var si = new STARTUPINFO
+            {
+                cb = (uint)Marshal.SizeOf<STARTUPINFO>(),
+                dwFlags = STARTF_USESHOWWINDOW,
+                wShowWindow = startMinimized ? SW_SHOWMINNOACTIVE : SW_SHOWNORMAL
+            };
+
+            var cmdLine = new StringBuilder($"\"{exePath}\"");
+            if (CreateProcessW(
+                exePath,
+                cmdLine,
+                0,
+                0,
+                bInheritHandles: false,
+                dwCreationFlags: CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP,
+                lpEnvironment: 0,
+                lpCurrentDirectory: string.IsNullOrWhiteSpace(workingDir) ? null : workingDir,
+                ref si,
+                out var pi))
+            {
+                if (pi.hThread != 0) CloseHandle(pi.hThread);
+                if (pi.hProcess != 0) CloseHandle(pi.hProcess);
+                return true;
+            }
+
+            return false;
+        }
+
+        public static void MinimizeWindowNoActivate(nint hwnd)
+        {
+            if (hwnd == 0) return;
+            try
+            {
+                ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+                ShowWindow(hwnd, SW_MINIMIZE);
+            }
+            catch { }
+        }
+
+        public static nint FindTopLevelWindowForPid(int pid)
+        {
+            if (pid <= 0) return 0;
+            nint found = 0;
+            try
+            {
+                EnumWindows((h, _) =>
+                {
+                    GetWindowThreadProcessId(h, out uint wPid);
+                    if ((int)wPid != pid) return true;
+                    if (GetWindow(h, 4 /* GW_OWNER */) != 0) return true;
+                    if (IsWindowVisible(h))
+                    {
+                        found = h;
+                        return false;
+                    }
+                    return true;
+                }, 0);
+            }
+            catch { }
+            return found;
+        }
+
+        public static string GetWindowClassName(nint hwnd)
+        {
+            if (hwnd == 0) return "";
+            try
+            {
+                var sb = new StringBuilder(128);
+                int len = GetClassNameW(hwnd, sb, sb.Capacity);
+                return len > 0 ? sb.ToString(0, len) : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public static string TryGetProcessName(int pid)
+        {
+            if (pid <= 0) return "";
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                return proc.ProcessName ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public static bool IsCurrentProcessElevated() => IsProcessHandleElevated(GetCurrentProcess());
+
+        public static bool IsProcessElevated(int pid)
+        {
+            if (pid <= 0) return false;
+            nint hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (hProc == 0)
+            {
+                // ERROR_ACCESS_DENIED (5) when querying another process from standard token typically implies elevation/PPL
+                return Marshal.GetLastWin32Error() == 5;
+            }
+            try
+            {
+                return IsProcessHandleElevated(hProc);
+            }
+            finally
+            {
+                CloseHandle(hProc);
+            }
+        }
+
+        private static bool IsProcessHandleElevated(nint hProc)
+        {
+            if (hProc == 0) return false;
+            if (!OpenProcessToken(hProc, TOKEN_QUERY, out nint hToken))
+            {
+                return false;
+            }
+            try
+            {
+                return GetTokenInformation(
+                    hToken,
+                    TokenElevation,
+                    out TOKEN_ELEVATION elev,
+                    (uint)Marshal.SizeOf<TOKEN_ELEVATION>(),
+                    out _) && elev.TokenIsElevated != 0;
+            }
+            finally
+            {
+                CloseHandle(hToken);
+            }
+        }
+    }
+
     private static class Win32SendInput
     {
         private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const uint MAPVK_VK_TO_VSC = 0;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct INPUT { public uint type; public InputUnion u; }
@@ -748,31 +1235,70 @@ internal static class Program
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
-        public static void SendChord(ushort[] modifiers, ushort mainKey, int holdMs)
+        [DllImport("user32.dll")]
+        private static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
+
+        private static bool IsExtendedVk(ushort vk) =>
+            vk is 0x2D or 0x24 or 0x23 or 0x21 or 0x22 or 0x2E or 0x5B or 0x5C or 0xA3 or 0xA5;
+
+        private static INPUT MakeKeyInput(ushort vk, bool keyUp)
         {
-            var down = new INPUT[modifiers.Length + 1];
-            for (int i = 0; i < modifiers.Length; i++)
-            {
-                down[i].type = INPUT_KEYBOARD;
-                down[i].u.ki.wVk = modifiers[i];
-            }
-            down[modifiers.Length].type = INPUT_KEYBOARD;
-            down[modifiers.Length].u.ki.wVk = mainKey;
-            SendInput((uint)down.Length, down, Marshal.SizeOf<INPUT>());
+            uint flags = keyUp ? KEYEVENTF_KEYUP : 0;
+            if (IsExtendedVk(vk)) flags |= KEYEVENTF_EXTENDEDKEY;
+            ushort scan = (ushort)(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) & 0xFF);
 
-            Thread.Sleep(Math.Clamp(holdMs, 20, 250));
-
-            var up = new INPUT[modifiers.Length + 1];
-            up[0].type = INPUT_KEYBOARD;
-            up[0].u.ki.wVk = mainKey;
-            up[0].u.ki.dwFlags = KEYEVENTF_KEYUP;
-            for (int i = 0; i < modifiers.Length; i++)
+            return new INPUT
             {
-                up[i + 1].type = INPUT_KEYBOARD;
-                up[i + 1].u.ki.wVk = modifiers[modifiers.Length - 1 - i];
-                up[i + 1].u.ki.dwFlags = KEYEVENTF_KEYUP;
+                type = INPUT_KEYBOARD,
+                u = new InputUnion
+                {
+                    ki = new KEYBDINPUT
+                    {
+                        wVk = vk,
+                        wScan = scan,
+                        dwFlags = flags
+                    }
+                }
+            };
+        }
+
+        public static bool SendChord(ushort[] modifiers, ushort mainKey, int holdMs)
+        {
+            int cb = Marshal.SizeOf<INPUT>();
+            uint totalSent = 0;
+
+            if (modifiers.Length > 0)
+            {
+                var modsDown = new INPUT[modifiers.Length];
+                for (int i = 0; i < modifiers.Length; i++)
+                {
+                    modsDown[i] = MakeKeyInput(modifiers[i], keyUp: false);
+                }
+                totalSent += SendInput((uint)modsDown.Length, modsDown, cb);
+                Thread.Sleep(20);
             }
-            SendInput((uint)up.Length, up, Marshal.SizeOf<INPUT>());
+
+            var mainDown = new[] { MakeKeyInput(mainKey, keyUp: false) };
+            uint mainSent = SendInput(1, mainDown, cb);
+            totalSent += mainSent;
+
+            Thread.Sleep(Math.Clamp(holdMs, 25, 250));
+
+            var mainUp = new[] { MakeKeyInput(mainKey, keyUp: true) };
+            SendInput(1, mainUp, cb);
+
+            if (modifiers.Length > 0)
+            {
+                Thread.Sleep(15);
+                var modsUp = new INPUT[modifiers.Length];
+                for (int i = 0; i < modifiers.Length; i++)
+                {
+                    modsUp[i] = MakeKeyInput(modifiers[modifiers.Length - 1 - i], keyUp: true);
+                }
+                SendInput((uint)modsUp.Length, modsUp, cb);
+            }
+
+            return mainSent > 0 && totalSent > 0;
         }
     }
 }

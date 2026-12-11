@@ -36,11 +36,15 @@
       off: "关",
       btnApplyReload: "应用并重载生效",
       btnSaveOnly: "仅保存",
-      toastTriggered: "已发送补帧快捷键：",
+      toastTriggered: "已切回游戏并发送补帧快捷键：",
+      toastAutoLaunching: "小黄鸭未运行，正在自动启动并等待就绪…",
       toastSaved: "配置已写入 Settings.xml",
       toastApplied: "已保存并重载 Lossless Scaling",
       toastLaunched: "已启动 Lossless Scaling",
       toastRestarted: "已重载 Lossless Scaling",
+      errLaunchFailed: "小黄鸭启动失败，请确认安装路径与权限设置",
+      errNoGameWindow: "未检测到正在运行的游戏窗口，请先进入游戏后再触发补帧（或在游戏内呼出侧边栏点击）",
+      errFocusFailed: "无法将前台焦点切回游戏窗口，请切回游戏后再按补帧快捷键",
       settingsPrefix: "配置文件："
     },
     "en-US": {
@@ -77,11 +81,15 @@
       off: "OFF",
       btnApplyReload: "Apply & Reload",
       btnSaveOnly: "Save Only",
-      toastTriggered: "Scale hotkey sent: ",
+      toastTriggered: "Focused game & sent scale hotkey: ",
+      toastAutoLaunching: "Lossless Scaling is not running — starting in background…",
       toastSaved: "Saved to Settings.xml",
       toastApplied: "Saved & reloaded Lossless Scaling",
       toastLaunched: "Lossless Scaling started",
       toastRestarted: "Lossless Scaling reloaded",
+      errLaunchFailed: "Failed to launch Lossless Scaling. Verify install path and permissions.",
+      errNoGameWindow: "No running game window detected. Launch or switch into a game first, then trigger scaling.",
+      errFocusFailed: "Could not return foreground focus to the game window. Switch back to the game and try again.",
       settingsPrefix: "Config: "
     }
   };
@@ -336,7 +344,11 @@
     render();
     try {
       const wasRunning = !!state.isRunning;
-      const res = await rpc("launchOrRestart", { restart: wasRunning });
+      const res = await rpc("launchOrRestart", {
+        restart: wasRunning,
+        minimizeAfterStart: true,
+        waitReadyMs: 4500
+      });
       if (res) {
         state.isRunning = !!res.isRunning;
         if (res.installPath) state.installPath = res.installPath;
@@ -354,7 +366,52 @@
     busy = true;
     render();
     try {
-      const res = await rpc("triggerScaleHotkey", { delayMs: 180 });
+      const sdk = window.HaloDeckPlugin;
+      if (sdk && sdk.games) {
+        runningGame = await sdk.games.getRunning().catch(() => runningGame);
+      }
+      const st = await rpc("getStatus", {
+        activeGameExe: runningGame ? (runningGame.mainExecutablePath || "") : "",
+        activeGameName: runningGame ? (runningGame.title || "") : ""
+      }).catch(() => null);
+      if (st) applyStatus(st);
+
+      // 1. Auto-launch Lossless Scaling in background & wait until its hotkey loop is ready
+      //    BEFORE handing foreground focus to the game so LS never steals focus back.
+      if (!state.isRunning) {
+        toast(t("toastAutoLaunching"), "info");
+        const launchRes = await rpc("launchOrRestart", {
+          restart: false,
+          minimizeAfterStart: true,
+          waitReadyMs: 4500
+        });
+        if (launchRes) {
+          state.isRunning = !!launchRes.isRunning;
+          if (launchRes.installPath) state.installPath = launchRes.installPath;
+        }
+        if (!state.isRunning) {
+          throw new Error(t("errLaunchFailed"));
+        }
+      }
+
+      // 2. Ask HaloDeck host to hide QAM / minimize Console and focus the actual game window.
+      let handoff = null;
+      if (sdk && sdk.ui && typeof sdk.ui.hideAndFocusGame === "function") {
+        handoff = await sdk.ui.hideAndFocusGame();
+        if (!handoff || !handoff.focused) {
+          const reason = handoff && handoff.reason ? handoff.reason : "no_game_window";
+          toast(reason === "focus_failed" ? t("errFocusFailed") : t("errNoGameWindow"), "warn");
+          return;
+        }
+      } else if (sdk && sdk.ui && typeof sdk.ui.hideQam === "function") {
+        await sdk.ui.hideQam();
+      }
+
+      // 3. Fire the scale hotkey only after foreground focus is confirmed on the game window.
+      const res = await rpc("triggerScaleHotkey", {
+        delayMs: 120,
+        expectedPid: (handoff && handoff.foregroundPid) ? handoff.foregroundPid : 0
+      });
       toast(t("toastTriggered") + ((res && res.hotkey) || state.hotkey), "success");
     } catch (err) {
       toast(err.message, "error");
