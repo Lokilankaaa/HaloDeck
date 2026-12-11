@@ -1788,6 +1788,7 @@
       [/^旁路直供（已限充停在 (\d+)%）$/, "Bypass Power (Capped at $1%)"],
       [/^充电中 (.+)$/, "Charging $1"],
       [/^电池供电 (.+)$/, "On Battery $1"],
+      [/^⚠ 检测到系统「最大处理器状态」被锁在 (\d+)%，睿频已被 Windows 拦截；点选「智能平衡 \/ 积极满血」将自动恢复为 100%$/, "⚠ Max Processor State is capped at $1% (blocking Turbo Boost); click Balanced / Aggressive to auto-restore 100%"],
       [/^充电器功率不足 · 补电 (.+)$/, "Weak Charger · Drain $1"],
 
       // Fallback fragments for compound labels

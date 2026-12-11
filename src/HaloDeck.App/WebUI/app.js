@@ -3464,7 +3464,9 @@
               <div class="cw-row" style="min-height:46px;padding:9px 12px;">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">CPU 睿频模式</span>
-                  <span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 ${esc(shortGpu)} 核显</span>
+                  ${sys.cpuBoostSuppressedByThrottleCap
+                    ? `<span class="cw-row-sub" style="color:#fbbf24;">⚠ 检测到系统「最大处理器状态」被锁在 ${esc(sys.cpuMaxProcessorStatePercent ?? 99)}%，睿频已被 Windows 拦截；点选「智能平衡 / 积极满血」将自动恢复为 100%</span>`
+                    : `<span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 ${esc(shortGpu)} 核显</span>`}
                 </div>
                 ${renderSegmented("data-cpu-boost", [
                   { value: "off", label: "关闭睿频" },

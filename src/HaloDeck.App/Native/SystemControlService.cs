@@ -33,6 +33,9 @@ public sealed class SystemControlState
     public int VolumePercent { get; set; } = 50;
     public bool IsMuted { get; set; }
     public string CpuBoostMode { get; set; } = "aggressive"; // "off" | "efficient" | "aggressive"
+    public int CpuMaxProcessorStatePercent { get; set; } = 100;
+    public bool CpuBoostSuppressedByThrottleCap { get; set; }
+    public bool CpuThrottleCapAutoRestored { get; set; }
     public int CpuMaxFreqMhz { get; set; } // 0 = unlimited
 
     // Battery + Charger Power Flow
@@ -128,8 +131,11 @@ public sealed class SystemControlService : IDisposable
     private const uint DisplayConfigPathModeIdxInvalid = 0xFFFFFFFFu;
     private const uint DisplayConfigScalingPreferred = 128u;
 
-    private static readonly Guid SubProcessor = new("54533251-82be-4824-96c1-47b60b740d00");
-    private static readonly Guid PerfBoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
+    private static readonly Guid SubProcessor = CpuBoostPowerPolicy.SubProcessor;
+    private static readonly Guid PerfBoostMode = CpuBoostPowerPolicy.PerfBoostMode;
+    private static readonly Guid PerfBoostMode1 = CpuBoostPowerPolicy.PerfBoostMode1;
+    private static readonly Guid ProcThrottleMax = CpuBoostPowerPolicy.ProcThrottleMax;
+    private static readonly Guid ProcThrottleMax1 = CpuBoostPowerPolicy.ProcThrottleMax1;
     private static readonly Guid ProcFreqMax = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
     private static readonly Guid ProcFreqMax1 = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
     private static readonly Guid SubButtons = new("4f971e89-eebd-4455-a8de-9e59040e7347");
@@ -218,6 +224,8 @@ public sealed class SystemControlService : IDisposable
     private DateTime _lastCpuSchemeQueryUtc = DateTime.MinValue;
     private bool _cachedCpuIsAc;
     private string _cachedCpuBoostMode = "aggressive";
+    private int _cachedCpuMaxProcessorStatePercent = 100;
+    private bool _cachedCpuBoostSuppressedByThrottleCap;
     private int _cachedCpuMaxFreqMhz;
 
     private readonly object _powerStandbyLock = new();
@@ -405,6 +413,8 @@ public sealed class SystemControlService : IDisposable
         PopulateWmiCachedInfo(state, uiVisible, osdVisible);
         PopulateAudioInfo(state, uiVisible);
         state.CpuBoostMode = ReadCpuBoostMode(state.IsAcOnline);
+        state.CpuMaxProcessorStatePercent = _cachedCpuMaxProcessorStatePercent;
+        state.CpuBoostSuppressedByThrottleCap = _cachedCpuBoostSuppressedByThrottleCap;
         state.CpuMaxFreqMhz = ReadCpuMaxFreqMhz(state.IsAcOnline);
 
         state.AdlAvailable = amd.Available;
@@ -689,24 +699,32 @@ public sealed class SystemControlService : IDisposable
 
     public SystemControlState SetCpuBoostMode(string mode)
     {
-        var normalized = (mode ?? "aggressive").Trim().ToLowerInvariant();
-        uint index = normalized switch
-        {
-            "off" or "disabled" => 0u,
-            "efficient" or "efficient_aggressive" => 4u,
-            "aggressive" or "on" => 2u,
-            _ => throw new ArgumentException($"未知的 CPU 睿频模式: {mode}", nameof(mode))
-        };
+        uint index = CpuBoostPowerPolicy.ResolveBoostModeIndex(mode);
 
         Guid scheme = GetActivePowerSchemeGuid();
         var sub = SubProcessor;
         var setting = PerfBoostMode;
+        var setting1 = PerfBoostMode1;
 
         uint rcAc = PowerWriteACValueIndex(0, ref scheme, ref sub, ref setting, index);
         uint rcDc = PowerWriteDCValueIndex(0, ref scheme, ref sub, ref setting, index);
         if (rcAc != 0 && rcDc != 0)
         {
             throw new InvalidOperationException($"写入 CPU 睿频电源设置失败（AC={rcAc}, DC={rcDc}）。");
+        }
+
+        // Best-effort sync for Class 1 heterogeneous cores (Intel hybrid / AMD Zen5+Zen5c)
+        PowerWriteACValueIndex(0, ref scheme, ref sub, ref setting1, index);
+        PowerWriteDCValueIndex(0, ref scheme, ref sub, ref setting1, index);
+
+        // When enabling turbo boost (index != 0), ensure PROCTHROTTLEMAX (and Class 1 PROCTHROTTLEMAX1)
+        // is restored to 100% if capped below 100% (e.g. 99% left by legacy tuning guides),
+        // otherwise Windows + AMD CPPC hard-locks CPU frequency below base clock and ignores PERFBOOSTMODE.
+        bool restoredThrottleCap = false;
+        if (index != 0u)
+        {
+            restoredThrottleCap |= EnsureThrottleMaxRestored(ref scheme, ref sub, ProcThrottleMax, index);
+            restoredThrottleCap |= EnsureThrottleMaxRestored(ref scheme, ref sub, ProcThrottleMax1, index);
         }
 
         uint rcApply = PowerSetActiveScheme(0, ref scheme);
@@ -716,7 +734,35 @@ public sealed class SystemControlService : IDisposable
         }
 
         _lastCpuSchemeQueryUtc = DateTime.MinValue;
-        return GetState();
+        var updated = GetState();
+        updated.CpuThrottleCapAutoRestored = restoredThrottleCap;
+        return updated;
+    }
+
+    private static bool EnsureThrottleMaxRestored(ref Guid scheme, ref Guid sub, Guid throttleGuid, uint targetBoostIndex)
+    {
+        bool restored = false;
+        var g = throttleGuid;
+
+        uint rcReadAc = PowerReadACValueIndex(0, ref scheme, ref sub, ref g, out uint curAc);
+        if (rcReadAc == 0 && CpuBoostPowerPolicy.ShouldRestoreThrottleMax(targetBoostIndex, curAc))
+        {
+            if (PowerWriteACValueIndex(0, ref scheme, ref sub, ref g, CpuBoostPowerPolicy.FullProcessorStatePercent) == 0)
+            {
+                restored = true;
+            }
+        }
+
+        uint rcReadDc = PowerReadDCValueIndex(0, ref scheme, ref sub, ref g, out uint curDc);
+        if (rcReadDc == 0 && CpuBoostPowerPolicy.ShouldRestoreThrottleMax(targetBoostIndex, curDc))
+        {
+            if (PowerWriteDCValueIndex(0, ref scheme, ref sub, ref g, CpuBoostPowerPolicy.FullProcessorStatePercent) == 0)
+            {
+                restored = true;
+            }
+        }
+
+        return restored;
     }
 
     public SystemControlState SetCpuMaxFreqMhz(int mhz)
@@ -1824,14 +1870,17 @@ public sealed class SystemControlService : IDisposable
             uint rcBoost = isAcOnline
                 ? PowerReadACValueIndex(0, ref scheme, ref sub, ref boostSetting, out uint idx)
                 : PowerReadDCValueIndex(0, ref scheme, ref sub, ref boostSetting, out idx);
-            _cachedCpuBoostMode = rcBoost != 0
-                ? "aggressive"
-                : idx switch
-                {
-                    0 => "off",
-                    3 or 4 or 5 or 6 => "efficient",
-                    _ => "aggressive"
-                };
+
+            var throttleMaxSetting = ProcThrottleMax;
+            uint rcThrottleMax = isAcOnline
+                ? PowerReadACValueIndex(0, ref scheme, ref sub, ref throttleMaxSetting, out uint throttleMaxVal)
+                : PowerReadDCValueIndex(0, ref scheme, ref sub, ref throttleMaxSetting, out throttleMaxVal);
+
+            uint? boostOpt = rcBoost == 0 ? idx : null;
+            uint? throttleOpt = rcThrottleMax == 0 ? throttleMaxVal : null;
+            _cachedCpuMaxProcessorStatePercent = rcThrottleMax == 0 ? (int)throttleMaxVal : 100;
+            _cachedCpuBoostSuppressedByThrottleCap = CpuBoostPowerPolicy.IsBoostSuppressedByThrottleCap(boostOpt, throttleOpt);
+            _cachedCpuBoostMode = CpuBoostPowerPolicy.ResolveEffectiveBoostMode(boostOpt, throttleOpt);
 
             var freqSetting = ProcFreqMax;
             uint rcFreq = isAcOnline
@@ -1845,6 +1894,8 @@ public sealed class SystemControlService : IDisposable
         catch
         {
             _cachedCpuBoostMode = "aggressive";
+            _cachedCpuMaxProcessorStatePercent = 100;
+            _cachedCpuBoostSuppressedByThrottleCap = false;
             _cachedCpuMaxFreqMhz = 0;
         }
     }

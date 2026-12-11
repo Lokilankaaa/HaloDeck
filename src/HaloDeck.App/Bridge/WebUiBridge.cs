@@ -1379,7 +1379,7 @@ public sealed class WebUiBridge : IDisposable
                 "setBrightness" => await SetBrightnessFastAsync(payload),
                 "setVolume" => await SetVolumeFastAsync(payload),
                 "setMute" => BroadcastSystemState(_systemControl.SetMute(payload.GetProperty("muted").GetBoolean())),
-                "setCpuBoost" => BroadcastSystemState(_systemControl.SetCpuBoostMode(payload.GetProperty("mode").GetString() ?? "aggressive")),
+                "setCpuBoost" => SetCpuBoost(payload),
                 "setCpuMaxFreq" => SetCpuMaxFreq(payload),
                 "setTdp" => await SetTdpAsync(payload),
                 "savePowerConfig" => SavePowerConfig(payload),
@@ -3222,6 +3222,17 @@ public sealed class WebUiBridge : IDisposable
             _overlay = overlayScheme;
             return true;
         }
+    }
+
+    private object SetCpuBoost(JsonElement payload)
+    {
+        var mode = payload.GetProperty("mode").GetString() ?? "aggressive";
+        var updated = _systemControl.SetCpuBoostMode(mode);
+        if (updated.CpuThrottleCapAutoRestored)
+        {
+            NotifyToast("success", "检测到系统「最大处理器状态」低于 100% 导致睿频被锁，已自动恢复为 100% 并生效");
+        }
+        return BroadcastSystemState(updated);
     }
 
     private object SetCpuMaxFreq(JsonElement payload)
