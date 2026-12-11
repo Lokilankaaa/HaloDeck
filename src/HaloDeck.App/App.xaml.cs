@@ -553,6 +553,8 @@ public partial class App : System.Windows.Application
             ScheduleOverlayTopmostBurst(forceReband: true);
         };
 
+        _bridge.RequestHideUiAndFocusGameAsync += HideUiAndFocusGameAsync;
+
         _bridge.RequestToggleQam += () =>
         {
             Dispatcher.InvokeAsync(async () =>
@@ -728,7 +730,8 @@ public partial class App : System.Windows.Application
 
     private async Task HideMainConsoleAndRestoreGameAsync(
         Func<bool>? isButtonHeldOverride = null,
-        bool forceShield = false)
+        bool forceShield = false,
+        nint preferredRestoreHwnd = 0)
     {
         if (_mainWindow is null || !_mainWindow.IsVisible || _isConsoleClosingShieldActive) return;
 
@@ -793,13 +796,313 @@ public partial class App : System.Windows.Application
         RestoreMainBoundsIfParked();
         _bridge?.RestoreMutedGameControllerInput();
 
-        if (_lastExternalForegroundHwnd != 0 && Win32Interop.IsWindow(_lastExternalForegroundHwnd))
+        nint restoreHwnd = preferredRestoreHwnd != 0 && Win32Interop.IsWindow(preferredRestoreHwnd)
+            ? preferredRestoreHwnd
+            : _lastExternalForegroundHwnd;
+        if (restoreHwnd != 0 && Win32Interop.IsWindow(restoreHwnd))
         {
-            Win32Interop.RestoreWindowFocusIfValid(_lastExternalForegroundHwnd);
+            Win32Interop.RestoreWindowFocusIfValid(restoreHwnd);
         }
 
         UpdateUiActiveFlag();
         ScheduleOverlayTopmostBurst(forceReband: true);
+    }
+
+    private static readonly HashSet<string> AlwaysExcludedFocusProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "HaloDeck",
+        "LosslessScaling",
+        "explorer",
+        "SearchHost",
+        "SearchApp",
+        "StartMenuExperienceHost",
+        "ShellExperienceHost",
+        "TextInputHost",
+        "TabTip",
+        "LockApp",
+        "Taskmgr"
+    };
+
+    private static readonly HashSet<string> ConsoleFallbackExcludedProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome",
+        "msedge",
+        "firefox",
+        "brave",
+        "opera",
+        "Code",
+        "devenv",
+        "WindowsTerminal",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "notepad",
+        "WeChat",
+        "Weixin",
+        "QQ",
+        "Discord",
+        "steam",
+        "steamwebhelper",
+        "EpicGamesLauncher",
+        "XboxPcApp",
+        "ApplicationFrameHost"
+    };
+
+    private static readonly HashSet<string> ExcludedFocusWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "Windows.UI.Core.CoreWindow",
+        "IPTip_Main_Window"
+    };
+
+    internal static bool IsExcludedGameFocusTarget(string? processName, string? className, bool strictConsoleFallback)
+    {
+        if (!string.IsNullOrWhiteSpace(className) && ExcludedFocusWindowClasses.Contains(className.Trim()))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return strictConsoleFallback;
+        }
+
+        string clean = processName.Trim();
+        if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean[..^4];
+        }
+
+        if (AlwaysExcludedFocusProcesses.Contains(clean))
+        {
+            return true;
+        }
+
+        return strictConsoleFallback && ConsoleFallbackExcludedProcesses.Contains(clean);
+    }
+
+    private static string TryGetProcessNameSafe(int pid)
+    {
+        if (pid <= 0) return "";
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return p.ProcessName ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static string TryGetWindowClassNameSafe(nint hwnd)
+    {
+        if (hwnd == 0) return "";
+        try
+        {
+            var sb = new System.Text.StringBuilder(128);
+            int len = Win32Interop.GetClassNameW(hwnd, sb, sb.Capacity);
+            return len > 0 ? sb.ToString(0, len) : "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static bool TryValidateGameFocusHwnd(
+        nint hwnd,
+        uint selfPid,
+        bool strictConsoleFallback,
+        out int pid,
+        out string procName)
+    {
+        pid = 0;
+        procName = "";
+        if (hwnd == 0 || !Win32Interop.IsWindow(hwnd) || Win32Interop.IsWindowFrozenOrHung(hwnd))
+        {
+            return false;
+        }
+
+        Win32Interop.GetWindowThreadProcessId(hwnd, out uint wPid);
+        if (wPid == 0 || wPid == selfPid)
+        {
+            return false;
+        }
+
+        pid = (int)wPid;
+        procName = TryGetProcessNameSafe(pid);
+        string cls = TryGetWindowClassNameSafe(hwnd);
+        if (IsExcludedGameFocusTarget(procName, cls, strictConsoleFallback))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private async Task<WebUiBridge.GameFocusHandoffResult> HideUiAndFocusGameAsync(int runningGamePid)
+    {
+        uint selfPid = (uint)Environment.ProcessId;
+        bool qamVisible = _qamWindow is { IsInteractiveVisible: true };
+        bool mainVisible = _mainWindow is { IsVisible: true } && !_isConsoleClosingShieldActive;
+        string surface = qamVisible ? "qam" : (mainVisible ? "console" : "background");
+
+        nint targetHwnd = 0;
+        int targetPid = 0;
+        string targetProcName = "";
+
+        // Priority 1: tracked running game's main window (works even if user launched LS right before clicking trigger)
+        if (runningGamePid > 0)
+        {
+            nint gameHwnd = Win32Interop.FindMainWindowForProcess(runningGamePid);
+            if (TryValidateGameFocusHwnd(gameHwnd, selfPid, strictConsoleFallback: false, out targetPid, out targetProcName))
+            {
+                targetHwnd = gameHwnd;
+            }
+        }
+
+        // Priority 2: window directly behind QAM (covers untracked / non-library games when invoked from QAM)
+        if (targetHwnd == 0 && qamVisible && _qamWindow is { PreviousForegroundHwnd: not 0 } qam)
+        {
+            if (TryValidateGameFocusHwnd(qam.PreviousForegroundHwnd, selfPid, strictConsoleFallback: false, out targetPid, out targetProcName))
+            {
+                targetHwnd = qam.PreviousForegroundHwnd;
+            }
+        }
+
+        // Priority 3: last external foreground window (strictly filtered when triggered from Console to avoid scaling desktop/browsers)
+        if (targetHwnd == 0 && _lastExternalForegroundHwnd != 0)
+        {
+            if (TryValidateGameFocusHwnd(_lastExternalForegroundHwnd, selfPid, strictConsoleFallback: !qamVisible, out targetPid, out targetProcName))
+            {
+                targetHwnd = _lastExternalForegroundHwnd;
+            }
+        }
+
+        // Priority 4: if neither QAM nor Console is visible, check current foreground window
+        if (targetHwnd == 0 && !qamVisible && !mainVisible)
+        {
+            nint fgNow = Win32Interop.GetForegroundWindow();
+            if (TryValidateGameFocusHwnd(fgNow, selfPid, strictConsoleFallback: false, out targetPid, out targetProcName))
+            {
+                targetHwnd = fgNow;
+            }
+        }
+
+        if (targetHwnd == 0)
+        {
+            return new WebUiBridge.GameFocusHandoffResult(
+                Focused: false,
+                Surface: surface,
+                Reason: "no_game_window",
+                ForegroundPid: 0,
+                ForegroundProcessName: "");
+        }
+
+        if (qamVisible && _qamWindow is not null)
+        {
+            _inputHub?.SuppressUntilGamepadRelease();
+            await _qamWindow.HideAndRestoreGameFocusAsync(preferredRestoreHwnd: targetHwnd);
+        }
+
+        if (mainVisible && _mainWindow is not null)
+        {
+            await HideMainConsoleAndRestoreGameAsync(preferredRestoreHwnd: targetHwnd);
+        }
+
+        // Explicitly unminimize and focus the target game window
+        if (Win32Interop.IsIconic(targetHwnd))
+        {
+            Win32Interop.ShowWindow(targetHwnd, Win32Interop.SW_RESTORE);
+        }
+        Win32Interop.RestoreWindowFocusIfValid(targetHwnd);
+
+        nint curFg = Win32Interop.GetForegroundWindow();
+        if (curFg == 0 || !Win32Interop.IsWindowOrChildForeground(targetHwnd))
+        {
+            Win32Interop.ForceForegroundWindow(targetHwnd, makeTopmost: false);
+        }
+
+        UpdateUiActiveFlag();
+        ScheduleOverlayTopmostBurst(forceReband: true);
+
+        // Wait until foreground window cleanly settles on a valid game target (never HaloDeck or LosslessScaling)
+        bool retriedForce = false;
+        var startedUtc = DateTime.UtcNow;
+        var deadline = startedUtc.AddMilliseconds(750);
+        int finalPid = 0;
+        string finalProc = "";
+        bool focusedValid = false;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            nint fg = Win32Interop.GetForegroundWindow();
+            if (TryValidateGameFocusHwnd(fg, selfPid, strictConsoleFallback: false, out int fgPid, out string fgProc))
+            {
+                finalPid = fgPid;
+                finalProc = fgProc;
+                focusedValid = true;
+                if (targetPid == 0 || fgPid == targetPid)
+                {
+                    break;
+                }
+            }
+
+            if (!retriedForce && (DateTime.UtcNow - startedUtc).TotalMilliseconds >= 180)
+            {
+                retriedForce = true;
+                if (Win32Interop.IsIconic(targetHwnd))
+                {
+                    Win32Interop.ShowWindow(targetHwnd, Win32Interop.SW_RESTORE);
+                }
+                Win32Interop.ForceForegroundWindow(targetHwnd, makeTopmost: false);
+            }
+
+            await Task.Delay(20);
+        }
+
+        if (!focusedValid)
+        {
+            nint fg = Win32Interop.GetForegroundWindow();
+            int curPid = 0;
+            if (fg != 0)
+            {
+                Win32Interop.GetWindowThreadProcessId(fg, out uint uPid);
+                curPid = (int)uPid;
+            }
+            return new WebUiBridge.GameFocusHandoffResult(
+                Focused: false,
+                Surface: surface,
+                Reason: "focus_failed",
+                ForegroundPid: curPid,
+                ForegroundProcessName: TryGetProcessNameSafe(curPid));
+        }
+
+        // Let game swapchain / input loop settle before the plugin sends the scaling hotkey
+        await Task.Delay(120);
+
+        nint settledFg = Win32Interop.GetForegroundWindow();
+        if (TryValidateGameFocusHwnd(settledFg, selfPid, strictConsoleFallback: false, out int settledPid, out string settledProc))
+        {
+            return new WebUiBridge.GameFocusHandoffResult(
+                Focused: true,
+                Surface: surface,
+                Reason: "ok",
+                ForegroundPid: settledPid,
+                ForegroundProcessName: settledProc);
+        }
+
+        return new WebUiBridge.GameFocusHandoffResult(
+            Focused: false,
+            Surface: surface,
+            Reason: "focus_lost",
+            ForegroundPid: finalPid,
+            ForegroundProcessName: finalProc);
     }
 
     private static bool IsTouchKeyboardForegroundWindow(nint hwnd, uint pid)

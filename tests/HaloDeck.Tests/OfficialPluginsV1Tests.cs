@@ -354,12 +354,53 @@ public sealed class OfficialPluginsV1Tests
                         isolatedHost.CallAsync(lsPlugin, "saveConfig", badSaveParams.RootElement, context: null, timeoutMs: 15000));
                     Assert.Contains("not installed", ex.Message, StringComparison.OrdinalIgnoreCase);
                     Assert.False(Directory.Exists(Path.Combine(fakeLocalAppData, "Lossless Scaling")));
+
+                    // Triggering hotkey while Lossless Scaling is stopped must fail fast with clear error
+                    using var badTriggerParams = JsonDocument.Parse("{\"delayMs\":0}");
+                    var triggerEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        isolatedHost.CallAsync(lsPlugin, "triggerScaleHotkey", badTriggerParams.RootElement, context: null, timeoutMs: 15000));
+                    Assert.Contains("Lossless Scaling", triggerEx.Message, StringComparison.OrdinalIgnoreCase);
                 }
                 finally
                 {
                     Environment.SetEnvironmentVariable("HALODECK_LS_MOCK_MISSING", prevMockMissing);
                     Environment.SetEnvironmentVariable("HALODECK_LS_LOCALAPPDATA", prevFakeLocal);
                 }
+
+                // 4b. Verify Lossless Scaling foreground safety guard directly on compiled plugin assembly
+                string lsBuiltDll = Path.Combine(lsPlugin.RootDirectory, "backend", "HaloDeck.Plugin.LosslessScaling.dll");
+                var lsAlc = new System.Runtime.Loader.AssemblyLoadContext("LsUnitCheck", isCollectible: true);
+                try
+                {
+                    var lsAsm = lsAlc.LoadFromAssemblyPath(lsBuiltDll);
+                    var lsProg = lsAsm.GetType("HaloDeck.Plugin.LosslessScaling.Program", throwOnError: true)!;
+                    var classify = lsProg.GetMethod("ClassifyForegroundTarget", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+
+                    var rHalo = ((bool Allowed, string Reason))classify.Invoke(null, ["HaloDeck", "HwndWrapper"])!;
+                    Assert.False(rHalo.Allowed);
+                    Assert.Equal("halodeck_window", rHalo.Reason);
+
+                    var rLs = ((bool Allowed, string Reason))classify.Invoke(null, ["LosslessScaling", "HwndWrapper"])!;
+                    Assert.False(rLs.Allowed);
+                    Assert.Equal("lossless_window", rLs.Reason);
+
+                    var rDesktop = ((bool Allowed, string Reason))classify.Invoke(null, ["explorer", "Progman"])!;
+                    Assert.False(rDesktop.Allowed);
+                    Assert.Equal("desktop_shell", rDesktop.Reason);
+
+                    var rGame = ((bool Allowed, string Reason))classify.Invoke(null, ["b1-Win64-Shipping", "UnrealWindow"])!;
+                    Assert.True(rGame.Allowed);
+                    Assert.Equal("ok", rGame.Reason);
+                }
+                finally
+                {
+                    lsAlc.Unload();
+                }
+
+                // 4c. Verify host plugin-sdk.js exposes hideAndFocusGame & hideQam
+                string sdkJs = File.ReadAllText(Path.Combine(repoRoot, "src", "HaloDeck.App", "WebUI", "plugin-sdk.js"));
+                Assert.Contains("hideAndFocusGame", sdkJs);
+                Assert.Contains("hideQam", sdkJs);
 
                 // 5. WinExe no-console UTF-8 CJK regression test (direct HaloDeck.exe --plugin-worker stdio)
                 string cjkDir = Path.Combine(tempRoot, "测试目录_黑神话");

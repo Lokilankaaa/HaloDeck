@@ -101,8 +101,16 @@ public sealed class WebUiBridge : IDisposable
     private readonly object _qamLearnLock = new();
     private CancellationTokenSource? _qamLearnCts;
 
+    public sealed record GameFocusHandoffResult(
+        bool Focused,
+        string Surface,
+        string Reason,
+        int ForegroundPid,
+        string ForegroundProcessName);
+
     public event Action? RequestHideQam;
     public event Func<Task>? RequestHideQamAsync;
+    public event Func<int, Task<GameFocusHandoffResult>>? RequestHideUiAndFocusGameAsync;
     public event Action? RequestToggleQam;
     public event Action? RequestShowConsole;
     public event Action? RequestToggleFullscreen;
@@ -5876,6 +5884,42 @@ public sealed class WebUiBridge : IDisposable
                 NotifyWindowBackdropChanged();
                 BroadcastEvent("pluginThemeUpdated", new { pluginId = "", variables = new Dictionary<string, string>() });
                 return new { ok = true, windowBackdrop = CurrentWindowBackdrop.ToString() };
+
+            case "hideQam":
+                await HideQamAndWaitForGameFocusAsync().ConfigureAwait(false);
+                return new { ok = true };
+
+            case "hideAndFocusGame":
+            {
+                RefreshActiveGameForOverlay();
+                int runningPid = _runningGame is { IsCurrentlyRunning: true, RunningPid: > 0 } activeGame
+                    ? activeGame.RunningPid.Value
+                    : 0;
+                if (RequestHideUiAndFocusGameAsync is { } handoffAsync)
+                {
+                    var res = await _dispatcher.InvokeAsync(() => handoffAsync(runningPid)).Task.Unwrap().ConfigureAwait(false);
+                    return new
+                    {
+                        ok = res.Focused,
+                        focused = res.Focused,
+                        surface = res.Surface,
+                        reason = res.Reason,
+                        foregroundPid = res.ForegroundPid,
+                        foregroundProcessName = res.ForegroundProcessName
+                    };
+                }
+
+                await HideQamAndWaitForGameFocusAsync().ConfigureAwait(false);
+                return new
+                {
+                    ok = true,
+                    focused = true,
+                    surface = "qam",
+                    reason = "fallback",
+                    foregroundPid = runningPid,
+                    foregroundProcessName = ""
+                };
+            }
 
             case "sendKey":
                 RequirePerm(plugin, "input:sendKey");
