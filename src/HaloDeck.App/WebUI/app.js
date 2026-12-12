@@ -2510,13 +2510,15 @@
     const expModeKey = hp.experienceModeKey || "full";
     const manageTdpAndFan = hp.shouldManageTdpAndFan !== false;
     const daemonVer = hw.daemonVersion || 0;
+    const expectedDaemonVer = hw.expectedDaemonVersion || 8;
     const hwDriverMissing = hw.serviceRunning && !hw.smuReady;
-    const showSvcAlert = manageTdpAndFan && (!hw.serviceRunning || hwDriverMissing || daemonVer < 7);
+    const hwNeedsUpgrade = hw.serviceRunning && !hwDriverMissing && daemonVer < expectedDaemonVer;
+    const showSvcAlert = manageTdpAndFan && (!hw.serviceRunning || hwDriverMissing || hwNeedsUpgrade);
     const svcAlertText = !hw.serviceRunning
       ? "当前普通用户态运行（开启硬件服务可免 UAC 直控 8–120W 功耗与双风扇）"
       : hwDriverMissing
         ? (hw.lastError || "PawnIO 内核驱动未就绪，请先安装或启动官方 PawnIO 驱动后重试")
-        : "检测到新版 PawnIO 硬件协议 v7（修复休眠/唤醒风扇曲线丢失与 EC 自恢复），点击右侧可热升级";
+        : `检测到新版 PawnIO 硬件协议 v${expectedDaemonVer}（免提权 RTSS 锁帧写入 + 3 秒 TDP 超限快纠），点击右侧可热升级`;
     const svcAlertHtml = !manageTdpAndFan
       ? `
         <div class="bento-svc-strip ${expModeKey === "desktop" ? "is-desktop" : "is-coexist"}">
@@ -2531,7 +2533,7 @@
           <span>${esc(svcAlertText)}</span>
           <div style="display:flex;gap:6px;flex-shrink:0;">
             ${hwDriverMissing ? `<button id="btnOpenPawnIo" class="btn btn-sm" data-focusable="true">下载 PawnIO</button>` : ""}
-            <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : "热升级 v7")}</button>
+            <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : `热升级 v${expectedDaemonVer}`)}</button>
           </div>
         </div>
       `);
@@ -5032,7 +5034,7 @@
                 <span class="cw-row-sub">本地安全管道硬件守护进程，免 UAC 弹窗执行 8–120W 功耗调节、温控曲线与 ETW 帧率采样</span>
               </div>
               <div class="comp-actions">
-                <button id="btnInstallHwSvc" class="btn btn-sm ${hw.serviceRunning ? "" : "btn-primary"}" data-focusable="true">${hw.serviceRunning ? "检查 / 重连" : "一键启用"}</button>
+                <button id="btnInstallHwSvc" class="btn btn-sm ${(!hw.serviceRunning || (hw.daemonVersion || 0) < (hw.expectedDaemonVersion || 8)) ? "btn-primary" : ""}" data-focusable="true">${!hw.serviceRunning ? "一键启用" : ((hw.daemonVersion || 0) < (hw.expectedDaemonVersion || 8) ? `热升级 v${hw.expectedDaemonVersion || 8}` : "检查 / 重连")}</button>
               </div>
             </div>
           </div>

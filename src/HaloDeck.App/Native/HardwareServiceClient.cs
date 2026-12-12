@@ -68,6 +68,7 @@ public sealed class HardwareServiceClient
         {
             status.ServiceInstalled = true;
             status.ServiceRunning = true;
+            status.ExpectedDaemonVersion = PawnIoHardwareDaemon.CurrentDaemonVersion;
             _cachedStatus = status;
         }
         else
@@ -220,6 +221,7 @@ public sealed class HardwareServiceClient
         }
         next.ServiceInstalled = true;
         next.ServiceRunning = true;
+        next.ExpectedDaemonVersion = PawnIoHardwareDaemon.CurrentDaemonVersion;
         _cachedStatus = next;
     }
 

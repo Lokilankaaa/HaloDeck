@@ -16,6 +16,7 @@ namespace HaloDeck.App.Native;
 public sealed class HardwareDaemonStatus
 {
     public int DaemonVersion { get; set; }
+    public int ExpectedDaemonVersion { get; set; } = PawnIoHardwareDaemon.CurrentDaemonVersion;
     public bool ServiceInstalled { get; set; }
     public bool ServiceRunning { get; set; }
     public bool PawnIoInstalled { get; set; }
