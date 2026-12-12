@@ -117,6 +117,22 @@ public static class GpdBoardHardwareCatalog
         DualFan: true,
         HasWm2PwmCtrRegs: false);
 
+    // MaxTool 0.3.2 uses the Win5 EC protocol (including mirrored PWM)
+    // but exposes one tachometer for G1638-01. CPU SKU is not a board ID.
+    public const string WinMax3Board = "G1638-01";
+    private static readonly GpdBoardEcSpec WinMax3Spec = Win5Spec with
+    {
+        ModelId = "gpd-g1638",
+        DisplayName = "GPD WIN Max 3 (G1638-01)",
+        MatchedBoardToken = WinMax3Board,
+        DualFan = false
+    };
+
+    public static bool IsWinMax3(string? manufacturer, string? board, string? product) =>
+        string.Equals(manufacturer?.Trim(), "GPD", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(product?.Trim(), WinMax3Board, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(board?.Trim(), WinMax3Board, StringComparison.OrdinalIgnoreCase);
+
     private static readonly GpdBoardEcSpec DuoSpec = new(
         ModelId: "gpd-duo",
         DisplayName: "GPD Duo",
@@ -231,6 +247,7 @@ public static class GpdBoardHardwareCatalog
 
     public static IReadOnlyList<GpdBoardEcSpec> AllSpecs { get; } = new[]
     {
+        WinMax3Spec,
         Win5Spec,
         DuoSpec,
         WinMiniSpec,
@@ -252,6 +269,8 @@ public static class GpdBoardHardwareCatalog
         {
             return null;
         }
+
+        if (IsWinMax3(manufacturer, baseboardProduct, productName)) return WinMax3Spec;
 
         // GPD Win 5
         if (ContainsToken(combined, "G1618-05"))

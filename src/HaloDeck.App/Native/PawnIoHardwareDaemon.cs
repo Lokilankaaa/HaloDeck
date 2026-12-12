@@ -351,6 +351,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _dmiBoard = ReadDmiBoardLabel();
         }
 
+        if (IsWinMax3Label(_dmiBoard) && ProbeWindowsServiceState("MaxToolHardwareSvc").Running)
+        {
+            _lastError = "MaxToolHardwareSvc 正在运行，请先退出 MaxTool 并停止其硬件服务，再启动 HaloDeck 硬件服务。";
+            return;
+        }
         _pawnIoInstalled = File.Exists(PawnIoDllPath);
         if (!_pawnIoInstalled)
         {
@@ -423,7 +428,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             }
         }
 
-        // Only unlock SuperIO / EC writes on confirmed GPD handheld boards (G1618-05 Win5 / G1622-01 Win4/Mini)
+        // G1638-01 shares the mirrored PWM protocol with Win5.
         if ((!_ecReady || _ecHandle == 0) && IsSupportedGpdEcBoard(_dmiBoard))
         {
             string lpcPath = Path.Combine(modDir, "LpcIO.bin");
@@ -498,9 +503,16 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         }
     }
 
+    private static bool IsWinMax3Label(string dmi)
+    {
+        var parts = dmi.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 3 && GpdBoardHardwareCatalog.IsWinMax3(parts[0], parts[1], parts[2]);
+    }
+
     internal static bool IsSupportedGpdEcBoard(string dmi)
     {
         if (string.IsNullOrWhiteSpace(dmi)) return false;
+        if (IsWinMax3Label(dmi)) return true;
         return dmi.Contains("GPD", StringComparison.OrdinalIgnoreCase) &&
                (dmi.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
                 dmi.Contains("G1622-01", StringComparison.OrdinalIgnoreCase));
@@ -579,6 +591,14 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 {
                     if (_fanController.IsSuspended)
                     {
+                        continue;
+                    }
+
+                    if (_ecReady && IsWinMax3Label(_dmiBoard) &&
+                        ProbeWindowsServiceState("MaxToolHardwareSvc").Running)
+                    {
+                        // Drop our handle without overwriting the new controller's PWM.
+                        ReinitializeEcHandleLocked();
                         continue;
                     }
 
@@ -800,8 +820,8 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     {
                         string boardNote = string.IsNullOrWhiteSpace(_dmiBoard) ? "未知主板" : _dmiBoard;
                         string ecMsg = IsSupportedGpdEcBoard(_dmiBoard)
-                            ? "EC 风扇通道尚未就绪，请检查 PawnIO 驱动后重试"
-                            : $"EC 风扇直控暂仅支持已验证主板 (G1618-05 / G1622-01)；当前设备 [{boardNote}] 已安全锁定 BIOS 自动温控（SMU 功耗/OSD/超分功能可正常使用）";
+                            ? (_lastError.Length > 0 ? _lastError : "EC 风扇通道尚未就绪，请检查 PawnIO 驱动后重试")
+                            : $"EC 风扇直控支持 G1618-05 / G1622-01 / G1638-01；当前设备 [{boardNote}] 已锁定 BIOS 自动温控";
                         return new { ok = false, error = ecMsg, status = BuildStatusSnapshotLocked(fpsSample.Fps, fpsSample.FrameTimeMs, fpsSample.SourcePid) };
                     }
 
