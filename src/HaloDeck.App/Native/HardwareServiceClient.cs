@@ -134,6 +134,13 @@ public sealed class HardwareServiceClient
         return (res.Ok, res.Error, _cachedStatus);
     }
 
+    public (bool Ok, string Error) SetRtssGlobalLimit(int limitFps)
+    {
+        int clamped = limitFps <= 0 ? 0 : Math.Clamp(limitFps, 15, 500);
+        var res = SendPipeRequest(new { op = "set_rtss_global_limit", limit = clamped });
+        return (res.Ok, res.Error);
+    }
+
     public bool NotifyPowerState(string state, string source)
     {
         if (!_cachedStatus.ServiceRunning) return false;

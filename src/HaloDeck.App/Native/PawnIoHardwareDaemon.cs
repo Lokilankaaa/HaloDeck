@@ -50,7 +50,7 @@ public sealed class HardwareDaemonStatus
 /// </summary>
 public sealed class PawnIoHardwareDaemon : ServiceBase
 {
-    public const int CurrentDaemonVersion = 7;
+    public const int CurrentDaemonVersion = 8;
     public const string WindowsServiceName = "HaloDeckHardwareSvc";
     public const string PipeName = "HaloDeck.Hardware.v1";
 
@@ -878,6 +878,21 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 }
             }
 
+            case "set_rtss_global_limit":
+            {
+                int rawLimit = root.TryGetProperty("limit", out var lp) && lp.ValueKind == JsonValueKind.Number
+                    ? lp.GetInt32()
+                    : 0;
+                int clamped = rawLimit <= 0 ? 0 : Math.Clamp(rawLimit, 15, 500);
+                bool okWrite = TryWriteRtssGlobalProfileAsService(clamped, out string writeErr);
+                return new
+                {
+                    ok = okWrite,
+                    error = writeErr,
+                    limit = clamped
+                };
+            }
+
             default:
                 return new { ok = false, error = $"Unknown op: {op}" };
         }
@@ -941,12 +956,19 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
         WithNamedMutex(@"Global\Access_PCI", () =>
         {
-            bool okStapm = SendMp1MailboxCommand(0x14, stapmMw, out int rspCode);
-            bool okFast = SendMp1MailboxCommand(0x15, fastMw, out _);
-            bool okSlow = SendMp1MailboxCommand(0x16, slowMw, out _);
+            bool okStapm = SendMp1MailboxCommandWithRetry(0x14, stapmMw, out int rspCode);
+            bool okFast = SendMp1MailboxCommandWithRetry(0x15, fastMw, out int fastRsp);
+            bool okSlow = SendMp1MailboxCommandWithRetry(0x16, slowMw, out int slowRsp);
 
             if (okStapm)
             {
+                if (!okFast || !okSlow)
+                {
+                    // Retry Fast/Slow PPT once after brief settle so CPU boost never bursts past target TDP
+                    Thread.Sleep(20);
+                    if (!okFast) okFast = SendMp1MailboxCommandWithRetry(0x15, fastMw, out fastRsp);
+                    if (!okSlow) okSlow = SendMp1MailboxCommandWithRetry(0x16, slowMw, out slowRsp);
+                }
                 success = true;
                 return;
             }
@@ -961,7 +983,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 return;
             }
 
-            localErr = $"SMU TDP 写入失败 (MP1 rsp={rspCode}, PSMU hr=0x{hr:X8})";
+            localErr = $"SMU TDP 写入失败 (MP1 rsp={rspCode}, fast={fastRsp}, slow={slowRsp}, PSMU hr=0x{hr:X8})";
         });
 
         if (!success && allowReinitRetry)
@@ -984,6 +1006,10 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _hwFastLimitWatts = fastWatts;
             _lastPmReadUtc = DateTime.MinValue;
             _lastError = string.Empty;
+
+            // Force a real hardware PM-table readback after a brief settle so BIOS clamps or PMF overrides surface immediately
+            Thread.Sleep(110);
+            TryRefreshPmTableLocked(force: true);
         }
         else
         {
@@ -991,6 +1017,81 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _lastError = localErr;
         }
         return success;
+    }
+
+    private bool SendMp1MailboxCommandWithRetry(uint msgId, uint arg0, out int responseCode)
+    {
+        if (SendMp1MailboxCommand(msgId, arg0, out responseCode))
+        {
+            return true;
+        }
+        Thread.Sleep(15);
+        return SendMp1MailboxCommand(msgId, arg0, out responseCode);
+    }
+
+    private static bool TryWriteRtssGlobalProfileAsService(int limitFps, out string error)
+    {
+        error = string.Empty;
+        try
+        {
+            string? rtssDir = ResolveTrustedRtssDirectory();
+            if (string.IsNullOrWhiteSpace(rtssDir))
+            {
+                error = "硬件服务未定位到已安装的 RTSS 目录。";
+                return false;
+            }
+
+            string profilesDir = Path.Combine(rtssDir, "Profiles");
+            Directory.CreateDirectory(profilesDir);
+            string globalPath = Path.Combine(profilesDir, "Global");
+
+            string existing = File.Exists(globalPath) ? File.ReadAllText(globalPath) : string.Empty;
+            string updated = RtssProfileIniPatcher.ApplyGlobalFramerateLimit(existing, limitFps);
+
+            string tmpPath = globalPath + ".hd.tmp";
+            File.WriteAllText(tmpPath, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tmpPath, globalPath, overwrite: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"硬件服务写入 RTSS Profiles\\Global 失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static string? ResolveTrustedRtssDirectory()
+    {
+        try
+        {
+            using var key32 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Unwinder\RTSS");
+            string? regDir = key32?.GetValue("InstallDir") as string;
+            if (!string.IsNullOrWhiteSpace(regDir) && File.Exists(Path.Combine(regDir.Trim('"'), "RTSS.exe")))
+            {
+                return regDir.Trim('"');
+            }
+            using var key64 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Unwinder\RTSS");
+            string? regDir64 = key64?.GetValue("InstallDir") as string;
+            if (!string.IsNullOrWhiteSpace(regDir64) && File.Exists(Path.Combine(regDir64.Trim('"'), "RTSS.exe")))
+            {
+                return regDir64.Trim('"');
+            }
+        }
+        catch { }
+
+        foreach (string dir in new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "RivaTuner Statistics Server"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RivaTuner Statistics Server")
+        })
+        {
+            if (File.Exists(Path.Combine(dir, "RTSS.exe")))
+            {
+                return dir;
+            }
+        }
+
+        return null;
     }
 
     private void ReinitializeSmuHandleLocked()
@@ -1027,7 +1128,8 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             return;
         }
 
-        if (!force && (DateTime.UtcNow - _lastPmReadUtc) < TimeSpan.FromSeconds(10))
+        TimeSpan refreshInterval = _tdpLockActive ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(10);
+        if (!force && (DateTime.UtcNow - _lastPmReadUtc) < refreshInterval)
         {
             return;
         }
