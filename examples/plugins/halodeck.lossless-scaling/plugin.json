@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "halodeck.lossless-scaling",
   "name": "小黄鸭侧栏快控 · Lossless Scaling",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "HaloDeck",
   "category": "performance",
   "description": "在掌机 QAM 侧栏一键触发小黄鸭补帧，切换 LSFG 3.1/2.3 倍率、自适应目标帧率、缩放算法与流式缩放比例，并支持当前游戏专属配置。",

@@ -49,6 +49,7 @@ public static class Program
                     "saveConfig" => SaveConfig(p),
                     "launchOrRestart" => LaunchOrRestart(p),
                     "triggerScaleHotkey" or "triggerScale" => TriggerScaleHotkey(p),
+                    "stopScaling" or "stopScale" => StopScaling(p),
                     "openSettingsFolder" => OpenSettingsFolder(p),
                     _ => throw new MissingMethodException($"Method not found: {method}")
                 };
@@ -84,6 +85,7 @@ public static class Program
         string settingsPath = ResolveSettingsPath(overridePath);
         string installPath = FindLosslessScalingExe();
         bool isRunning = IsLosslessScalingRunning();
+        bool isScaling = isRunning && IsLosslessScalingActivelyScaling();
         bool hasSettingsFile = File.Exists(settingsPath);
         bool isInstalled = !string.IsNullOrWhiteSpace(installPath) || hasSettingsFile;
 
@@ -114,6 +116,7 @@ public static class Program
         return new LsStatus(
             IsInstalled: isInstalled,
             IsRunning: isRunning,
+            IsScaling: isScaling,
             InstallPath: installPath,
             SettingsPath: settingsPath,
             HasSettingsFile: hasSettingsFile,
@@ -512,11 +515,47 @@ public static class Program
         return sawWindowOrIdle || isRunning;
     }
 
+    public static bool IsScalingOverlayWindowClass(string? className)
+    {
+        if (string.IsNullOrWhiteSpace(className)) return false;
+        string clean = className.Trim();
+        return clean.Equals("LosslessScaling", StringComparison.OrdinalIgnoreCase) ||
+               clean.Equals("LosslessScalingBlk", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsLosslessScalingActivelyScaling()
+    {
+        if (Environment.GetEnvironmentVariable("HALODECK_LS_MOCK_MISSING") == "1") return false;
+        var procs = Process.GetProcessesByName("LosslessScaling");
+        if (procs.Length == 0) return false;
+
+        var pids = new HashSet<int>();
+        try
+        {
+            foreach (var pr in procs)
+            {
+                try
+                {
+                    if (!pr.HasExited) pids.Add(pr.Id);
+                }
+                catch { }
+            }
+        }
+        finally
+        {
+            foreach (var pr in procs) pr.Dispose();
+        }
+
+        if (pids.Count == 0) return false;
+        return Win32Native.HasVisibleWindowMatchingClass(pids, IsScalingOverlayWindowClass);
+    }
+
     private static object TriggerScaleHotkey(JsonElement? p)
     {
         int delayMs = Math.Clamp(GetInt(p, "delayMs") ?? 120, 0, 2000);
         string overridePath = GetString(p, "settingsPathOverride") ?? "";
         string hkStr = GetString(p, "hotkeyOverride") ?? "";
+        string mode = (GetString(p, "mode") ?? "toggle").Trim().ToLowerInvariant();
         bool requireValidForeground = GetBool(p, "requireValidForeground") ?? true;
 
         if (!IsLosslessScalingRunning())
@@ -536,6 +575,22 @@ public static class Program
         }
 
         var (mods, mainVk, normalizedRaw) = ParseHotkeyToVks(hkStr);
+        if (mode == "start" && IsLosslessScalingActivelyScaling())
+        {
+            return new
+            {
+                ok = true,
+                alreadyScaling = true,
+                isScaling = true,
+                hotkey = normalizedRaw,
+                delayMs,
+                mainVk = (int)mainVk,
+                modCount = mods.Length,
+                targetPid = 0,
+                targetProcess = ""
+            };
+        }
+
         if (delayMs > 0) Thread.Sleep(delayMs);
 
         int fgPid = 0;
@@ -571,6 +626,9 @@ public static class Program
             throw new InvalidOperationException("发送补帧热键被 Windows 拦截（请检查管理员权限是否一致）。");
         }
 
+        Thread.Sleep(280);
+        bool isScalingAfter = IsLosslessScalingActivelyScaling();
+
         return new
         {
             ok = true,
@@ -579,7 +637,61 @@ public static class Program
             mainVk = (int)mainVk,
             modCount = mods.Length,
             targetPid = fgPid,
-            targetProcess = fgProcName
+            targetProcess = fgProcName,
+            isScaling = isScalingAfter
+        };
+    }
+
+    private static object StopScaling(JsonElement? p)
+    {
+        int delayMs = Math.Clamp(GetInt(p, "delayMs") ?? 90, 0, 2000);
+        string overridePath = GetString(p, "settingsPathOverride") ?? "";
+        string hkStr = GetString(p, "hotkeyOverride") ?? "";
+
+        if (!IsLosslessScalingRunning())
+        {
+            return new { ok = true, alreadyStopped = true, isScaling = false, hotkey = "" };
+        }
+
+        if (!IsLosslessScalingActivelyScaling())
+        {
+            return new { ok = true, alreadyStopped = true, isScaling = false, hotkey = "" };
+        }
+
+        if (IsLosslessScalingElevated() && !Win32Native.IsCurrentProcessElevated())
+        {
+            throw new InvalidOperationException(
+                "小黄鸭正以管理员权限运行，当前 HaloDeck 为普通权限，无法发送停止热键。请以管理员身份运行 HaloDeck，或按键盘快捷键关闭。");
+        }
+
+        if (string.IsNullOrWhiteSpace(hkStr))
+        {
+            hkStr = BuildStatus(overridePath, "", "", "").Hotkey;
+        }
+
+        var (mods, mainVk, normalizedRaw) = ParseHotkeyToVks(hkStr);
+        if (delayMs > 0) Thread.Sleep(delayMs);
+
+        // Re-check right before firing so we NEVER accidentally start scaling if the user just stopped it manually
+        if (!IsLosslessScalingActivelyScaling())
+        {
+            return new { ok = true, alreadyStopped = true, isScaling = false, hotkey = normalizedRaw };
+        }
+
+        bool sent = Win32SendInput.SendChord(mods, mainVk, 55);
+        if (!sent)
+        {
+            throw new InvalidOperationException("发送停止补帧热键被 Windows 拦截（请检查管理员权限是否一致）。");
+        }
+
+        Thread.Sleep(280);
+        bool stillScaling = IsLosslessScalingActivelyScaling();
+        return new
+        {
+            ok = true,
+            stopped = !stillScaling,
+            isScaling = stillScaling,
+            hotkey = normalizedRaw
         };
     }
 
@@ -954,6 +1066,7 @@ public static class Program
     private sealed record LsStatus(
         bool IsInstalled,
         bool IsRunning,
+        bool IsScaling,
         string InstallPath,
         string SettingsPath,
         bool HasSettingsFile,
@@ -1111,6 +1224,30 @@ public static class Program
                 ShowWindow(hwnd, SW_MINIMIZE);
             }
             catch { }
+        }
+
+        public static bool HasVisibleWindowMatchingClass(HashSet<int> pids, Func<string?, bool> predicate)
+        {
+            if (pids.Count == 0) return false;
+            bool matched = false;
+            try
+            {
+                EnumWindows((h, _) =>
+                {
+                    GetWindowThreadProcessId(h, out uint wPid);
+                    if (!pids.Contains((int)wPid)) return true;
+                    if (!IsWindowVisible(h)) return true;
+                    string cls = GetWindowClassName(h);
+                    if (predicate(cls))
+                    {
+                        matched = true;
+                        return false;
+                    }
+                    return true;
+                }, 0);
+            }
+            catch { }
+            return matched;
         }
 
         public static nint FindTopLevelWindowForPid(int pid)

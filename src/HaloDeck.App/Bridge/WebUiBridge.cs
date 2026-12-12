@@ -1347,6 +1347,7 @@ public sealed class WebUiBridge : IDisposable
                 "selectRunningFallback" => SelectRunningFallback(payload),
                 "injectGame" => await InjectGameAsync(payload, restartRunning: false),
                 "injectAndRestartGame" => await InjectGameAsync(payload, restartRunning: true),
+                "applyOptiFramerateLimit" => ApplyOptiFramerateLimit(payload),
                 "restoreGame" => await RestoreGameAsync(payload),
                 "launchGame" => LaunchGame(payload),
                 "openFolder" => OpenFolder(payload),
@@ -3232,6 +3233,74 @@ public sealed class WebUiBridge : IDisposable
         }
     }
 
+    private object ApplyOptiFramerateLimit(JsonElement payload)
+    {
+        string gameId = payload.TryGetProperty("gameId", out var gp) ? (gp.GetString() ?? "") : "";
+        int raw = payload.TryGetProperty("limit", out var lp) ? lp.GetInt32() : 0;
+        int limit = raw <= 0 ? 0 : Math.Clamp(raw, 15, 500);
+
+        var game = !string.IsNullOrWhiteSpace(gameId)
+            ? FindGameById(gameId)
+            : ResolveInspectGame();
+        if (game is null)
+        {
+            return new { ok = false, savedToIni = false, limit, message = "请先选择一个已识别的游戏" };
+        }
+
+        string iniPath = Path.Combine(game.TargetRenderDirectory, "OptiScaler.ini");
+        if (!File.Exists(iniPath))
+        {
+            return new
+            {
+                ok = true,
+                savedToIni = false,
+                gameRunning = game.IsCurrentlyRunning,
+                limit,
+                message = limit > 0
+                    ? $"已预设超分锁帧 {limit} FPS，点击「一键注入」写入 OptiScaler.ini 后生效"
+                    : "已预设关闭超分锁帧（不限帧）"
+            };
+        }
+
+        var ini = IniDocument.Load(iniPath);
+        if (limit > 0)
+        {
+            ini.Set("Framerate", "FramerateLimit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            ini.Set("fakenvapi", "ForceReflex", "2");
+            string? overrideNvapi = ini.Get("NvApi", "OverrideNvapiDll");
+            if (!string.Equals(overrideNvapi?.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+            {
+                ini.Set("fakenvapi", "UseFakenvapi", "true");
+            }
+        }
+        else
+        {
+            ini.Set("Framerate", "FramerateLimit", "auto");
+            ini.Set("fakenvapi", "ForceReflex", "auto");
+        }
+        ini.Save(iniPath);
+
+        _libraryService.RefreshInjectionStatus(game);
+        BroadcastStateSnapshot();
+
+        string msg = limit > 0
+            ? (game.IsCurrentlyRunning
+                ? $"已写入 OptiScaler.ini 锁帧 {limit} FPS（重启游戏生效）；游戏内立即锁帧请用主控页 RTSS 锁帧"
+                : $"已写入 OptiScaler.ini 锁帧 {limit} FPS（已启用低延迟管线），下次启动游戏生效")
+            : (game.IsCurrentlyRunning
+                ? "已写入 OptiScaler.ini 关闭锁帧（重启游戏生效）"
+                : "已写入 OptiScaler.ini 关闭锁帧（不限帧）");
+
+        return new
+        {
+            ok = true,
+            savedToIni = true,
+            gameRunning = game.IsCurrentlyRunning,
+            limit,
+            message = msg
+        };
+    }
+
     private object SetCpuBoost(JsonElement payload)
     {
         var mode = payload.GetProperty("mode").GetString() ?? "aggressive";
@@ -3240,6 +3309,7 @@ public sealed class WebUiBridge : IDisposable
         {
             NotifyToast("success", "检测到系统「最大处理器状态」低于 100% 导致睿频被锁，已自动恢复为 100% 并生效");
         }
+        ReassertTdpAfterPowerPolicyChange(updated, "cpu_boost_change");
         return BroadcastSystemState(updated);
     }
 
@@ -3250,9 +3320,39 @@ public sealed class WebUiBridge : IDisposable
         var updated = _systemControl.SetCpuMaxFreqMhz(normalized);
         _settings.CpuMaxFreqMhz = normalized;
         _settingsStore.Save(_settings);
+        ReassertTdpAfterPowerPolicyChange(updated, "cpu_max_freq_change");
         BroadcastSystemState(updated);
         BroadcastStateSnapshot();
         return updated;
+    }
+
+    private void ReassertTdpAfterPowerPolicyChange(SystemControlState sysState, string source)
+    {
+        // PowerSetActiveScheme inside SetCpuBoostMode/SetCpuMaxFreq triggers AMD PMF/PPM to re-apply
+        // Windows power overlay limits (e.g. 45W/55W) to the SMU. Immediately re-assert the active TDP lock
+        // and arm the daemon's multi-shot burst so delayed PMF overrides are clamped back right away.
+        if (!ShouldManageTdpAndFan || !sysState.HardwareService.ServiceRunning)
+        {
+            return;
+        }
+
+        try
+        {
+            var stageTarget = TdpLockPolicy.ResolveEffectiveTarget(_settings, _runningGame, sysState.IsAcOnline);
+            var (ok, _, hwStatus) = _systemControl.HardwareClient.SetTdp(
+                stageTarget.StapmWatts,
+                stageTarget.SlowWatts,
+                stageTarget.FastWatts);
+            if (ok)
+            {
+                sysState.HardwareService = hwStatus;
+            }
+            _systemControl.HardwareClient.NotifyPowerState("resume", source);
+        }
+        catch
+        {
+            // Best-effort TDP re-assertion
+        }
     }
 
     private async Task<object> SetBrightnessFastAsync(JsonElement payload)
@@ -3856,7 +3956,11 @@ public sealed class WebUiBridge : IDisposable
             }
         }
 
-        if (!_rtssClient.SetGlobalFramerateLimit(limit, out string err))
+        Func<int, (bool Ok, string Error)>? privilegedWriter = _systemControl.HardwareClient.GetStatus(forceRefresh: false).ServiceRunning
+            ? _systemControl.HardwareClient.SetRtssGlobalLimit
+            : null;
+
+        if (!_rtssClient.SetGlobalFramerateLimit(limit, out string err, privilegedWriter))
         {
             return new
             {
@@ -3874,13 +3978,21 @@ public sealed class WebUiBridge : IDisposable
         BroadcastSystemState(nextSys);
         BroadcastStateSnapshot();
 
+        string perGameHint = limit > 0 &&
+                             _runningGame is { IsCurrentlyRunning: true } rg &&
+                             _rtssClient.HasPerGameProfileOverride(rg.MainExecutablePath, out string perGameCfg)
+            ? $"（注意：RTSS 存在该游戏独立配置 {perGameCfg}，若未生效请在 RTSS 内删除或同步该配置）"
+            : string.Empty;
+
         return new
         {
             ok = true,
             rtssInstalled = nextSys.RtssInstalled,
             rtssRunning = nextSys.RtssRunning,
             limit,
-            message = limit > 0 ? $"已开启 RTSS 全局锁帧：{limit} FPS" : "已关闭 RTSS 全局锁帧（不限帧）"
+            message = limit > 0
+                ? $"已开启 RTSS 全局锁帧：{limit} FPS{perGameHint}"
+                : "已关闭 RTSS 全局锁帧（不限帧）"
         };
     }
 

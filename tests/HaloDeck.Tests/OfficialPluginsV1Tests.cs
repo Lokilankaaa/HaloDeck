@@ -360,6 +360,12 @@ public sealed class OfficialPluginsV1Tests
                     var triggerEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                         isolatedHost.CallAsync(lsPlugin, "triggerScaleHotkey", badTriggerParams.RootElement, context: null, timeoutMs: 15000));
                     Assert.Contains("Lossless Scaling", triggerEx.Message, StringComparison.OrdinalIgnoreCase);
+
+                    // Stopping scaling when Lossless Scaling is not running must return idempotent alreadyStopped=true
+                    JsonElement stopResLs = await isolatedHost.CallAsync(lsPlugin, "stopScaling", null, context: null, timeoutMs: 15000);
+                    Assert.True(stopResLs.GetProperty("ok").GetBoolean());
+                    Assert.True(stopResLs.GetProperty("alreadyStopped").GetBoolean());
+                    Assert.False(stopResLs.GetProperty("isScaling").GetBoolean());
                 }
                 finally
                 {
@@ -367,7 +373,7 @@ public sealed class OfficialPluginsV1Tests
                     Environment.SetEnvironmentVariable("HALODECK_LS_LOCALAPPDATA", prevFakeLocal);
                 }
 
-                // 4b. Verify Lossless Scaling foreground safety guard directly on compiled plugin assembly
+                // 4b. Verify Lossless Scaling foreground safety guard + live overlay class detector directly on compiled plugin assembly
                 string lsBuiltDll = Path.Combine(lsPlugin.RootDirectory, "backend", "HaloDeck.Plugin.LosslessScaling.dll");
                 var lsAlc = new System.Runtime.Loader.AssemblyLoadContext("LsUnitCheck", isCollectible: true);
                 try
@@ -391,6 +397,12 @@ public sealed class OfficialPluginsV1Tests
                     var rGame = ((bool Allowed, string Reason))classify.Invoke(null, ["b1-Win64-Shipping", "UnrealWindow"])!;
                     Assert.True(rGame.Allowed);
                     Assert.Equal("ok", rGame.Reason);
+
+                    var isOverlayClass = lsProg.GetMethod("IsScalingOverlayWindowClass", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+                    Assert.True((bool)isOverlayClass.Invoke(null, ["LosslessScaling"])!);
+                    Assert.True((bool)isOverlayClass.Invoke(null, ["LosslessScalingBlk"])!);
+                    Assert.False((bool)isOverlayClass.Invoke(null, ["HwndWrapper[LosslessScaling;;1234]"])!);
+                    Assert.False((bool)isOverlayClass.Invoke(null, ["UnrealWindow"])!);
                 }
                 finally
                 {

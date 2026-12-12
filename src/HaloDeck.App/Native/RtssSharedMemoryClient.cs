@@ -626,45 +626,197 @@ public sealed class RtssSharedMemoryClient : IDisposable
         }
     }
 
-    public bool SetGlobalFramerateLimit(int limitFps, out string error)
+    public bool SetGlobalFramerateLimit(
+        int limitFps,
+        out string error,
+        Func<int, (bool Ok, string Error)>? privilegedProfileWriter = null)
     {
         error = string.Empty;
         int clamped = limitFps <= 0 ? 0 : Math.Clamp(limitFps, 15, 500);
 
         lock (_sync)
         {
-            if (!EnsureHooksLoadedLocked(out string loadErr))
+            string? rtssExe = LocateRtssExecutableUncached();
+            string? rtssDir = string.IsNullOrWhiteSpace(rtssExe) ? null : Path.GetDirectoryName(rtssExe);
+            string? globalProfilePath = string.IsNullOrWhiteSpace(rtssDir)
+                ? null
+                : Path.Combine(rtssDir, "Profiles", "Global");
+
+            bool hooksReady = EnsureHooksLoadedLocked(out string loadErr);
+            bool savedViaHooks = false;
+
+            if (hooksReady)
             {
-                error = loadErr;
+                nint buf = Marshal.AllocHGlobal(sizeof(int));
+                try
+                {
+                    Marshal.WriteInt32(buf, clamped);
+                    _fnLoadProfile!(string.Empty);
+                    if (_fnSetProfileProperty!("FramerateLimit", buf, sizeof(int)))
+                    {
+                        _fnSaveProfile!(string.Empty);
+                        savedViaHooks = true;
+                    }
+                }
+                catch
+                {
+                    savedViaHooks = false;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+
+            // Always verify the actual Profiles\Global file on disk!
+            // When HaloDeck runs non-elevated, RTSSHooks64!SaveProfile silently fails against Program Files (x86) ACLs.
+            bool diskVerified = VerifyGlobalProfileOnDisk(globalProfilePath, clamped, out bool needsNormalize);
+
+            if (!diskVerified || needsNormalize)
+            {
+                bool directWrote = TryWriteGlobalProfileDirectly(globalProfilePath, clamped);
+                diskVerified = directWrote && VerifyGlobalProfileOnDisk(globalProfilePath, clamped, out _);
+
+                if (!diskVerified && privilegedProfileWriter is not null)
+                {
+                    var (privOk, privErr) = privilegedProfileWriter(clamped);
+                    diskVerified = privOk && VerifyGlobalProfileOnDisk(globalProfilePath, clamped, out _);
+                    if (!diskVerified && !string.IsNullOrWhiteSpace(privErr))
+                    {
+                        error = privErr;
+                    }
+                }
+            }
+
+            if (!diskVerified && !savedViaHooks)
+            {
+                if (string.IsNullOrWhiteSpace(error))
+                {
+                    error = !hooksReady
+                        ? loadErr
+                        : "无法写入 RTSS Profiles\\Global（Program Files 目录权限受限）。请先启用底层硬件服务，或以管理员身份运行 HaloDeck。";
+                }
                 return false;
             }
 
-            nint buf = Marshal.AllocHGlobal(sizeof(int));
-            try
+            if (!diskVerified)
             {
-                Marshal.WriteInt32(buf, clamped);
-                _fnLoadProfile!(string.Empty);
-                if (!_fnSetProfileProperty!("FramerateLimit", buf, sizeof(int)))
-                {
-                    error = "RTSS 拒绝写入 FramerateLimit 属性，请确认 RTSS 已运行。";
-                    return false;
-                }
-                _fnSaveProfile!(string.Empty);
-                _fnUpdateProfiles!();
-                _cachedFpsLimit = clamped;
-                _lastLimitProbeUtc = DateTime.UtcNow;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = $"设置 RTSS 锁帧失败：{ex.Message}";
+                error = "RTSS 配置文件写入被系统权限拦截（Profiles\\Global 未更新）。请先启用底层硬件服务，或以管理员身份运行 HaloDeck 后重试。";
                 return false;
             }
-            finally
+
+            // Notify live RTSS.exe process to reload Profiles\Global immediately
+            if (hooksReady)
             {
-                Marshal.FreeHGlobal(buf);
+                try
+                {
+                    _fnLoadProfile!(string.Empty);
+                    _fnUpdateProfiles!();
+                }
+                catch (Exception ex)
+                {
+                    error = $"RTSS 刷新全局配置失败：{ex.Message}";
+                    return false;
+                }
+            }
+
+            _cachedFpsLimit = clamped;
+            _lastLimitProbeUtc = DateTime.UtcNow;
+            return true;
+        }
+    }
+
+    private static bool VerifyGlobalProfileOnDisk(string? globalProfilePath, int expectedLimit, out bool needsNormalize)
+    {
+        needsNormalize = false;
+        if (string.IsNullOrWhiteSpace(globalProfilePath) || !File.Exists(globalProfilePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            string raw = File.ReadAllText(globalProfilePath);
+            if (!HaloDeck.Core.Services.RtssProfileIniPatcher.TryReadGlobalFramerateLimit(raw, out int actual))
+            {
+                return false;
+            }
+
+            if (actual != expectedLimit)
+            {
+                return false;
+            }
+
+            // Ensure non-1 LimitDenominator, non-0 LimitTime, or disabled hooking don't silently break the cap
+            if (expectedLimit > 0)
+            {
+                string patched = HaloDeck.Core.Services.RtssProfileIniPatcher.ApplyGlobalFramerateLimit(raw, expectedLimit);
+                if (!string.Equals(raw.Replace("\r\n", "\n").TrimEnd(), patched.Replace("\r\n", "\n").TrimEnd(), StringComparison.Ordinal))
+                {
+                    needsNormalize = true;
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryWriteGlobalProfileDirectly(string? globalProfilePath, int limitFps)
+    {
+        if (string.IsNullOrWhiteSpace(globalProfilePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            string? dir = Path.GetDirectoryName(globalProfilePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string existing = File.Exists(globalProfilePath) ? File.ReadAllText(globalProfilePath) : string.Empty;
+            string updated = HaloDeck.Core.Services.RtssProfileIniPatcher.ApplyGlobalFramerateLimit(existing, limitFps);
+            File.WriteAllText(globalProfilePath, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool HasPerGameProfileOverride(string? gameExePath, out string profileName)
+    {
+        profileName = string.Empty;
+        if (string.IsNullOrWhiteSpace(gameExePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            string exeName = Path.GetFileName(gameExePath.Trim());
+            if (string.IsNullOrWhiteSpace(exeName)) return false;
+
+            string? rtssExe = FindRtssExecutablePath(forceProbe: false);
+            string? dir = string.IsNullOrWhiteSpace(rtssExe) ? null : Path.GetDirectoryName(rtssExe);
+            if (string.IsNullOrWhiteSpace(dir)) return false;
+
+            string cfgPath = Path.Combine(dir, "Profiles", $"{exeName}.cfg");
+            if (File.Exists(cfgPath))
+            {
+                profileName = $"{exeName}.cfg";
+                return true;
             }
         }
+        catch { }
+
+        return false;
     }
 
     private bool TryGetGlobalFramerateLimitLocked(out int limitFps)

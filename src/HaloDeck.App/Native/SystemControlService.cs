@@ -191,7 +191,9 @@ public sealed class SystemControlService : IDisposable
     private bool _cachedIsCharging;
     private bool _cachedIsDischarging;
     private double? _cachedBatteryWatts;
+    private double _cachedRemainingMwh;
     private double _cachedRemainingWh;
+    private readonly BatteryCapacityTrendTracker _batteryTrendTracker = new();
     private double _cachedFullWh;
     private double _cachedDesignWh;
     private int _cachedCycleCount;
@@ -1519,7 +1521,7 @@ public sealed class SystemControlService : IDisposable
             {
                 var batteryInterval = uiVisible
                     ? TimeSpan.FromSeconds(2.5)
-                    : (state.IsAcOnline ? TimeSpan.FromSeconds(15) : TimeSpan.FromSeconds(6));
+                    : (state.IsAcOnline ? TimeSpan.FromSeconds(3.5) : TimeSpan.FromSeconds(5));
                 if ((DateTime.UtcNow - _batteryCachedAtUtc) > batteryInterval)
                 {
                     RefreshBatteryWmiFastLocked();
@@ -1535,6 +1537,7 @@ public sealed class SystemControlService : IDisposable
 
             state.BrightnessSupported = _cachedBrightnessSupported;
             state.BrightnessPercent = _cachedBrightnessPercent;
+            double? effectiveBatteryWatts = _cachedBatteryWatts;
             if (_cachedHasBatteryWmi)
             {
                 if (_cachedIsDischarging)
@@ -1549,10 +1552,35 @@ public sealed class SystemControlService : IDisposable
                 }
                 else
                 {
+                    state.IsCharging = false;
                     state.IsBatteryDischarging = !state.IsAcOnline && (_cachedBatteryWatts ?? 0) > 0.35;
                 }
             }
-            state.BatteryPowerWatts = _cachedBatteryWatts;
+
+            // Fuel-gauge physics guard: if a weak USB-PD power bank causes the EC to report Charging=true
+            // while RemainingCapacity (mWh) / BatteryPercent is strictly dropping, override broken EC flags.
+            if (state.HasBattery)
+            {
+                var trend = _batteryTrendTracker.Update(
+                    DateTime.UtcNow,
+                    state.IsAcOnline,
+                    _cachedRemainingMwh,
+                    state.BatteryPercent);
+                if (state.IsAcOnline && trend.IsDrainingOnAc)
+                {
+                    bool ecFalselySaidCharging = !state.IsBatteryDischarging;
+                    state.IsBatteryDischarging = true;
+                    state.IsCharging = false;
+                    if (ecFalselySaidCharging || (effectiveBatteryWatts ?? 0) <= 0.35)
+                    {
+                        effectiveBatteryWatts = trend.EstimatedNetDischargeWatts > 0.35
+                            ? trend.EstimatedNetDischargeWatts
+                            : null;
+                    }
+                }
+            }
+
+            state.BatteryPowerWatts = effectiveBatteryWatts;
             state.BatteryRemainingWh = _cachedRemainingWh;
             state.BatteryFullWh = _cachedFullWh;
             state.BatteryDesignWh = _cachedDesignWh;
@@ -1613,8 +1641,32 @@ public sealed class SystemControlService : IDisposable
         _cachedIsCharging = false;
         _cachedIsDischarging = false;
         _cachedBatteryWatts = null;
+        _cachedRemainingMwh = 0;
         _cachedRemainingWh = 0;
         _cachedVoltageVolts = 0;
+
+        // First query native Win32 IOCTL_BATTERY_QUERY_STATUS (gives signed int Rate where negative = true discharging)
+        if (TryReadNativeBatteryStatusLocked(
+                out bool ioctlCharging,
+                out bool ioctlDischarging,
+                out double? ioctlWatts,
+                out double ioctlRemainingMwh,
+                out double ioctlVoltageVolts))
+        {
+            _cachedHasBatteryWmi = true;
+            _cachedIsDischarging = ioctlDischarging;
+            _cachedIsCharging = !ioctlDischarging && ioctlCharging;
+            _cachedBatteryWatts = ioctlWatts;
+            if (ioctlRemainingMwh > 0)
+            {
+                _cachedRemainingMwh = ioctlRemainingMwh;
+                _cachedRemainingWh = Math.Round(ioctlRemainingMwh / 1000.0, 1);
+            }
+            if (ioctlVoltageVolts > 0)
+            {
+                _cachedVoltageVolts = ioctlVoltageVolts;
+            }
+        }
 
         try
         {
@@ -1622,7 +1674,7 @@ public sealed class SystemControlService : IDisposable
                 @"root\wmi",
                 "SELECT Discharging, Charging, DischargeRate, ChargeRate, RemainingCapacity, Voltage FROM BatteryStatus");
             using var results = searcher.Get();
-            double totalWh = 0;
+            double totalMwh = 0;
             foreach (ManagementBaseObject obj in results)
             {
                 using (obj)
@@ -1635,16 +1687,32 @@ public sealed class SystemControlService : IDisposable
                     uint capMwh = obj["RemainingCapacity"] is null ? 0u : Convert.ToUInt32(obj["RemainingCapacity"]);
                     uint voltageMv = obj["Voltage"] is null ? 0u : Convert.ToUInt32(obj["Voltage"]);
 
-                    totalWh += capMwh / 1000.0;
+                    if (capMwh is > 0 and < 500000)
+                    {
+                        totalMwh += capMwh;
+                    }
                     if (voltageMv is > 3000 and < 35000)
                     {
                         _cachedVoltageVolts = Math.Round(voltageMv / 1000.0, 2);
                     }
-                    if (discharging && dischargeMw is > 0 and < 250000)
+
+                    // If native IOCTL already proved negative signed discharge rate, never let WMI Charging=true override it
+                    if (_cachedIsDischarging && (_cachedBatteryWatts ?? 0) > 0.35)
+                    {
+                        continue;
+                    }
+
+                    // Note: Some ACPI ECs set DischargeRate > 0 even if Discharging flag lags; prioritize any real discharge signal
+                    if ((discharging || dischargeMw is > 350 and < 250000) && dischargeMw is > 0 and < 250000)
                     {
                         _cachedIsDischarging = true;
                         _cachedIsCharging = false;
                         _cachedBatteryWatts = Math.Round(dischargeMw / 1000.0, 1);
+                    }
+                    else if (discharging)
+                    {
+                        _cachedIsDischarging = true;
+                        _cachedIsCharging = false;
                     }
                     else if (charging && chargeMw is > 0 and < 250000)
                     {
@@ -1656,13 +1724,13 @@ public sealed class SystemControlService : IDisposable
                     {
                         _cachedIsCharging = true;
                     }
-                    else if (discharging)
-                    {
-                        _cachedIsDischarging = true;
-                    }
                 }
             }
-            _cachedRemainingWh = Math.Round(totalWh, 1);
+            if (totalMwh > 0)
+            {
+                _cachedRemainingMwh = totalMwh;
+                _cachedRemainingWh = Math.Round(totalMwh / 1000.0, 1);
+            }
         }
         catch
         {
@@ -1670,6 +1738,122 @@ public sealed class SystemControlService : IDisposable
         }
 
         _batteryCachedAtUtc = DateTime.UtcNow;
+    }
+
+    private static bool TryReadNativeBatteryStatusLocked(
+        out bool isCharging,
+        out bool isDischarging,
+        out double? watts,
+        out double remainingMwh,
+        out double voltageVolts)
+    {
+        isCharging = false;
+        isDischarging = false;
+        watts = null;
+        remainingMwh = 0;
+        voltageVolts = 0;
+
+        try
+        {
+            Guid battGuid = new("72631e54-78a4-11d0-bcf7-00aa00b7b32a");
+            nint devInfo = SetupDiGetClassDevsBatt(ref battGuid, 0, 0, 0x12u);
+            if (devInfo == 0 || devInfo == -1) return false;
+
+            bool anyFound = false;
+            double totalSignedMw = 0;
+            bool hasSignedRate = false;
+
+            try
+            {
+                var ifData = new SP_DEVICE_INTERFACE_DATA_BATT { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA_BATT>() };
+                for (uint idx = 0; SetupDiEnumDeviceInterfacesBatt(devInfo, 0, ref battGuid, idx, ref ifData); idx++)
+                {
+                    SetupDiGetDeviceInterfaceDetailBatt(devInfo, ref ifData, 0, 0, out uint reqSize, 0);
+                    if (reqSize == 0) continue;
+
+                    nint detailBuf = Marshal.AllocHGlobal((int)reqSize);
+                    try
+                    {
+                        Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                        if (!SetupDiGetDeviceInterfaceDetailBatt(devInfo, ref ifData, detailBuf, reqSize, out _, 0)) continue;
+                        string? devPath = Marshal.PtrToStringUni(detailBuf + 4);
+                        if (string.IsNullOrWhiteSpace(devPath)) continue;
+
+                        using var fh = CreateFileBatt(devPath, 0xC0000000u, 0x00000003u, 0, 3u, 0, 0);
+                        if (fh.IsInvalid) continue;
+
+                        uint wait = 0;
+                        if (!DeviceIoControlBattTag(fh, 0x294040u, ref wait, 4u, out uint tag, 4u, out _, 0) || tag == 0) continue;
+
+                        var bws = new BATTERY_WAIT_STATUS { BatteryTag = tag, Timeout = 0 };
+                        if (!DeviceIoControlBattStatus(
+                                fh,
+                                0x29404Cu,
+                                ref bws,
+                                (uint)Marshal.SizeOf<BATTERY_WAIT_STATUS>(),
+                                out BATTERY_STATUS st,
+                                (uint)Marshal.SizeOf<BATTERY_STATUS>(),
+                                out _,
+                                0))
+                        {
+                            continue;
+                        }
+
+                        anyFound = true;
+                        // PowerState bits: 0x01=POWER_ON_LINE, 0x02=DISCHARGING, 0x04=CHARGING
+                        if ((st.PowerState & 0x02u) != 0) isDischarging = true;
+                        if ((st.PowerState & 0x04u) != 0) isCharging = true;
+
+                        if (st.Capacity is > 0 and < 500000)
+                        {
+                            remainingMwh += st.Capacity;
+                        }
+                        if (st.Voltage is > 3000 and < 35000)
+                        {
+                            voltageVolts = Math.Round(st.Voltage / 1000.0, 2);
+                        }
+                        // Signed Rate in mW: int.MinValue (0x80000000) means BATTERY_UNKNOWN_RATE
+                        if (st.Rate != int.MinValue && Math.Abs((long)st.Rate) < 250000)
+                        {
+                            totalSignedMw += st.Rate;
+                            hasSignedRate = true;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(detailBuf);
+                    }
+                }
+            }
+            finally
+            {
+                SetupDiDestroyDeviceInfoListBatt(devInfo);
+            }
+
+            if (!anyFound) return false;
+
+            if (hasSignedRate)
+            {
+                if (totalSignedMw < -350)
+                {
+                    isDischarging = true;
+                    isCharging = false;
+                    watts = Math.Round(Math.Abs(totalSignedMw) / 1000.0, 1);
+                }
+                else if (totalSignedMw > 350 && !isDischarging)
+                {
+                    isCharging = true;
+                    isDischarging = false;
+                    watts = Math.Round(totalSignedMw / 1000.0, 1);
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void RefreshWmiCacheLocked(bool hasBattery)
@@ -2388,8 +2572,30 @@ public sealed class SystemControlService : IDisposable
     [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
     private static extern bool DeviceIoControlBattTag(SafeFileHandle hDevice, uint ioControlCode, ref uint inBuf, uint inSize, out uint outBuf, uint outSize, out uint bytesReturned, nint overlapped);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BATTERY_WAIT_STATUS
+    {
+        public uint BatteryTag;
+        public uint Timeout;
+        public uint PowerState;
+        public uint LowCapacity;
+        public uint HighCapacity;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BATTERY_STATUS
+    {
+        public uint PowerState;
+        public uint Capacity;
+        public uint Voltage;
+        public int Rate;
+    }
+
     [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
     private static extern bool DeviceIoControlBattInfo(SafeFileHandle hDevice, uint ioControlCode, ref BATTERY_QUERY_INFORMATION inBuf, uint inSize, out BATTERY_INFORMATION outBuf, uint outSize, out uint bytesReturned, nint overlapped);
+
+    [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    private static extern bool DeviceIoControlBattStatus(SafeFileHandle hDevice, uint ioControlCode, ref BATTERY_WAIT_STATUS inBuf, uint inSize, out BATTERY_STATUS outBuf, uint outSize, out uint bytesReturned, nint overlapped);
 
     #endregion
 }

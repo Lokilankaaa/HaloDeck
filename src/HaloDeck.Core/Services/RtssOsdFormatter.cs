@@ -320,7 +320,9 @@ public static class RtssOsdFormatter
         {
             "charging" => $"CHG {m.BatteryPercent}% {sysW}W",
             "ac_sustained" => $"AC {sysW}W {m.BatteryPercent}%",
-            "ac_discharging" => $"AC -{m.BatteryDischargeWatts.ToString("F0", ic)}W {m.BatteryPercent}%",
+            "ac_discharging" => m.BatteryDischargeWatts > 0.35
+                ? $"AC -{m.BatteryDischargeWatts.ToString("F0", ic)}W {m.BatteryPercent}%"
+                : $"AC DRAIN {m.BatteryPercent}%",
             _ => FormatBatteryTag(m, sysW)
         };
     }

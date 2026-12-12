@@ -1057,24 +1057,33 @@
     }
 
     if (mode === "ac_discharging") {
-      const disW = Number(sys.batteryDischargeWatts || sys.batteryPowerWatts || 0);
-      const estIn = sys.estimatedChargerWatts ?? Math.max(0, sysDrawNow - disW);
-      const eta = formatStandbyEta(sys);
-      const etaPart = eta && eta !== "计算中..." ? ` · 续航${eta}` : "";
+      const disW = Number(sys.batteryDischargeWatts || 0);
+      const hasRate = disW > 0.35;
+      const estIn = hasRate ? (sys.estimatedChargerWatts ?? Math.max(0, sysDrawNow - disW)) : null;
+      const eta = hasRate ? formatStandbyEta(sys) : "掉电中";
+      const etaPart = hasRate && eta && eta !== "计算中..." ? ` · 续航${eta}` : "";
       return {
         apuPowerText,
         sysDrawNow,
         modeText: "供电不足 · 电池补电",
         modeClass: "warn",
         sysVal: sysValEst,
-        sysSub: `充电器 ≈${estIn.toFixed(1)}W + 电池补电 ${disW.toFixed(1)}W`,
-        batVal: `-${disW.toFixed(1)} W`,
+        sysSub: hasRate
+          ? `充电器 ≈${estIn.toFixed(1)}W + 电池补电 ${disW.toFixed(1)}W`
+          : "外接供电低于整机功耗 · 电池正在掉电",
+        batVal: hasRate ? `-${disW.toFixed(1)} W` : "掉电中",
         batSub: `${sys.batteryPercent}% · 充电器低于整机功耗，正在掉电`,
         batWarn: true,
         etaVal: eta,
-        etaSub: `充电器不足 · 按电池净放电 ${disW.toFixed(1)}W 计算`,
-        badge: `${sys.batteryPercent}% 补电-${disW.toFixed(1)}W${etaPart}`,
-        kpiBatSub: `整机 ≈${sysDrawNow.toFixed(1)}W · 补电-${disW.toFixed(1)}W 续航${eta}`
+        etaSub: hasRate
+          ? `充电器不足 · 按电池净放电 ${disW.toFixed(1)}W 计算`
+          : "充电器功率不足 · 正在估算净放电速率",
+        badge: hasRate
+          ? `${sys.batteryPercent}% 补电-${disW.toFixed(1)}W${etaPart}`
+          : `${sys.batteryPercent}% 供电不足掉电中`,
+        kpiBatSub: hasRate
+          ? `整机 ≈${sysDrawNow.toFixed(1)}W · 补电-${disW.toFixed(1)}W 续航${eta}`
+          : `整机 ≈${sysDrawNow.toFixed(1)}W · 供电不足正在掉电`
       };
     }
 
@@ -10287,11 +10296,27 @@
       rpc("showConsole", { tab: "controls", subtab: "components" });
     });
     document.querySelectorAll("[data-fps-limit]").forEach((el) => {
-      el.addEventListener("click", () => {
+      el.addEventListener("click", async () => {
+        const lim = parseInt(el.dataset.fpsLimit, 10) || 0;
         state.selectedPresetId = "custom";
         state._userModifiedConfig = true;
-        state.config.framerateLimit = parseInt(el.dataset.fpsLimit, 10) || 0;
+        state.config.framerateLimit = lim;
         render();
+
+        const active = getActiveGame();
+        if (active && active.isInjected) {
+          try {
+            const res = await rpc("applyOptiFramerateLimit", { gameId: active.id, limit: lim });
+            showToast(res?.message || (lim > 0 ? `已写入 OptiScaler.ini 锁帧 ${lim} FPS` : "已关闭超分锁帧"), res?.ok ? "success" : "warn");
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        } else {
+          showToast(
+            lim > 0 ? `已预设超分锁帧 ${lim} FPS，点击「一键注入」写入游戏后生效` : "已关闭超分锁帧（不限帧）",
+            "info"
+          );
+        }
       });
     });
     document.querySelectorAll("[data-opti-fps-custom]").forEach((el) => {
@@ -11400,7 +11425,7 @@
       : (Number(state.config.framerateLimit) || 0);
     let val = curRaw >= 15 && curRaw <= 500 ? curRaw : (mon.vrrCap || mon.activeHz || 120);
 
-    const applyCap = (targetLimit) => {
+    const applyCap = async (targetLimit) => {
       const lim = targetLimit <= 0 ? 0 : Math.min(500, Math.max(15, Math.round(targetLimit)));
       state.selectedPresetId = "custom";
       state._userModifiedConfig = true;
@@ -11411,10 +11436,23 @@
       }
       modal.classList.add("hidden");
       render();
+      if (!isDmfg) {
+        const active = getActiveGame();
+        if (active && active.isInjected) {
+          try {
+            const res = await rpc("applyOptiFramerateLimit", { gameId: active.id, limit: lim });
+            showToast(res?.message || (lim > 0 ? `已写入 OptiScaler.ini 锁帧 ${lim} FPS` : "已关闭超分锁帧"), res?.ok ? "success" : "warn");
+            return;
+          } catch (err) {
+            showToast(err.message, "error");
+            return;
+          }
+        }
+      }
       showToast(
         isDmfg
           ? (lim > 0 ? `已设置 DMFG 目标帧率：${lim} FPS（记得点击「一键注入」生效）` : "已恢复 DMFG 自动贴合屏幕刷新率")
-          : (lim > 0 ? `已设置游戏平滑限帧：${lim} FPS（记得点击「一键注入」生效）` : "已关闭游戏内平滑限帧（不限帧）"),
+          : (lim > 0 ? `已设置游戏平滑限帧：${lim} FPS（点击「一键注入」写入游戏后生效）` : "已关闭游戏内平滑限帧（不限帧）"),
         "success"
       );
     };
