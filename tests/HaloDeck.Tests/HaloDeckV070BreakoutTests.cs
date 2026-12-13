@@ -686,10 +686,12 @@ public sealed class HaloDeckV070BreakoutTests
         Assert.Contains("if (state.lastInputModality !== \"gamepad\") return;", appJs, StringComparison.Ordinal);
         Assert.Contains("if (!isMatch && document.activeElement === btn)", appJs, StringComparison.Ordinal);
 
-        // 3. Bento layout uses minmax(0, ...) + responsive wrap & breakpoints
+        // 3. Bento layout uses minmax(0, ...), natural content sizing (no 4K stretch or narrow clip), and responsive breakpoints
         Assert.Contains("grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);", stylesCss, StringComparison.Ordinal);
         Assert.Contains(".bento-av-card .seg-group,", stylesCss, StringComparison.Ordinal);
         Assert.Contains("@media (max-width: 1080px)", stylesCss, StringComparison.Ordinal);
+        Assert.DoesNotContain("flex: 1.18;", stylesCss, StringComparison.Ordinal);
+        Assert.DoesNotContain("flex: 0.82;", stylesCss, StringComparison.Ordinal);
 
         // 4. MainWindow exposes WPF WindowChrome resize border around WebView2 & handles DisplaySettingsChanged
         Assert.Contains("SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;", mainWinCs, StringComparison.Ordinal);

@@ -3202,6 +3202,7 @@ body:not([data-theme="frost"]) .pill-badge.live {
   width: 100%;
   max-width: 1720px;
   margin: 0 auto;
+  padding-bottom: 6px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3223,11 +3224,11 @@ body:not([data-theme="frost"]) .pill-badge.live {
 }
 
 .bento-balanced-grid {
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-  align-items: stretch;
+  align-items: start;
   gap: 12px;
 }
 
@@ -3241,11 +3242,11 @@ body:not([data-theme="frost"]) .pill-badge.live {
 }
 
 .bento-power-card {
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   padding: 15px 18px !important;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 11px;
   min-width: 0;
 }
@@ -3402,6 +3403,7 @@ body:not([data-theme="frost"]) .pill-badge.live {
 .bento-power-subbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 7px 11px;
   border-radius: var(--radius-inner);
@@ -3436,7 +3438,7 @@ body:not([data-theme="frost"]) .pill-badge.live {
   padding: 13px 16px !important;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
   min-width: 0;
 }
@@ -5691,7 +5693,7 @@ body[data-theme="frost"] .diag-log-trigger {
 
 /* Tab 1 Bento Live Telemetry Strip & Balanced Proportions */
 .bento-power-card {
-  flex: 1.18;
+  flex: 0 0 auto;
   gap: 10px;
 }
 
@@ -5731,7 +5733,7 @@ body[data-theme="frost"] .diag-log-trigger {
 }
 
 .bento-game-card {
-  flex: 0.82;
+  flex: 0 0 auto;
 }
 
 /* Tab 2 Left Column Summary Card */
@@ -6811,11 +6813,11 @@ body[data-theme="frost"] .brand-ver-chip.has-update {
 }
 
 .bento-ql-list {
-  flex: 1;
+  flex: 0 0 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 6px;
 }
 
@@ -9481,6 +9483,12 @@ body.mode-console .top-nav::-webkit-scrollbar {
   .tune-layout {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
+  }
+}
+
+@media (max-width: 780px) {
+  .bento-telemetry-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
