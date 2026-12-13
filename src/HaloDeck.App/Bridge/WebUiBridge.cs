@@ -4580,7 +4580,7 @@ public sealed class WebUiBridge : IDisposable
         if (!haveLocal)
         {
             using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(90) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.7.0");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.7.1-rc.1");
             var candidates = HaloDeck.Core.Plugins.PluginRegistryClient.BuildDownloadCandidateUrls(
                 ViGEmVirtualGamepad.OfficialViGEmBusInstallerUrl,
                 _settings.PluginDownloadMirrorPrefix);
