@@ -1228,6 +1228,24 @@
     return pct;
   }
 
+  function computeFanCurveSvgCoord(tempC, evalPct) {
+    const W = 360;
+    const H = 148;
+    const padL = 32;
+    const padR = 14;
+    const padT = 14;
+    const padB = 22;
+    const iw = W - padL - padR;
+    const ih = H - padT - padB;
+    const minT = 30;
+    const maxT = 95;
+    const minF = 20;
+    const maxF = 100;
+    const x = padL + ((Math.max(minT, Math.min(maxT, Number(tempC) || 48)) - minT) / (maxT - minT)) * iw;
+    const y = padT + (1 - (Math.max(minF, Math.min(maxF, Number(evalPct) || 20)) - minF) / (maxF - minF)) * ih;
+    return { x: x.toFixed(1), y: y.toFixed(1) };
+  }
+
   function renderFanCurveSvg(curve, curTempC, evalPct) {
     const W = 360;
     const H = 148;
@@ -1255,8 +1273,9 @@
 
     const safetyX = mapX(82).toFixed(1);
     const safetyY = mapY(80).toFixed(1);
-    const liveX = mapX(curTempC || 48).toFixed(1);
-    const liveY = mapY(evalPct).toFixed(1);
+    const livePt = computeFanCurveSvgCoord(curTempC || 48, evalPct);
+    const liveX = livePt.x;
+    const liveY = livePt.y;
 
     const isFrost = isLightTheme(document.body.dataset.theme || "aurora");
     const gridStroke = isFrost ? "rgba(15,23,42,0.09)" : "rgba(255,255,255,0.08)";
@@ -1290,7 +1309,7 @@
           <circle cx="${mapX(p.tempC).toFixed(1)}" cy="${mapY(p.fanPercent).toFixed(1)}" r="4.2" fill="${nodeCenterFill}" stroke="${curveColor}" stroke-width="2" />
           <text x="${mapX(p.tempC).toFixed(1)}" y="${Math.max(11, mapY(p.fanPercent) - 7).toFixed(1)}" text-anchor="middle" fill="${nodeLabelFill}" font-size="8.5" font-weight="600">${p.fanPercent}%</text>
         `).join("")}
-        <circle cx="${liveX}" cy="${liveY}" r="5" fill="#f59e0b" stroke="#111827" stroke-width="1.5" />
+        <circle data-fan-curve-live-dot="true" cx="${liveX}" cy="${liveY}" r="5" fill="#f59e0b" stroke="#111827" stroke-width="1.5" />
       </svg>
     `;
   }
@@ -1481,6 +1500,21 @@
       fanRpmBadge.textContent = tr(hw.ecReady && hw.fanRpm > 0
         ? `${hw.fanRpm} RPM · PWM ${pwmPct}%`
         : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权")));
+    }
+
+    const fanCurveLiveBadges = document.querySelectorAll("[data-fan-curve-live-badge]");
+    const fanCurveLiveDots = document.querySelectorAll("[data-fan-curve-live-dot]");
+    if (fanCurveLiveBadges.length || fanCurveLiveDots.length) {
+      const liveTempEval = maxTemp || 48;
+      const activeCurve = getActiveFanCurve(state.snapshot?.settings);
+      const liveCurvePct = evaluateFanCurvePct(liveTempEval, activeCurve?.points);
+      const badgeText = `${liveTempEval}°C → ${liveCurvePct}%`;
+      fanCurveLiveBadges.forEach((el) => { el.textContent = badgeText; });
+      const livePt = computeFanCurveSvgCoord(liveTempEval, liveCurvePct);
+      fanCurveLiveDots.forEach((dot) => {
+        dot.setAttribute("cx", livePt.x);
+        dot.setAttribute("cy", livePt.y);
+      });
     }
 
     const pmReadback = document.getElementById("pmReadbackLine");
@@ -3432,7 +3466,7 @@
                     `).join("")}
                   </div>
                   <div style="display:flex;align-items:center;gap:5px;">
-                    <span class="hh-card-badge live">${curTempEval}°C → ${curveEvalPct}%</span>
+                    <span class="hh-card-badge live" data-fan-curve-live-badge="true">${curTempEval}°C → ${curveEvalPct}%</span>
                     <button id="btnToggleCurveNodes" class="pill-btn small" data-focusable="true">${state.fanNodesOpen ? "收起节点 ▴" : "编辑5点 ▾"}</button>
                   </div>
                 </div>
@@ -8344,7 +8378,14 @@
       pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`);
     }
     document.querySelectorAll("[data-tdp-watt]").forEach((btn) => {
-      btn.classList.toggle("active", Number(btn.dataset.tdpWatt) === w);
+      const isMatch = Number(btn.dataset.tdpWatt) === w;
+      btn.classList.toggle("active", isMatch);
+      if (!isMatch && document.activeElement === btn) {
+        btn.blur();
+      }
+      if (!isMatch && state.lastInputModality !== "gamepad") {
+        btn.classList.remove("gp-focused");
+      }
     });
   }
 
@@ -11065,6 +11106,7 @@
 
   function applySpatialFocus(shouldScroll = false) {
     document.querySelectorAll(".gp-focused").forEach((el) => el.classList.remove("gp-focused"));
+    if (state.lastInputModality !== "gamepad") return;
     const items = getFocusableItems();
     if (!items.length) return;
     if (state.focusIndex >= items.length) state.focusIndex = 0;
@@ -12282,6 +12324,7 @@
 
   window.addEventListener("pointerdown", (e) => {
     state.lastInputModality = "pointer";
+    document.querySelectorAll(".gp-focused").forEach((el) => el.classList.remove("gp-focused"));
     const t = e.target;
     if (t && t.tagName === "INPUT" && t.type === "range") {
       state.isDraggingRange = true;
@@ -12300,6 +12343,7 @@
 
   window.addEventListener("wheel", () => {
     state.lastInputModality = "pointer";
+    document.querySelectorAll(".gp-focused").forEach((el) => el.classList.remove("gp-focused"));
   }, { passive: true, capture: true });
 
   document.addEventListener("click", (e) => {

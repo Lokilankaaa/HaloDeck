@@ -66,9 +66,9 @@ public sealed class DeviceCompatAndKeyLearnTests
         Assert.True(autoProfile.SupportsGpdBackKeys);
         Assert.True(autoProfile.SupportsEcFan);
         Assert.True(autoProfile.SupportsFullHardwareControl);
-        // Safe default during RC verification: auto keeps HandheldCoexist until user opts into GpdFull
-        Assert.Equal(AppExperienceMode.HandheldCoexist, autoProfile.ExperienceMode);
-        Assert.False(autoProfile.ShouldManageTdpAndFan);
+        // Retail G1638-01 verified across curve, manual, sleep & hibernate -> auto enters GpdFull directly
+        Assert.Equal(AppExperienceMode.GpdFull, autoProfile.ExperienceMode);
+        Assert.True(autoProfile.ShouldManageTdpAndFan);
         Assert.Equal("GPD 掌机直控", autoProfile.CompatModeLabel);
 
         // Opting into GpdFull unlocks SMU TDP + verified G1638-01 EC fan control

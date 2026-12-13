@@ -34,7 +34,10 @@ public sealed class WinMax3FanTests
         Assert.Equal("GPD WIN MAX 3", p.DisplayModel);
         Assert.False(p.IsGpdWin5);
         Assert.True(p.ShouldManageTdpAndFan);
-        foreach (var mode in new[] { "desktop", "coexist", "auto" })
+        // Retail G1638-01 verified across curve, manual, sleep & hibernate -> auto enters GpdFull out of the box
+        Assert.True(DeviceProfileDetector.Detect(vendor, product, board, "8060S", true, false,
+            preferredExperienceMode: "auto").ShouldManageTdpAndFan);
+        foreach (var mode in new[] { "desktop", "coexist" })
             Assert.False(DeviceProfileDetector.Detect(vendor, product, board, "8060S", true, false,
                 preferredExperienceMode: mode).ShouldManageTdpAndFan);
     }
