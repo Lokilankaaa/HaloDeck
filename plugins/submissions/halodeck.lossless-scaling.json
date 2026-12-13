@@ -1,7 +1,7 @@
 {
   "id": "halodeck.lossless-scaling",
   "repo": "https://github.com/Lokilankaaa/HaloDeck",
-  "commit": "122b85098b75758b7a5c04b4869c803baa544c31",
+  "commit": "9fdd4466674626330ef1e0fa9a3fb71b9557ddce",
   "subpath": "examples/plugins/halodeck.lossless-scaling",
   "category": "utility"
 }
