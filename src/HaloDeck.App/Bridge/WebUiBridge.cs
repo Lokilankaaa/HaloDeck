@@ -1609,7 +1609,11 @@ public sealed class WebUiBridge : IDisposable
                 supportsGpdBackKeys = profile.SupportsGpdBackKeys,
                 supportsEcFan = profile.SupportsEcFan,
                 compatModeLabel = profile.CompatModeLabel,
-                recommendedArch = profile.IsGpdWin5 ? "AMD Strix Halo · RDNA 3.5" : profile.GpuTierLabel,
+                recommendedArch = (profile.IsGpdWin5 ||
+                                   profile.FullGpuName.Contains("8060S", StringComparison.OrdinalIgnoreCase) ||
+                                   profile.FullGpuName.Contains("8050S", StringComparison.OrdinalIgnoreCase))
+                    ? "AMD Strix Halo · RDNA 3.5"
+                    : profile.GpuTierLabel,
                 menuKeyHint = profile.SupportsGpdBackKeys
                     ? "L4/R4 可写 F13(侧栏) / F14(OSD) / Insert(插件)"
                     : (profile.IsDesktopOrLaptop

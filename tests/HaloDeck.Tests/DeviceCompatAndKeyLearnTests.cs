@@ -46,6 +46,65 @@ public sealed class DeviceCompatAndKeyLearnTests
     }
 
     [Fact]
+    public void DeviceProfileDetector_DetectsRetailGpdWinMax3_G1638_01_WithV2ControllerWithoutWin5Mislabel()
+    {
+        var profile = DeviceProfileDetector.Detect(
+            manufacturer: "GPD",
+            productName: "G1638-01",
+            baseboardProduct: "G1638-01",
+            gpuName: "AMD Radeon(TM) 8060S Graphics",
+            gpdV2Connected: true,
+            ecReady: false,
+            hasBattery: true,
+            preferredExperienceMode: "auto");
+
+        Assert.Equal("GPD WIN MAX 3", profile.DisplayModel);
+        Assert.Equal("8060S", profile.ShortGpuName);
+        Assert.Equal("GPD WIN MAX 3 · 8060S", profile.HeaderSubtitle);
+        Assert.False(profile.IsGpdWin5);
+        Assert.True(profile.IsHandheld);
+        Assert.True(profile.SupportsGpdBackKeys);
+        Assert.False(profile.SupportsEcFan);
+        Assert.True(profile.SupportsFullHardwareControl);
+        Assert.Equal(AppExperienceMode.GpdFull, profile.ExperienceMode);
+        Assert.True(profile.ShouldManageTdpAndFan);
+        Assert.Equal("GPD 掌机直控", profile.CompatModeLabel);
+
+        // Even when the gamepad switch is in mouse mode (gpdV2Connected=false), retail G1638-01 still enters GpdFull for SMU TDP while keeping EC fan locked
+        var mouseModeProfile = DeviceProfileDetector.Detect(
+            manufacturer: "GPD",
+            productName: "G1638-01",
+            baseboardProduct: "G1638-01",
+            gpuName: "AMD Radeon(TM) 8060S Graphics",
+            gpdV2Connected: false,
+            ecReady: false,
+            hasBattery: true,
+            preferredExperienceMode: "auto");
+
+        Assert.Equal("GPD WIN MAX 3", mouseModeProfile.DisplayModel);
+        Assert.Equal(AppExperienceMode.GpdFull, mouseModeProfile.ExperienceMode);
+        Assert.False(mouseModeProfile.SupportsEcFan);
+        Assert.False(mouseModeProfile.IsGpdWin5);
+
+        // Other GPD models with V2 controller (e.g. Win Mini 2024/2025) must also not be mislabeled as Win 5
+        var winMiniV2 = DeviceProfileDetector.Detect(
+            manufacturer: "GPD",
+            productName: "G1617-02",
+            baseboardProduct: "G1617-02",
+            gpuName: "AMD Radeon(TM) 890M Graphics",
+            gpdV2Connected: true,
+            ecReady: false,
+            hasBattery: true,
+            preferredExperienceMode: "auto");
+
+        Assert.Equal("GPD WIN MINI", winMiniV2.DisplayModel);
+        Assert.False(winMiniV2.IsGpdWin5);
+        Assert.True(winMiniV2.SupportsGpdBackKeys);
+        Assert.False(winMiniV2.SupportsEcFan);
+        Assert.Equal(AppExperienceMode.GpdFull, winMiniV2.ExperienceMode);
+    }
+
+    [Fact]
     public void DeviceProfileDetector_DetectsRogAlly_AndAllyX()
     {
         var ally = DeviceProfileDetector.Detect(

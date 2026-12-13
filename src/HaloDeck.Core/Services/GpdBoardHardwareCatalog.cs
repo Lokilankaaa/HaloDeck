@@ -117,6 +117,22 @@ public static class GpdBoardHardwareCatalog
         DualFan: true,
         HasWm2PwmCtrRegs: false);
 
+    private static readonly GpdBoardEcSpec WinMax3Spec = new(
+        ModelId: "gpd-win-max-3",
+        DisplayName: "GPD Win Max 3 (Strix Halo)",
+        MatchedBoardToken: "G1638-01",
+        EcFamily: GpdEcFamily.Win5DualFan,
+        ControlLevel: GpdEcControlLevel.ReadOnlyProbe,
+        LpcIoSlot: 1,
+        AddrPort: 0x4E,
+        DataPort: 0x4F,
+        ManualEnableReg: 0x047A,
+        RpmReg: 0x0478,
+        PwmWriteReg: 0x047A,
+        PwmMax: 244,
+        DualFan: true,
+        HasWm2PwmCtrRegs: false);
+
     private static readonly GpdBoardEcSpec DuoSpec = new(
         ModelId: "gpd-duo",
         DisplayName: "GPD Duo",
@@ -232,6 +248,7 @@ public static class GpdBoardHardwareCatalog
     public static IReadOnlyList<GpdBoardEcSpec> AllSpecs { get; } = new[]
     {
         Win5Spec,
+        WinMax3Spec,
         DuoSpec,
         WinMiniSpec,
         Pocket4Spec,
@@ -257,6 +274,12 @@ public static class GpdBoardHardwareCatalog
         if (ContainsToken(combined, "G1618-05"))
         {
             return Win5Spec;
+        }
+
+        // GPD Win Max 3 (Strix Halo — ReadOnlyProbe until owner EC dump confirms fan registers)
+        if (ContainsToken(combined, "G1638-01"))
+        {
+            return WinMax3Spec;
         }
 
         // GPD Duo
@@ -306,7 +329,7 @@ public static class GpdBoardHardwareCatalog
     public static string ClassifyGpdControllerPid(ushort pid) => pid switch
     {
         0x0135 => "GPD Controller V1 (Win4/WM2/Mini2023)",
-        0x0137 => "GPD Controller V2 (Win5/Mini2024+/WM2-2024+)",
+        0x0137 => "GPD Controller V2 (Win5/WM3/Mini2024+/WM2-2024+)",
         _ => $"GPD HID (PID 0x{pid:X4})"
     };
 

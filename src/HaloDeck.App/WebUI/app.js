@@ -5261,7 +5261,7 @@
           <div class="hh-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="hh-card-title">系统诊断与本地目录</span>
-              <span class="hh-card-badge ${getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 硬件直控" : "通用掌机模式"))}</span>
+              <span class="hh-card-badge ${getHwProfile().experienceModeKey === "full" || getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 硬件直控" : "通用掌机模式"))}</span>
             </div>
             <button id="btnCopyFullDiag" class="btn btn-sm btn-primary" data-focusable="true">一键复制完整诊断信息</button>
           </div>
