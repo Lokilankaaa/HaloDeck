@@ -5589,9 +5589,9 @@
           <!-- Unified Per-Game Hardware Performance Profile Card -->
           ${active && gamePerf ? `
             <div class="hh-card" style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
                 <span class="hh-card-title">${hp.shouldManageTdpAndFan !== false ? "游戏专属功耗、刷新率与陀螺仪" : (isDesktopCompanionMode() ? "游戏专属刷新率" : "游戏专属刷新率与陀螺仪")}</span>
-                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;flex-shrink:0;">
                   ${hp.shouldManageTdpAndFan !== false ? `
                     <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
                     <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
@@ -5603,7 +5603,7 @@
               <div class="game-perf-tune-stack">
                 <div class="game-perf-cell">
                   <span>${hp.shouldManageTdpAndFan !== false ? "功耗与刷新率" : "专属刷新率"}</span>
-                  <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                  <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;max-width:100%;min-width:0;">
                     ${hp.shouldManageTdpAndFan !== false ? `
                       <div class="bento-inline-stepper">
                         <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
