@@ -89,18 +89,18 @@
         "backend"
       ],
       "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/plugin-store-builds/halodeck.lan-drop-1.0.0-122b8509.zip",
-      "sha256": "7b59798f768f989733159990b51cd198d08dc17a5ccaaa07151743d0515c6ce5"
+      "sha256": "b3484f6f40c0de645056e76406cf4a086d9921b041c65f96c56822b157011174"
     },
     {
       "id": "halodeck.lossless-scaling",
       "name": "小黄鸭侧栏快控 · Lossless Scaling",
-      "version": "1.0.0",
+      "version": "1.2.0",
       "author": "HaloDeck",
       "category": "utility",
       "description": "在掌机 QAM 侧栏一键触发小黄鸭补帧，切换 LSFG 3.1/2.3 倍率、自适应目标帧率、缩放算法与流式缩放比例，并支持当前游戏专属配置。",
       "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.lossless-scaling",
       "sourceRepo": "https://github.com/Lokilankaaa/HaloDeck",
-      "sourceCommit": "122b85098b75758b7a5c04b4869c803baa544c31",
+      "sourceCommit": "9fdd4466674626330ef1e0fa9a3fb71b9557ddce",
       "mount": [
         "console",
         "qam"
@@ -111,8 +111,8 @@
         "shell:openFolder",
         "backend"
       ],
-      "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/plugin-store-builds/halodeck.lossless-scaling-1.0.0-122b8509.zip",
-      "sha256": "5356f58d6711c49cc985df03cb6dfed20f5beb40e0bcb4a1a5a59fc90621e49c"
+      "zipUrl": "https://github.com/Lokilankaaa/HaloDeck/releases/download/plugin-store-builds/halodeck.lossless-scaling-1.2.0-9fdd4466.zip",
+      "sha256": "fb1e473f73d64aeb5ef826446df8372b00c289ab07dda4fe1db5226567d23142"
     }
   ]
 }
