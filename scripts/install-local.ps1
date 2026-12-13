@@ -28,7 +28,16 @@ function Resolve-DotnetPath {
 }
 
 Write-Host "[1/5] 停止正在运行的 HaloDeck / 旧版 HandheldOpti 实例并清理旧安装..."
-Get-Process -Name "HaloDeck", "HandheldOpti" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 } | Stop-Process -Force -ErrorAction SilentlyContinue
+$runningUi = @(Get-Process -Name "HaloDeck", "HandheldOpti" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 })
+if ($runningUi.Count -gt 0) {
+    $runningUi | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 350
+    $stillRunningUi = @(Get-Process -Name "HaloDeck", "HandheldOpti" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 })
+    if ($stillRunningUi.Count -gt 0) {
+        $pids = ($stillRunningUi | ForEach-Object { $_.Id }) -join ', '
+        Write-Warning "检测到未能停止的高权限 HaloDeck 界面进程 (PID: $pids)。请先从托盘右键退出 HaloDeck 或使用管理员 PowerShell 运行本脚本，否则可能出现双开冲突导致热键/TDP 异常。"
+    }
+}
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $hwSvc = Get-Service -Name "HaloDeckHardwareSvc" -ErrorAction SilentlyContinue
 if ($isAdmin -and $null -ne $hwSvc -and $hwSvc.Status -eq 'Running') {

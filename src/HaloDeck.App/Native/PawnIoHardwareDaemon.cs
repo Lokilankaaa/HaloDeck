@@ -51,7 +51,7 @@ public sealed class HardwareDaemonStatus
 /// </summary>
 public sealed class PawnIoHardwareDaemon : ServiceBase
 {
-    public const int CurrentDaemonVersion = 8;
+    public const int CurrentDaemonVersion = 9;
     public const string WindowsServiceName = "HaloDeckHardwareSvc";
     public const string PipeName = "HaloDeck.Hardware.v1";
 
@@ -1063,6 +1063,14 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     if (!okFast) okFast = SendMp1MailboxCommandWithRetry(0x15, fastMw, out fastRsp);
                     if (!okSlow) okSlow = SendMp1MailboxCommandWithRetry(0x16, slowMw, out slowRsp);
                 }
+
+                // On confirmed Strix Halo (PM Table 0x0064xxxx), also align APU_SLOW_LIMIT (MP1 0x23) best-effort
+                // so neither lower flat-lock caps nor high-watt (>70W) targets conflict with BIOS APU_SLOW defaults.
+                if (_pmTableVersion.StartsWith("0x0064", StringComparison.OrdinalIgnoreCase))
+                {
+                    _ = SendMp1MailboxCommand(0x23, slowMw, out _);
+                }
+
                 success = true;
                 return;
             }
@@ -1101,9 +1109,28 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _lastPmReadUtc = DateTime.MinValue;
             _lastError = string.Empty;
 
-            // Force a real hardware PM-table readback after a brief settle so BIOS clamps or PMF overrides surface immediately
+            // Force a real hardware PM-table readback after a brief settle so BIOS clamps or PMF overrides surface immediately.
             Thread.Sleep(110);
             TryRefreshPmTableLocked(force: true);
+
+            // If real PM-table readback still overshoots requested target (e.g. SMU contention dropped 0x15/0x16
+            // or AMD PMF raced in during the write), immediately re-assert once and re-verify.
+            var target = new TdpPowerTarget(watts, slowWatts, fastWatts);
+            if (TdpLockPolicy.HasHardwareOvershoot(target, _hwStapmLimitWatts, _hwSlowLimitWatts, _hwFastLimitWatts))
+            {
+                WithNamedMutex(@"Global\Access_PCI", () =>
+                {
+                    _ = SendMp1MailboxCommandWithRetry(0x14, stapmMw, out _);
+                    _ = SendMp1MailboxCommandWithRetry(0x15, fastMw, out _);
+                    _ = SendMp1MailboxCommandWithRetry(0x16, slowMw, out _);
+                    if (_pmTableVersion.StartsWith("0x0064", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ = SendMp1MailboxCommand(0x23, slowMw, out _);
+                    }
+                });
+                Thread.Sleep(90);
+                TryRefreshPmTableLocked(force: true);
+            }
         }
         else
         {
@@ -1222,7 +1249,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             return;
         }
 
-        TimeSpan refreshInterval = _tdpLockActive ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(10);
+        TimeSpan refreshInterval = _tdpLockActive ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(10);
         if (!force && (DateTime.UtcNow - _lastPmReadUtc) < refreshInterval)
         {
             return;

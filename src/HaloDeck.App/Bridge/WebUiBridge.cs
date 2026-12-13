@@ -3435,17 +3435,31 @@ public sealed class WebUiBridge : IDisposable
             runningProf.TdpWatts = watts;
         }
 
-        if (payload.TryGetProperty("unlockThreeStage", out var ulProp))
+        if (payload.TryGetProperty("unlockThreeStage", out var ulProp) && ulProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
             _settings.UnlockThreeStagePower = ulProp.GetBoolean();
+            if (_settings.UnlockThreeStagePower)
+            {
+                _settings.FlatPowerLock = false;
+            }
         }
 
         if (payload.TryGetProperty("flatPowerLock", out var flatProp) && flatProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
             _settings.FlatPowerLock = flatProp.GetBoolean();
+            if (_settings.FlatPowerLock)
+            {
+                _settings.UnlockThreeStagePower = false;
+            }
         }
 
-        if (_settings.UnlockThreeStagePower)
+        if (_settings.FlatPowerLock)
+        {
+            _settings.UnlockThreeStagePower = false;
+            _settings.SlowPptWatts = watts;
+            _settings.FastPptWatts = watts;
+        }
+        else if (_settings.UnlockThreeStagePower)
         {
             if (payload.TryGetProperty("slowWatts", out var sp) && sp.ValueKind == JsonValueKind.Number)
             {
@@ -3459,7 +3473,7 @@ public sealed class WebUiBridge : IDisposable
         else
         {
             _settings.SlowPptWatts = watts;
-            _settings.FastPptWatts = _settings.FlatPowerLock ? watts : Math.Min(140, watts + 2);
+            _settings.FastPptWatts = Math.Min(140, watts + 2);
         }
 
         ScheduleSaveSettings();
@@ -3472,6 +3486,9 @@ public sealed class WebUiBridge : IDisposable
             int appliedW = watts;
             int appliedSlow = _settings.SlowPptWatts;
             int appliedFast = _settings.FastPptWatts;
+            double? hwStapm = null;
+            double? hwSlow = null;
+            double? hwFast = null;
             string note = $"已记录目标功耗 {watts}W（未启用底层硬件服务，请先点击上方一键启用）";
 
             if (hw.ServiceRunning)
@@ -3495,6 +3512,9 @@ public sealed class WebUiBridge : IDisposable
                 appliedW = nextHw.AppliedTdpWatts;
                 appliedSlow = nextHw.AppliedSlowWatts;
                 appliedFast = nextHw.AppliedFastWatts;
+                hwStapm = nextHw.HwStapmLimitWatts ?? nextHw.AppliedTdpWatts;
+                hwSlow = nextHw.HwSlowLimitWatts ?? nextHw.AppliedSlowWatts;
+                hwFast = nextHw.HwFastLimitWatts ?? nextHw.AppliedFastWatts;
 
                 if (_latestSystemState is { } snap)
                 {
@@ -3502,23 +3522,26 @@ public sealed class WebUiBridge : IDisposable
                     snap.HardwareService.AppliedSlowWatts = nextHw.AppliedSlowWatts;
                     snap.HardwareService.AppliedFastWatts = nextHw.AppliedFastWatts;
                     snap.HardwareService.TdpLockActive = nextHw.TdpLockActive;
-                    snap.HardwareService.HwStapmLimitWatts = nextHw.HwStapmLimitWatts ?? nextHw.AppliedTdpWatts;
-                    snap.HardwareService.HwSlowLimitWatts = nextHw.HwSlowLimitWatts ?? nextHw.AppliedSlowWatts;
-                    snap.HardwareService.HwFastLimitWatts = nextHw.HwFastLimitWatts ?? nextHw.AppliedFastWatts;
+                    snap.HardwareService.HwStapmLimitWatts = hwStapm;
+                    snap.HardwareService.HwSlowLimitWatts = hwSlow;
+                    snap.HardwareService.HwFastLimitWatts = hwFast;
                 }
 
                 bool v1Clamped = nextHw.DaemonVersion < 2 && (watts < 12 || watts > 85);
                 note = v1Clamped
                     ? $"旧版硬件服务已钳位应用 {nextHw.AppliedTdpWatts}W（点击「升级重启硬件服务」解锁 8–120W 与三段功耗读回）"
-                    : (_settings.UnlockThreeStagePower
-                        ? $"已下发 SMU 三段功耗：SPL {nextHw.AppliedTdpWatts}W / sPPT {nextHw.AppliedSlowWatts}W / fPPT {nextHw.AppliedFastWatts}W"
-                        : $"Strix Halo APU 功耗上限已即时调整为 {nextHw.AppliedTdpWatts}W");
+                    : (_settings.FlatPowerLock
+                        ? $"稳态功耗锁已应用：SPL = sPPT = fPPT = {nextHw.AppliedTdpWatts}W"
+                        : (_settings.UnlockThreeStagePower
+                            ? $"已下发 SMU 三段功耗：SPL {nextHw.AppliedTdpWatts}W / sPPT {nextHw.AppliedSlowWatts}W / fPPT {nextHw.AppliedFastWatts}W"
+                            : $"Strix Halo APU 功耗上限已即时调整为 {nextHw.AppliedTdpWatts}W"));
             }
 
             OverlayHudUpdated?.Invoke();
             BroadcastEvent("powerSettingsPatched", new
             {
                 currentTdpWatts = _settings.CurrentTdpWatts,
+                flatPowerLock = _settings.FlatPowerLock,
                 unlockThreeStagePower = _settings.UnlockThreeStagePower,
                 slowPptWatts = _settings.SlowPptWatts,
                 fastPptWatts = _settings.FastPptWatts,
@@ -3526,6 +3549,9 @@ public sealed class WebUiBridge : IDisposable
                 appliedTdpWatts = appliedW,
                 appliedSlowWatts = appliedSlow,
                 appliedFastWatts = appliedFast,
+                hwStapmLimitWatts = hwStapm,
+                hwSlowLimitWatts = hwSlow,
+                hwFastLimitWatts = hwFast,
                 message = note
             });
 
@@ -3573,27 +3599,42 @@ public sealed class WebUiBridge : IDisposable
             }
         }
 
-        if (payload.TryGetProperty("flatPowerLock", out var flProp) && flProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        if (payload.TryGetProperty("unlockThreeStagePower", out var ulProp) && ulProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
-            _settings.FlatPowerLock = flProp.GetBoolean();
-            if (_settings.FlatPowerLock && !_settings.UnlockThreeStagePower)
+            _settings.UnlockThreeStagePower = ulProp.GetBoolean();
+            if (_settings.UnlockThreeStagePower)
             {
-                _settings.SlowPptWatts = _settings.CurrentTdpWatts;
-                _settings.FastPptWatts = _settings.CurrentTdpWatts;
+                _settings.FlatPowerLock = false;
             }
         }
 
-        if (payload.TryGetProperty("unlockThreeStagePower", out var ulProp))
+        if (payload.TryGetProperty("flatPowerLock", out var flProp) && flProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
-            _settings.UnlockThreeStagePower = ulProp.GetBoolean();
+            _settings.FlatPowerLock = flProp.GetBoolean();
+            if (_settings.FlatPowerLock)
+            {
+                // Flat Power Lock guarantees SPL = sPPT = fPPT = CurrentTdpWatts; override any stale 3-stage unlock.
+                _settings.UnlockThreeStagePower = false;
+                _settings.SlowPptWatts = _settings.CurrentTdpWatts;
+                _settings.FastPptWatts = _settings.CurrentTdpWatts;
+            }
+            else if (!_settings.UnlockThreeStagePower)
+            {
+                _settings.SlowPptWatts = _settings.CurrentTdpWatts;
+                _settings.FastPptWatts = Math.Min(140, _settings.CurrentTdpWatts + 2);
+            }
         }
-        if (payload.TryGetProperty("slowPptWatts", out var spProp) && spProp.ValueKind == JsonValueKind.Number)
+
+        if (!_settings.FlatPowerLock)
         {
-            _settings.SlowPptWatts = Math.Clamp(spProp.GetInt32(), 8, 130);
-        }
-        if (payload.TryGetProperty("fastPptWatts", out var fpProp) && fpProp.ValueKind == JsonValueKind.Number)
-        {
-            _settings.FastPptWatts = Math.Clamp(fpProp.GetInt32(), 8, 140);
+            if (payload.TryGetProperty("slowPptWatts", out var spProp) && spProp.ValueKind == JsonValueKind.Number)
+            {
+                _settings.SlowPptWatts = Math.Clamp(spProp.GetInt32(), 8, 130);
+            }
+            if (payload.TryGetProperty("fastPptWatts", out var fpProp) && fpProp.ValueKind == JsonValueKind.Number)
+            {
+                _settings.FastPptWatts = Math.Clamp(fpProp.GetInt32(), 8, 140);
+            }
         }
 
         _settingsStore.Save(_settings);
@@ -3601,24 +3642,42 @@ public sealed class WebUiBridge : IDisposable
         bool applyNow = payload.TryGetProperty("applyNow", out var apProp) && apProp.GetBoolean();
         if (applyNow)
         {
-            var hw = _systemControl.HardwareClient.GetStatus(forceRefresh: true);
-            if (hw.ServiceRunning)
+            _tdpFastGate.Wait();
+            try
             {
-                var stageTarget = TdpLockPolicy.ComputeStageLimits(
-                    _settings.CurrentTdpWatts,
-                    _settings.FlatPowerLock,
-                    _settings.UnlockThreeStagePower,
-                    _settings.SlowPptWatts,
-                    _settings.FastPptWatts);
-                var (ok, err, _) = _systemControl.HardwareClient.SetTdp(
-                    stageTarget.StapmWatts,
-                    stageTarget.SlowWatts,
-                    stageTarget.FastWatts);
-                if (!ok)
+                var hw = _systemControl.HardwareClient.GetStatus(forceRefresh: true);
+                if (hw.ServiceRunning)
                 {
-                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? "下发 SMU 三段功耗失败" : err);
+                    var stageTarget = TdpLockPolicy.ComputeStageLimits(
+                        _settings.CurrentTdpWatts,
+                        _settings.FlatPowerLock,
+                        _settings.UnlockThreeStagePower,
+                        _settings.SlowPptWatts,
+                        _settings.FastPptWatts);
+                    var (ok, err, nextHw) = _systemControl.HardwareClient.SetTdp(
+                        stageTarget.StapmWatts,
+                        stageTarget.SlowWatts,
+                        stageTarget.FastWatts);
+                    if (!ok)
+                    {
+                        throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? "下发 SMU 三段功耗失败" : err);
+                    }
+                    _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
+                    if (_latestSystemState is { } snap)
+                    {
+                        snap.HardwareService.AppliedTdpWatts = nextHw.AppliedTdpWatts;
+                        snap.HardwareService.AppliedSlowWatts = nextHw.AppliedSlowWatts;
+                        snap.HardwareService.AppliedFastWatts = nextHw.AppliedFastWatts;
+                        snap.HardwareService.TdpLockActive = nextHw.TdpLockActive;
+                        snap.HardwareService.HwStapmLimitWatts = nextHw.HwStapmLimitWatts ?? nextHw.AppliedTdpWatts;
+                        snap.HardwareService.HwSlowLimitWatts = nextHw.HwSlowLimitWatts ?? nextHw.AppliedSlowWatts;
+                        snap.HardwareService.HwFastLimitWatts = nextHw.HwFastLimitWatts ?? nextHw.AppliedFastWatts;
+                    }
                 }
-                _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
+            }
+            finally
+            {
+                _tdpFastGate.Release();
             }
         }
 

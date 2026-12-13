@@ -27,11 +27,32 @@ public sealed class TdpResumeReconcilerTests
 
         var threeStage = TdpLockPolicy.ComputeStageLimits(
             stapmWatts: 35,
-            flatPowerLock: true,
+            flatPowerLock: false,
             unlockThreeStagePower: true,
             slowPptWatts: 45,
             fastPptWatts: 60);
         Assert.Equal(new TdpPowerTarget(35, 45, 60), threeStage);
+
+        // Flat Power Lock MUST always win even if stale UnlockThreeStagePower=true + 45W/60W limits remain in settings.
+        var flatOverridesStaleThreeStage = TdpLockPolicy.ComputeStageLimits(
+            stapmWatts: 35,
+            flatPowerLock: true,
+            unlockThreeStagePower: true,
+            slowPptWatts: 45,
+            fastPptWatts: 60);
+        Assert.Equal(new TdpPowerTarget(35, 35, 35), flatOverridesStaleThreeStage);
+    }
+
+    [Fact]
+    public void TdpLockPolicy_HasHardwareOvershoot_DetectsOnlyUpwardLimitDrifts()
+    {
+        var target35 = new TdpPowerTarget(35, 35, 35);
+        Assert.False(TdpLockPolicy.HasHardwareOvershoot(target35, 35.0, 35.0, 35.0));
+        Assert.False(TdpLockPolicy.HasHardwareOvershoot(target35, 36.5, 36.5, 36.5));
+        Assert.False(TdpLockPolicy.HasHardwareOvershoot(target35, 25.0, 25.0, 25.0)); // lower clamp is not overshoot
+        Assert.True(TdpLockPolicy.HasHardwareOvershoot(target35, 45.0, 35.0, 35.0));
+        Assert.True(TdpLockPolicy.HasHardwareOvershoot(target35, 35.0, 45.0, 35.0));
+        Assert.True(TdpLockPolicy.HasHardwareOvershoot(target35, 35.0, 35.0, 45.0));
     }
 
     [Fact]
