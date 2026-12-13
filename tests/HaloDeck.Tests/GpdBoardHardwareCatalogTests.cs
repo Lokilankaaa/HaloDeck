@@ -25,6 +25,7 @@ public sealed class GpdBoardHardwareCatalogTests
     }
 
     [Theory]
+    [InlineData("G1638-01", "Standard", "gpd-win-max-3", 1, 0x0478, 0x047A, 244, false)]
     [InlineData("G1619-04", "", "gpd-win-max-2", 1, 0x0218, 0x1809, 184, true)]
     [InlineData("G1619-05", "Ver.1.0", "gpd-win-max-2", 1, 0x0218, 0x1809, 184, true)]
     [InlineData("G1617-01", "", "gpd-win-mini", 1, 0x0478, 0x047A, 244, false)]
@@ -52,6 +53,19 @@ public sealed class GpdBoardHardwareCatalogTests
         Assert.Equal(expectedPwmReg, spec.PwmWriteReg);
         Assert.Equal(expectedPwmMax, spec.PwmMax);
         Assert.Equal(expectedWm2Ctr, spec.HasWm2PwmCtrRegs);
+    }
+
+    [Fact]
+    public void WinMax3_G1638_01_IsStrictlyReadOnlyProbeAndLockedOutFromEcWrites()
+    {
+        var spec = GpdBoardHardwareCatalog.Match("GPD", "G1638-01", "G1638-01", "Standard");
+        Assert.NotNull(spec);
+        Assert.Equal("gpd-win-max-3", spec!.ModelId);
+        Assert.Equal(GpdEcFamily.Win5DualFan, spec.EcFamily);
+        Assert.Equal(GpdEcControlLevel.ReadOnlyProbe, spec.ControlLevel);
+        Assert.True(spec.DualFan);
+        Assert.False(DeviceProfileDetector.IsSupportedGpdEcBoard("G1638-01"));
+        Assert.False(global::HaloDeck.App.Native.PawnIoHardwareDaemon.IsSupportedGpdEcBoard("GPD G1638-01 G1638-01"));
     }
 
     [Fact]

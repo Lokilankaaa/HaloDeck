@@ -1508,10 +1508,28 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     snap.Wm2PwmCtrHex = $"0x{c0:X2},0x{c1:X2},0x{c2:X2}";
                 }
 
+                string extraReadOnlyCrossCheck = string.Empty;
+                if (string.Equals(spec.ModelId, "gpd-win-max-3", StringComparison.OrdinalIgnoreCase) &&
+                    chipHi is not 0x00 and not 0xFF)
+                {
+                    // Pure zero-write cross-check for G1638-01 so a single owner probe report
+                    // identifies whether Win Max 3 follows Win 5 (0x0476/0x0478/0x047A) or Win Max 2 (0x0218/0x0275/0x1809).
+                    byte rpm0476Hi = EcReadByteFromHandle(probeHandle, 0x0476);
+                    byte rpm0476Lo = EcReadByteFromHandle(probeHandle, 0x0477);
+                    int rpm0476 = (rpm0476Hi << 8) | rpm0476Lo;
+                    byte wm2RpmHi = EcReadByteFromHandle(probeHandle, 0x0218);
+                    byte wm2RpmLo = EcReadByteFromHandle(probeHandle, 0x0219);
+                    int wm2Rpm = (wm2RpmHi << 8) | wm2RpmLo;
+                    byte wm2Man = EcReadByteFromHandle(probeHandle, 0x0275);
+                    byte wm2Pwm = EcReadByteFromHandle(probeHandle, 0x1809);
+                    extraReadOnlyCrossCheck =
+                        $" WinMax3 交叉采样: RPM[0x0476]={rpm0476}(0x{rpm0476Hi:X2}{rpm0476Lo:X2}) | WM2[0x0218]={wm2Rpm}(0x{wm2RpmHi:X2}{wm2RpmLo:X2}), Man[0x0275]=0x{wm2Man:X2}, PWM[0x1809]=0x{wm2Pwm:X2}。";
+                }
+
                 snap.ReadSucceeded = true;
                 snap.Note = spec.ControlLevel == GpdEcControlLevel.VerifiedReadWrite
                     ? "已验证主板（支持完整读写温控）；本次探针仅执行只读采样。"
-                    : "只读探针采样成功（零写入保障，BIOS 自动温控未受任何影响）。欢迎提交本报告以验证并解锁正式温控。";
+                    : $"只读探针采样成功（零写入保障，BIOS 自动温控未受任何影响）。{extraReadOnlyCrossCheck}欢迎提交本报告以验证并解锁正式温控。";
             });
         }
         catch (Exception ex)
