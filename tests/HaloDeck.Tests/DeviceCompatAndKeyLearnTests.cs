@@ -48,7 +48,7 @@ public sealed class DeviceCompatAndKeyLearnTests
     [Fact]
     public void DeviceProfileDetector_DetectsRetailGpdWinMax3_G1638_01_WithV2ControllerWithoutWin5Mislabel()
     {
-        var profile = DeviceProfileDetector.Detect(
+        var autoProfile = DeviceProfileDetector.Detect(
             manufacturer: "GPD",
             productName: "G1638-01",
             baseboardProduct: "G1638-01",
@@ -58,33 +58,35 @@ public sealed class DeviceCompatAndKeyLearnTests
             hasBattery: true,
             preferredExperienceMode: "auto");
 
-        Assert.Equal("GPD WIN MAX 3", profile.DisplayModel);
-        Assert.Equal("8060S", profile.ShortGpuName);
-        Assert.Equal("GPD WIN MAX 3 · 8060S", profile.HeaderSubtitle);
-        Assert.False(profile.IsGpdWin5);
-        Assert.True(profile.IsHandheld);
-        Assert.True(profile.SupportsGpdBackKeys);
-        Assert.False(profile.SupportsEcFan);
-        Assert.True(profile.SupportsFullHardwareControl);
-        Assert.Equal(AppExperienceMode.GpdFull, profile.ExperienceMode);
-        Assert.True(profile.ShouldManageTdpAndFan);
-        Assert.Equal("GPD 掌机直控", profile.CompatModeLabel);
+        Assert.Equal("GPD WIN MAX 3", autoProfile.DisplayModel);
+        Assert.Equal("8060S", autoProfile.ShortGpuName);
+        Assert.Equal("GPD WIN MAX 3 · 8060S", autoProfile.HeaderSubtitle);
+        Assert.False(autoProfile.IsGpdWin5);
+        Assert.True(autoProfile.IsHandheld);
+        Assert.True(autoProfile.SupportsGpdBackKeys);
+        Assert.True(autoProfile.SupportsEcFan);
+        Assert.True(autoProfile.SupportsFullHardwareControl);
+        // Safe default during RC verification: auto keeps HandheldCoexist until user opts into GpdFull
+        Assert.Equal(AppExperienceMode.HandheldCoexist, autoProfile.ExperienceMode);
+        Assert.False(autoProfile.ShouldManageTdpAndFan);
+        Assert.Equal("GPD 掌机直控", autoProfile.CompatModeLabel);
 
-        // Even when the gamepad switch is in mouse mode (gpdV2Connected=false), retail G1638-01 still enters GpdFull for SMU TDP while keeping EC fan locked
-        var mouseModeProfile = DeviceProfileDetector.Detect(
+        // Opting into GpdFull unlocks SMU TDP + verified G1638-01 EC fan control
+        var fullProfile = DeviceProfileDetector.Detect(
             manufacturer: "GPD",
             productName: "G1638-01",
             baseboardProduct: "G1638-01",
             gpuName: "AMD Radeon(TM) 8060S Graphics",
-            gpdV2Connected: false,
+            gpdV2Connected: true,
             ecReady: false,
             hasBattery: true,
-            preferredExperienceMode: "auto");
+            preferredExperienceMode: "full");
 
-        Assert.Equal("GPD WIN MAX 3", mouseModeProfile.DisplayModel);
-        Assert.Equal(AppExperienceMode.GpdFull, mouseModeProfile.ExperienceMode);
-        Assert.False(mouseModeProfile.SupportsEcFan);
-        Assert.False(mouseModeProfile.IsGpdWin5);
+        Assert.Equal("GPD WIN MAX 3", fullProfile.DisplayModel);
+        Assert.Equal(AppExperienceMode.GpdFull, fullProfile.ExperienceMode);
+        Assert.True(fullProfile.SupportsEcFan);
+        Assert.True(fullProfile.ShouldManageTdpAndFan);
+        Assert.False(fullProfile.IsGpdWin5);
 
         // Other GPD models with V2 controller (e.g. Win Mini 2024/2025) must also not be mislabeled as Win 5
         var winMiniV2 = DeviceProfileDetector.Detect(
@@ -101,7 +103,7 @@ public sealed class DeviceCompatAndKeyLearnTests
         Assert.False(winMiniV2.IsGpdWin5);
         Assert.True(winMiniV2.SupportsGpdBackKeys);
         Assert.False(winMiniV2.SupportsEcFan);
-        Assert.Equal(AppExperienceMode.GpdFull, winMiniV2.ExperienceMode);
+        Assert.Equal(AppExperienceMode.HandheldCoexist, winMiniV2.ExperienceMode);
     }
 
     [Fact]

@@ -117,21 +117,22 @@ public static class GpdBoardHardwareCatalog
         DualFan: true,
         HasWm2PwmCtrRegs: false);
 
-    private static readonly GpdBoardEcSpec WinMax3Spec = new(
-        ModelId: "gpd-win-max-3",
-        DisplayName: "GPD Win Max 3 (Strix Halo)",
-        MatchedBoardToken: "G1638-01",
-        EcFamily: GpdEcFamily.Win5DualFan,
-        ControlLevel: GpdEcControlLevel.ReadOnlyProbe,
-        LpcIoSlot: 1,
-        AddrPort: 0x4E,
-        DataPort: 0x4F,
-        ManualEnableReg: 0x047A,
-        RpmReg: 0x0478,
-        PwmWriteReg: 0x047A,
-        PwmMax: 244,
-        DualFan: true,
-        HasWm2PwmCtrRegs: false);
+    // MaxTool 0.3.2 & real-device verified (PR #11): G1638-01 shares the Win 5 mirrored PWM EC protocol
+    // (Slot 1 0x4E/0x4F, RPM 0x0478..0x0479, mirrored PWM 0x047A/0x047B, PwmMax=244) with a single tachometer.
+    public const string WinMax3Board = "G1638-01";
+    private static readonly GpdBoardEcSpec WinMax3Spec = Win5Spec with
+    {
+        ModelId = "gpd-g1638",
+        DisplayName = "GPD WIN Max 3 (G1638-01)",
+        MatchedBoardToken = WinMax3Board,
+        ControlLevel = GpdEcControlLevel.VerifiedReadWrite,
+        DualFan = false
+    };
+
+    public static bool IsWinMax3(string? manufacturer, string? board, string? product) =>
+        string.Equals(manufacturer?.Trim(), "GPD", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(product?.Trim(), WinMax3Board, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(board?.Trim(), WinMax3Board, StringComparison.OrdinalIgnoreCase);
 
     private static readonly GpdBoardEcSpec DuoSpec = new(
         ModelId: "gpd-duo",
@@ -270,16 +271,16 @@ public static class GpdBoardHardwareCatalog
             return null;
         }
 
+        // GPD Win Max 3 (strict 3-field exact match: Manufacturer=GPD, Board=G1638-01, Product=G1638-01)
+        if (IsWinMax3(manufacturer, baseboardProduct, productName))
+        {
+            return WinMax3Spec;
+        }
+
         // GPD Win 5
         if (ContainsToken(combined, "G1618-05"))
         {
             return Win5Spec;
-        }
-
-        // GPD Win Max 3 (Strix Halo — ReadOnlyProbe until owner EC dump confirms fan registers)
-        if (ContainsToken(combined, "G1638-01"))
-        {
-            return WinMax3Spec;
         }
 
         // GPD Duo

@@ -76,7 +76,8 @@ public static class DeviceProfileDetector
         }
 
         string dmi = baseboardProduct.Trim();
-        return dmi.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
+        return dmi.Equals(GpdBoardHardwareCatalog.WinMax3Board, StringComparison.OrdinalIgnoreCase) ||
+               dmi.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
                dmi.Contains("G1622-01", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -116,16 +117,17 @@ public static class DeviceProfileDetector
             cleanBoard,
             hasBattery,
             out bool matchedWin5Dmi,
-            out bool matchedWinMax3Dmi,
             out bool matchedGpdHandheld,
             out bool matchedKnownHandheld);
 
         string shortGpu = ExtractShortGpuName(effectiveGpuName);
-        bool isGpdWin5 = matchedWin5Dmi || (!matchedGpdHandheld && !matchedKnownHandheld && gpdV2Connected);
+        bool winMax3 = GpdBoardHardwareCatalog.IsWinMax3(cleanMfg, cleanBoard, cleanProd);
+        bool isGpdWin5 = !winMax3 && (matchedWin5Dmi || (!matchedGpdHandheld && !matchedKnownHandheld && gpdV2Connected));
         bool supportsGpdBackKeys = gpdV2Connected || isGpdWin5;
-        bool supportsEcFan = ecReady || IsSupportedGpdEcBoard(cleanBoard);
+        bool supportsEcFan = ecReady || (cleanBoard.Equals(GpdBoardHardwareCatalog.WinMax3Board, StringComparison.OrdinalIgnoreCase)
+            ? winMax3
+            : IsSupportedGpdEcBoard(cleanBoard));
         bool supportsFullHardwareControl = isGpdWin5 || matchedGpdHandheld || supportsEcFan;
-        bool autoEnableGpdFull = isGpdWin5 || matchedWinMax3Dmi || (matchedGpdHandheld && gpdV2Connected);
 
         bool isHandheld = isGpdWin5 || matchedGpdHandheld || matchedKnownHandheld;
         bool isDesktopOrLaptop = !isHandheld;
@@ -142,7 +144,7 @@ public static class DeviceProfileDetector
             "full" => (supportsFullHardwareControl || allowUnsupportedFullOverride)
                 ? AppExperienceMode.GpdFull
                 : degradedFallback,
-            _ => autoEnableGpdFull
+            _ => isGpdWin5
                 ? AppExperienceMode.GpdFull
                 : degradedFallback
         };
@@ -276,15 +278,20 @@ public static class DeviceProfileDetector
         string baseboardProduct,
         bool hasBattery,
         out bool isWin5Dmi,
-        out bool isWinMax3Dmi,
         out bool isGpdHandheld,
         out bool isKnownHandheld)
     {
         isWin5Dmi = false;
-        isWinMax3Dmi = false;
         isGpdHandheld = false;
         isKnownHandheld = false;
         string combined = $"{manufacturer} {productName} {baseboardProduct}".Trim();
+
+        if (GpdBoardHardwareCatalog.IsWinMax3(manufacturer, baseboardProduct, productName))
+        {
+            isGpdHandheld = true;
+            isKnownHandheld = true;
+            return "GPD WIN MAX 3";
+        }
 
         if (ContainsIgnoreCase(baseboardProduct, "G1618-05") ||
             ContainsIgnoreCase(productName, "G1618-05") ||
@@ -296,13 +303,9 @@ public static class DeviceProfileDetector
             return "GPD WIN 5";
         }
 
-        if (ContainsIgnoreCase(baseboardProduct, "G1638-01") ||
-            ContainsIgnoreCase(productName, "G1638-01") ||
-            ContainsIgnoreCase(baseboardProduct, "G1619-06") ||
+        if (ContainsIgnoreCase(baseboardProduct, "G1619-06") ||
             Regex.IsMatch(combined, @"\bWIN\s*MAX\s*3\b", RegexOptions.IgnoreCase))
         {
-            isWinMax3Dmi = ContainsIgnoreCase(baseboardProduct, "G1638-01") ||
-                           ContainsIgnoreCase(productName, "G1638-01");
             isGpdHandheld = true;
             isKnownHandheld = true;
             return "GPD WIN MAX 3";
