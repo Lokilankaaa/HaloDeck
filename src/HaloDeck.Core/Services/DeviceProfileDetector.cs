@@ -76,7 +76,8 @@ public static class DeviceProfileDetector
         }
 
         string dmi = baseboardProduct.Trim();
-        return dmi.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
+        return dmi.Equals(GpdBoardHardwareCatalog.WinMax3Board, StringComparison.OrdinalIgnoreCase) ||
+               dmi.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
                dmi.Contains("G1622-01", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -120,9 +121,12 @@ public static class DeviceProfileDetector
             out bool matchedKnownHandheld);
 
         string shortGpu = ExtractShortGpuName(effectiveGpuName);
-        bool isGpdWin5 = matchedWin5Dmi || gpdV2Connected;
+        bool winMax3 = GpdBoardHardwareCatalog.IsWinMax3(cleanMfg, cleanBoard, cleanProd);
+        bool isGpdWin5 = !winMax3 && (matchedWin5Dmi || (!matchedGpdHandheld && !matchedKnownHandheld && gpdV2Connected));
         bool supportsGpdBackKeys = gpdV2Connected || isGpdWin5;
-        bool supportsEcFan = ecReady || IsSupportedGpdEcBoard(cleanBoard);
+        bool supportsEcFan = ecReady || (cleanBoard.Equals(GpdBoardHardwareCatalog.WinMax3Board, StringComparison.OrdinalIgnoreCase)
+            ? winMax3
+            : IsSupportedGpdEcBoard(cleanBoard));
         bool supportsFullHardwareControl = isGpdWin5 || matchedGpdHandheld || supportsEcFan;
 
         bool isHandheld = isGpdWin5 || matchedGpdHandheld || matchedKnownHandheld;
@@ -140,7 +144,7 @@ public static class DeviceProfileDetector
             "full" => (supportsFullHardwareControl || allowUnsupportedFullOverride)
                 ? AppExperienceMode.GpdFull
                 : degradedFallback,
-            _ => isGpdWin5
+            _ => (isGpdWin5 || winMax3)
                 ? AppExperienceMode.GpdFull
                 : degradedFallback
         };
@@ -281,6 +285,13 @@ public static class DeviceProfileDetector
         isGpdHandheld = false;
         isKnownHandheld = false;
         string combined = $"{manufacturer} {productName} {baseboardProduct}".Trim();
+
+        if (GpdBoardHardwareCatalog.IsWinMax3(manufacturer, baseboardProduct, productName))
+        {
+            isGpdHandheld = true;
+            isKnownHandheld = true;
+            return "GPD WIN MAX 3";
+        }
 
         if (ContainsIgnoreCase(baseboardProduct, "G1618-05") ||
             ContainsIgnoreCase(productName, "G1618-05") ||

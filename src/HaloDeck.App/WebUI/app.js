@@ -1057,24 +1057,33 @@
     }
 
     if (mode === "ac_discharging") {
-      const disW = Number(sys.batteryDischargeWatts || sys.batteryPowerWatts || 0);
-      const estIn = sys.estimatedChargerWatts ?? Math.max(0, sysDrawNow - disW);
-      const eta = formatStandbyEta(sys);
-      const etaPart = eta && eta !== "计算中..." ? ` · 续航${eta}` : "";
+      const disW = Number(sys.batteryDischargeWatts || 0);
+      const hasRate = disW > 0.35;
+      const estIn = hasRate ? (sys.estimatedChargerWatts ?? Math.max(0, sysDrawNow - disW)) : null;
+      const eta = hasRate ? formatStandbyEta(sys) : "掉电中";
+      const etaPart = hasRate && eta && eta !== "计算中..." ? ` · 续航${eta}` : "";
       return {
         apuPowerText,
         sysDrawNow,
         modeText: "供电不足 · 电池补电",
         modeClass: "warn",
         sysVal: sysValEst,
-        sysSub: `充电器 ≈${estIn.toFixed(1)}W + 电池补电 ${disW.toFixed(1)}W`,
-        batVal: `-${disW.toFixed(1)} W`,
+        sysSub: hasRate
+          ? `充电器 ≈${estIn.toFixed(1)}W + 电池补电 ${disW.toFixed(1)}W`
+          : "外接供电低于整机功耗 · 电池正在掉电",
+        batVal: hasRate ? `-${disW.toFixed(1)} W` : "掉电中",
         batSub: `${sys.batteryPercent}% · 充电器低于整机功耗，正在掉电`,
         batWarn: true,
         etaVal: eta,
-        etaSub: `充电器不足 · 按电池净放电 ${disW.toFixed(1)}W 计算`,
-        badge: `${sys.batteryPercent}% 补电-${disW.toFixed(1)}W${etaPart}`,
-        kpiBatSub: `整机 ≈${sysDrawNow.toFixed(1)}W · 补电-${disW.toFixed(1)}W 续航${eta}`
+        etaSub: hasRate
+          ? `充电器不足 · 按电池净放电 ${disW.toFixed(1)}W 计算`
+          : "充电器功率不足 · 正在估算净放电速率",
+        badge: hasRate
+          ? `${sys.batteryPercent}% 补电-${disW.toFixed(1)}W${etaPart}`
+          : `${sys.batteryPercent}% 供电不足掉电中`,
+        kpiBatSub: hasRate
+          ? `整机 ≈${sysDrawNow.toFixed(1)}W · 补电-${disW.toFixed(1)}W 续航${eta}`
+          : `整机 ≈${sysDrawNow.toFixed(1)}W · 供电不足正在掉电`
       };
     }
 
@@ -1219,6 +1228,24 @@
     return pct;
   }
 
+  function computeFanCurveSvgCoord(tempC, evalPct) {
+    const W = 360;
+    const H = 148;
+    const padL = 32;
+    const padR = 14;
+    const padT = 14;
+    const padB = 22;
+    const iw = W - padL - padR;
+    const ih = H - padT - padB;
+    const minT = 30;
+    const maxT = 95;
+    const minF = 20;
+    const maxF = 100;
+    const x = padL + ((Math.max(minT, Math.min(maxT, Number(tempC) || 48)) - minT) / (maxT - minT)) * iw;
+    const y = padT + (1 - (Math.max(minF, Math.min(maxF, Number(evalPct) || 20)) - minF) / (maxF - minF)) * ih;
+    return { x: x.toFixed(1), y: y.toFixed(1) };
+  }
+
   function renderFanCurveSvg(curve, curTempC, evalPct) {
     const W = 360;
     const H = 148;
@@ -1246,8 +1273,9 @@
 
     const safetyX = mapX(82).toFixed(1);
     const safetyY = mapY(80).toFixed(1);
-    const liveX = mapX(curTempC || 48).toFixed(1);
-    const liveY = mapY(evalPct).toFixed(1);
+    const livePt = computeFanCurveSvgCoord(curTempC || 48, evalPct);
+    const liveX = livePt.x;
+    const liveY = livePt.y;
 
     const isFrost = isLightTheme(document.body.dataset.theme || "aurora");
     const gridStroke = isFrost ? "rgba(15,23,42,0.09)" : "rgba(255,255,255,0.08)";
@@ -1281,7 +1309,7 @@
           <circle cx="${mapX(p.tempC).toFixed(1)}" cy="${mapY(p.fanPercent).toFixed(1)}" r="4.2" fill="${nodeCenterFill}" stroke="${curveColor}" stroke-width="2" />
           <text x="${mapX(p.tempC).toFixed(1)}" y="${Math.max(11, mapY(p.fanPercent) - 7).toFixed(1)}" text-anchor="middle" fill="${nodeLabelFill}" font-size="8.5" font-weight="600">${p.fanPercent}%</text>
         `).join("")}
-        <circle cx="${liveX}" cy="${liveY}" r="5" fill="#f59e0b" stroke="#111827" stroke-width="1.5" />
+        <circle data-fan-curve-live-dot="true" cx="${liveX}" cy="${liveY}" r="5" fill="#f59e0b" stroke="#111827" stroke-width="1.5" />
       </svg>
     `;
   }
@@ -1472,6 +1500,21 @@
       fanRpmBadge.textContent = tr(hw.ecReady && hw.fanRpm > 0
         ? `${hw.fanRpm} RPM · PWM ${pwmPct}%`
         : (biosAutoFan ? "BIOS 自动温控" : (hw.serviceRunning ? "仅 SMU 就绪" : "EC 未授权")));
+    }
+
+    const fanCurveLiveBadges = document.querySelectorAll("[data-fan-curve-live-badge]");
+    const fanCurveLiveDots = document.querySelectorAll("[data-fan-curve-live-dot]");
+    if (fanCurveLiveBadges.length || fanCurveLiveDots.length) {
+      const liveTempEval = maxTemp || 48;
+      const activeCurve = getActiveFanCurve(state.snapshot?.settings);
+      const liveCurvePct = evaluateFanCurvePct(liveTempEval, activeCurve?.points);
+      const badgeText = `${liveTempEval}°C → ${liveCurvePct}%`;
+      fanCurveLiveBadges.forEach((el) => { el.textContent = badgeText; });
+      const livePt = computeFanCurveSvgCoord(liveTempEval, liveCurvePct);
+      fanCurveLiveDots.forEach((dot) => {
+        dot.setAttribute("cx", livePt.x);
+        dot.setAttribute("cy", livePt.y);
+      });
     }
 
     const pmReadback = document.getElementById("pmReadbackLine");
@@ -2501,13 +2544,15 @@
     const expModeKey = hp.experienceModeKey || "full";
     const manageTdpAndFan = hp.shouldManageTdpAndFan !== false;
     const daemonVer = hw.daemonVersion || 0;
+    const expectedDaemonVer = hw.expectedDaemonVersion || 8;
     const hwDriverMissing = hw.serviceRunning && !hw.smuReady;
-    const showSvcAlert = manageTdpAndFan && (!hw.serviceRunning || hwDriverMissing || daemonVer < 7);
+    const hwNeedsUpgrade = hw.serviceRunning && !hwDriverMissing && daemonVer < expectedDaemonVer;
+    const showSvcAlert = manageTdpAndFan && (!hw.serviceRunning || hwDriverMissing || hwNeedsUpgrade);
     const svcAlertText = !hw.serviceRunning
       ? "当前普通用户态运行（开启硬件服务可免 UAC 直控 8–120W 功耗与双风扇）"
       : hwDriverMissing
         ? (hw.lastError || "PawnIO 内核驱动未就绪，请先安装或启动官方 PawnIO 驱动后重试")
-        : "检测到新版 PawnIO 硬件协议 v7（修复休眠/唤醒风扇曲线丢失与 EC 自恢复），点击右侧可热升级";
+        : `检测到新版 PawnIO 硬件协议 v${expectedDaemonVer}（免提权 RTSS 锁帧写入 + 3 秒 TDP 超限快纠），点击右侧可热升级`;
     const svcAlertHtml = !manageTdpAndFan
       ? `
         <div class="bento-svc-strip ${expModeKey === "desktop" ? "is-desktop" : "is-coexist"}">
@@ -2522,7 +2567,7 @@
           <span>${esc(svcAlertText)}</span>
           <div style="display:flex;gap:6px;flex-shrink:0;">
             ${hwDriverMissing ? `<button id="btnOpenPawnIo" class="btn btn-sm" data-focusable="true">下载 PawnIO</button>` : ""}
-            <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : "热升级 v7")}</button>
+            <button id="btnInstallHwSvc" class="btn btn-sm btn-primary" data-focusable="true">${!hw.serviceRunning ? "一键启用直控" : (hwDriverMissing ? "重试启动驱动" : `热升级 v${expectedDaemonVer}`)}</button>
           </div>
         </div>
       `);
@@ -3421,7 +3466,7 @@
                     `).join("")}
                   </div>
                   <div style="display:flex;align-items:center;gap:5px;">
-                    <span class="hh-card-badge live">${curTempEval}°C → ${curveEvalPct}%</span>
+                    <span class="hh-card-badge live" data-fan-curve-live-badge="true">${curTempEval}°C → ${curveEvalPct}%</span>
                     <button id="btnToggleCurveNodes" class="pill-btn small" data-focusable="true">${state.fanNodesOpen ? "收起节点 ▴" : "编辑5点 ▾"}</button>
                   </div>
                 </div>
@@ -3464,7 +3509,9 @@
               <div class="cw-row" style="min-height:46px;padding:9px 12px;">
                 <div class="cw-row-copy">
                   <span class="cw-row-title">CPU 睿频模式</span>
-                  <span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 ${esc(shortGpu)} 核显</span>
+                  ${sys.cpuBoostSuppressedByThrottleCap
+                    ? `<span class="cw-row-sub" style="color:#fbbf24;">⚠ 检测到系统「最大处理器状态」被锁在 ${esc(sys.cpuMaxProcessorStatePercent ?? 99)}%，睿频已被 Windows 拦截；点选「智能平衡 / 积极满血」将自动恢复为 100%</span>`
+                    : `<span class="cw-row-sub">掌机游玩建议关闭睿频，降低发热并将功耗预算优先分配给 ${esc(shortGpu)} 核显</span>`}
                 </div>
                 ${renderSegmented("data-cpu-boost", [
                   { value: "off", label: "关闭睿频" },
@@ -5021,7 +5068,7 @@
                 <span class="cw-row-sub">本地安全管道硬件守护进程，免 UAC 弹窗执行 8–120W 功耗调节、温控曲线与 ETW 帧率采样</span>
               </div>
               <div class="comp-actions">
-                <button id="btnInstallHwSvc" class="btn btn-sm ${hw.serviceRunning ? "" : "btn-primary"}" data-focusable="true">${hw.serviceRunning ? "检查 / 重连" : "一键启用"}</button>
+                <button id="btnInstallHwSvc" class="btn btn-sm ${(!hw.serviceRunning || (hw.daemonVersion || 0) < (hw.expectedDaemonVersion || 8)) ? "btn-primary" : ""}" data-focusable="true">${!hw.serviceRunning ? "一键启用" : ((hw.daemonVersion || 0) < (hw.expectedDaemonVersion || 8) ? `热升级 v${hw.expectedDaemonVersion || 8}` : "检查 / 重连")}</button>
               </div>
             </div>
           </div>
@@ -5248,7 +5295,7 @@
           <div class="hh-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="hh-card-title">系统诊断与本地目录</span>
-              <span class="hh-card-badge ${getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 硬件直控" : "通用掌机模式"))}</span>
+              <span class="hh-card-badge ${getHwProfile().experienceModeKey === "full" || getHwProfile().isGpdWin5 !== false ? "live" : ""}">${esc(getDisplayModel())} · ${esc(getHwProfile().compatModeLabel || (getHwProfile().isGpdWin5 !== false ? "GPD Win 5 硬件直控" : "通用掌机模式"))}</span>
             </div>
             <button id="btnCopyFullDiag" class="btn btn-sm btn-primary" data-focusable="true">一键复制完整诊断信息</button>
           </div>
@@ -5542,9 +5589,9 @@
           <!-- Unified Per-Game Hardware Performance Profile Card -->
           ${active && gamePerf ? `
             <div class="hh-card" style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
                 <span class="hh-card-title">${hp.shouldManageTdpAndFan !== false ? "游戏专属功耗、刷新率与陀螺仪" : (isDesktopCompanionMode() ? "游戏专属刷新率" : "游戏专属刷新率与陀螺仪")}</span>
-                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;flex-shrink:0;">
                   ${hp.shouldManageTdpAndFan !== false ? `
                     <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="vn" data-focusable="true">10W 省电</button>
                     <button class="pill-btn small" style="white-space:nowrap;" data-quick-game-scene="act" data-focusable="true">25W 动作</button>
@@ -5556,7 +5603,7 @@
               <div class="game-perf-tune-stack">
                 <div class="game-perf-cell">
                   <span>${hp.shouldManageTdpAndFan !== false ? "功耗与刷新率" : "专属刷新率"}</span>
-                  <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                  <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;max-width:100%;min-width:0;">
                     ${hp.shouldManageTdpAndFan !== false ? `
                       <div class="bento-inline-stepper">
                         <button id="btnGamePerfTdpDec" class="step-btn" data-focusable="true">−</button>
@@ -8331,7 +8378,14 @@
       pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`);
     }
     document.querySelectorAll("[data-tdp-watt]").forEach((btn) => {
-      btn.classList.toggle("active", Number(btn.dataset.tdpWatt) === w);
+      const isMatch = Number(btn.dataset.tdpWatt) === w;
+      btn.classList.toggle("active", isMatch);
+      if (!isMatch && document.activeElement === btn) {
+        btn.blur();
+      }
+      if (!isMatch && state.lastInputModality !== "gamepad") {
+        btn.classList.remove("gp-focused");
+      }
     });
   }
 
@@ -10285,11 +10339,27 @@
       rpc("showConsole", { tab: "controls", subtab: "components" });
     });
     document.querySelectorAll("[data-fps-limit]").forEach((el) => {
-      el.addEventListener("click", () => {
+      el.addEventListener("click", async () => {
+        const lim = parseInt(el.dataset.fpsLimit, 10) || 0;
         state.selectedPresetId = "custom";
         state._userModifiedConfig = true;
-        state.config.framerateLimit = parseInt(el.dataset.fpsLimit, 10) || 0;
+        state.config.framerateLimit = lim;
         render();
+
+        const active = getActiveGame();
+        if (active && active.isInjected) {
+          try {
+            const res = await rpc("applyOptiFramerateLimit", { gameId: active.id, limit: lim });
+            showToast(res?.message || (lim > 0 ? `已写入 OptiScaler.ini 锁帧 ${lim} FPS` : "已关闭超分锁帧"), res?.ok ? "success" : "warn");
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        } else {
+          showToast(
+            lim > 0 ? `已预设超分锁帧 ${lim} FPS，点击「一键注入」写入游戏后生效` : "已关闭超分锁帧（不限帧）",
+            "info"
+          );
+        }
       });
     });
     document.querySelectorAll("[data-opti-fps-custom]").forEach((el) => {
@@ -11036,6 +11106,7 @@
 
   function applySpatialFocus(shouldScroll = false) {
     document.querySelectorAll(".gp-focused").forEach((el) => el.classList.remove("gp-focused"));
+    if (state.lastInputModality !== "gamepad") return;
     const items = getFocusableItems();
     if (!items.length) return;
     if (state.focusIndex >= items.length) state.focusIndex = 0;
@@ -11398,7 +11469,7 @@
       : (Number(state.config.framerateLimit) || 0);
     let val = curRaw >= 15 && curRaw <= 500 ? curRaw : (mon.vrrCap || mon.activeHz || 120);
 
-    const applyCap = (targetLimit) => {
+    const applyCap = async (targetLimit) => {
       const lim = targetLimit <= 0 ? 0 : Math.min(500, Math.max(15, Math.round(targetLimit)));
       state.selectedPresetId = "custom";
       state._userModifiedConfig = true;
@@ -11409,10 +11480,23 @@
       }
       modal.classList.add("hidden");
       render();
+      if (!isDmfg) {
+        const active = getActiveGame();
+        if (active && active.isInjected) {
+          try {
+            const res = await rpc("applyOptiFramerateLimit", { gameId: active.id, limit: lim });
+            showToast(res?.message || (lim > 0 ? `已写入 OptiScaler.ini 锁帧 ${lim} FPS` : "已关闭超分锁帧"), res?.ok ? "success" : "warn");
+            return;
+          } catch (err) {
+            showToast(err.message, "error");
+            return;
+          }
+        }
+      }
       showToast(
         isDmfg
           ? (lim > 0 ? `已设置 DMFG 目标帧率：${lim} FPS（记得点击「一键注入」生效）` : "已恢复 DMFG 自动贴合屏幕刷新率")
-          : (lim > 0 ? `已设置游戏平滑限帧：${lim} FPS（记得点击「一键注入」生效）` : "已关闭游戏内平滑限帧（不限帧）"),
+          : (lim > 0 ? `已设置游戏平滑限帧：${lim} FPS（点击「一键注入」写入游戏后生效）` : "已关闭游戏内平滑限帧（不限帧）"),
         "success"
       );
     };
@@ -12240,6 +12324,7 @@
 
   window.addEventListener("pointerdown", (e) => {
     state.lastInputModality = "pointer";
+    document.querySelectorAll(".gp-focused").forEach((el) => el.classList.remove("gp-focused"));
     const t = e.target;
     if (t && t.tagName === "INPUT" && t.type === "range") {
       state.isDraggingRange = true;
@@ -12258,6 +12343,7 @@
 
   window.addEventListener("wheel", () => {
     state.lastInputModality = "pointer";
+    document.querySelectorAll(".gp-focused").forEach((el) => el.classList.remove("gp-focused"));
   }, { passive: true, capture: true });
 
   document.addEventListener("click", (e) => {

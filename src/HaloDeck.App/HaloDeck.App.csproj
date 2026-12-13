@@ -12,11 +12,15 @@
     <RootNamespace>HaloDeck.App</RootNamespace>
     <Product>HaloDeck</Product>
     <Company>HaloDeck</Company>
-    <Version>0.7.0</Version>
+    <Version>0.7.1</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <StartupObject>HaloDeck.App.Program</StartupObject>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HaloDeck.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Assets\app.ico" />

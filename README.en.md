@@ -78,7 +78,7 @@ HaloDeck unifies **native GPD Win 5 open TDP / dual-fan EC curves / zero-ghost b
 
 HaloDeck dynamically detects your handheld model and AMD GPU (e.g. `GPD WIN 5 · 8060S`, `GPD WIN MAX 3 · 8060S`, `ROG ALLY · 780M`), gracefully hides GPD-exclusive hardware controls on other devices, and lets you **Learn any physical QAM shortcut key** on your handheld.
 
-| Feature | GPD Win 5 (Strix Halo 8060S) | GPD Win Max 3 / Win 4 / Win Mini | ROG Ally / Ally X / Legion Go / Ayaneo / OneXPlayer |
+| Feature | GPD Win 5 / Win Max 3 (Strix Halo) | GPD Win 4 / Win Mini / Win Max 2 | ROG Ally / Ally X / Legion Go / Ayaneo / OneXPlayer |
 | :--- | :---: | :---: | :---: |
 | **Open TDP (`PawnIO` SMU) & Steady Eco** | Full (`8W–120W`) | Full | Full (auto-matched to APU) |
 | **Zero-Hook ETW HUD & Display (`DRR / VRR`)** | Full | Full | Full |

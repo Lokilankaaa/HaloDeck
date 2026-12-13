@@ -769,10 +769,23 @@ public static class PresetCatalog
             }
         }
 
-        ini.Set("Framerate", "FramerateLimit",
-            config.FramerateLimit > 0
-                ? config.FramerateLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : "auto");
+        if (config.FramerateLimit > 0)
+        {
+            ini.Set("Framerate", "FramerateLimit",
+                config.FramerateLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // OptiScaler's [Framerate] FramerateLimit relies on the Reflex / Low-Latency pipeline (XeLL / AntiLag 2 / Fakenvapi).
+            // Setting ForceReflex=2 ensures the limiter actively engages even when the game has no in-game Reflex toggle enabled.
+            ini.Set("fakenvapi", "ForceReflex", "2");
+            if (config.EnableFakenvapi)
+            {
+                ini.Set("fakenvapi", "UseFakenvapi", "true");
+            }
+        }
+        else
+        {
+            ini.Set("Framerate", "FramerateLimit", "auto");
+            ini.Set("fakenvapi", "ForceReflex", "auto");
+        }
 
         ini.Set("Menu", "ShortcutKey", string.IsNullOrWhiteSpace(config.ShortcutKeyHex) ? "0x2D" : config.ShortcutKeyHex);
 
@@ -970,9 +983,9 @@ public static class PresetCatalog
         }
 
         var fpsStr = ini.Get("Framerate", "FramerateLimit")?.Trim();
-        if (int.TryParse(fpsStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var fps) && fps >= 0)
+        if (double.TryParse(fpsStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var fpsFloat) && fpsFloat >= 0)
         {
-            cfg.FramerateLimit = fps;
+            cfg.FramerateLimit = (int)Math.Round(fpsFloat);
         }
         else if (string.Equals(fpsStr, "auto", StringComparison.OrdinalIgnoreCase))
         {

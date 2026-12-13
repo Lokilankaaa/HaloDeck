@@ -667,6 +667,38 @@ public sealed class HaloDeckV070BreakoutTests
         Assert.Equal("DLSS", mergedAw2.SupportedInputs);
     }
 
+    [Fact]
+    public void Issue10Fixes_LiveFanCurveDom_PointerFocusGuard_AndResponsiveResizableWindow_AreWired()
+    {
+        string? repoRoot = FindRepoRootWithWebUi();
+        Assert.NotNull(repoRoot);
+
+        string appJs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "app.js"));
+        string stylesCss = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "WebUI", "styles.css"));
+        string mainWinCs = File.ReadAllText(Path.Combine(repoRoot!, "src", "HaloDeck.App", "MainWindow.xaml.cs"));
+
+        // 1. Live fan curve badge + SVG dot updated inside patchLiveTelemetryDom
+        Assert.Contains("data-fan-curve-live-badge", appJs, StringComparison.Ordinal);
+        Assert.Contains("data-fan-curve-live-dot", appJs, StringComparison.Ordinal);
+        Assert.Contains("computeFanCurveSvgCoord(", appJs, StringComparison.Ordinal);
+
+        // 2. Spatial focus ring never lingers during pointer/slider interaction
+        Assert.Contains("if (state.lastInputModality !== \"gamepad\") return;", appJs, StringComparison.Ordinal);
+        Assert.Contains("if (!isMatch && document.activeElement === btn)", appJs, StringComparison.Ordinal);
+
+        // 3. Bento layout uses minmax(0, ...), natural content sizing (no 4K stretch or narrow clip), and responsive breakpoints
+        Assert.Contains("grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);", stylesCss, StringComparison.Ordinal);
+        Assert.Contains(".bento-av-card .seg-group,", stylesCss, StringComparison.Ordinal);
+        Assert.Contains("@media (max-width: 1080px)", stylesCss, StringComparison.Ordinal);
+        Assert.DoesNotContain("flex: 1.18;", stylesCss, StringComparison.Ordinal);
+        Assert.DoesNotContain("flex: 0.82;", stylesCss, StringComparison.Ordinal);
+
+        // 4. MainWindow exposes WPF WindowChrome resize border around WebView2 & handles DisplaySettingsChanged
+        Assert.Contains("SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;", mainWinCs, StringComparison.Ordinal);
+        Assert.Contains("ClampWindowToWorkArea()", mainWinCs, StringComparison.Ordinal);
+        Assert.Contains("ConsoleWebView.Margin = _isFullscreen ? new Thickness(0) : new Thickness(4);", mainWinCs, StringComparison.Ordinal);
+    }
+
     private static string? FindRepoRootWithWebUi()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

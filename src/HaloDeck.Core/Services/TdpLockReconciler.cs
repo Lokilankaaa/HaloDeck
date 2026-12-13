@@ -135,6 +135,7 @@ public sealed class TdpLockReconciler
 
     public static readonly TimeSpan PostApplyGracePeriod = TimeSpan.FromSeconds(3);
     public static readonly TimeSpan DriftReapplyCooldown = TimeSpan.FromSeconds(12);
+    public static readonly TimeSpan OvershootDriftReapplyCooldown = TimeSpan.FromSeconds(4);
     public const double StapmDriftToleranceWatts = 2.0;
     public const double PptDriftToleranceWatts = 3.0;
     public const double ClampMatchToleranceWatts = 1.5;
@@ -273,7 +274,20 @@ public sealed class TdpLockReconciler
                 return new TdpReconcileDecision(false, TdpReapplyReason.None, string.Empty);
             }
 
-            if (_awaitingPostDriftVerification)
+            // A true BIOS/EC hardware ceiling clamp can ONLY hold hardware limits LOWER than target
+            // (e.g. target 100W clamped down to 85W). If hardware exceeds target (e.g. target 35W pushed
+            // up to 45W by AMD PMF / Windows PPM / CPU Boost), NEVER suppress enforcement!
+            bool anyOvershoot =
+                (hwStapmWatts.HasValue && (hwStapmWatts.Value - target.StapmWatts) >= StapmDriftToleranceWatts) ||
+                (hwSlowWatts.HasValue && (hwSlowWatts.Value - target.SlowWatts) >= PptDriftToleranceWatts) ||
+                (hwFastWatts.HasValue && (hwFastWatts.Value - target.FastWatts) >= PptDriftToleranceWatts);
+
+            if (anyOvershoot)
+            {
+                _awaitingPostDriftVerification = false;
+                ClearClampSuppressionLocked();
+            }
+            else if (_awaitingPostDriftVerification)
             {
                 _awaitingPostDriftVerification = false;
                 if (AllDriftedChannelsMatch(
@@ -289,7 +303,7 @@ public sealed class TdpLockReconciler
                 }
             }
 
-            if (_suppressedClampTarget == target)
+            if (!anyOvershoot && _suppressedClampTarget == target)
             {
                 if (AllDriftedChannelsMatch(
                         stapmDrifted, slowDrifted, fastDrifted,
@@ -302,8 +316,9 @@ public sealed class TdpLockReconciler
                 ClearClampSuppressionLocked();
             }
 
+            TimeSpan effectiveCooldown = anyOvershoot ? OvershootDriftReapplyCooldown : DriftReapplyCooldown;
             if (_lastDriftReapplyUtc != DateTime.MinValue &&
-                (nowUtc - _lastDriftReapplyUtc) < DriftReapplyCooldown)
+                (nowUtc - _lastDriftReapplyUtc) < effectiveCooldown)
             {
                 return new TdpReconcileDecision(false, TdpReapplyReason.None, "drift_cooldown");
             }

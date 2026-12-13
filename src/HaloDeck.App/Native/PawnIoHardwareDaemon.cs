@@ -16,6 +16,7 @@ namespace HaloDeck.App.Native;
 public sealed class HardwareDaemonStatus
 {
     public int DaemonVersion { get; set; }
+    public int ExpectedDaemonVersion { get; set; } = PawnIoHardwareDaemon.CurrentDaemonVersion;
     public bool ServiceInstalled { get; set; }
     public bool ServiceRunning { get; set; }
     public bool PawnIoInstalled { get; set; }
@@ -50,7 +51,7 @@ public sealed class HardwareDaemonStatus
 /// </summary>
 public sealed class PawnIoHardwareDaemon : ServiceBase
 {
-    public const int CurrentDaemonVersion = 7;
+    public const int CurrentDaemonVersion = 8;
     public const string WindowsServiceName = "HaloDeckHardwareSvc";
     public const string PipeName = "HaloDeck.Hardware.v1";
 
@@ -82,7 +83,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
     private bool _smuReady;
     private bool _ecReady;
     private string _dmiBoard = string.Empty;
+    private string _dmiManufacturer = string.Empty;
+    private string _dmiProduct = string.Empty;
+    private string _dmiBaseboard = string.Empty;
     private string _lastError = string.Empty;
+    private string _ecConflictReason = string.Empty;
 
     private int _appliedTdpWatts = 40;
     private int _appliedSlowWatts = 45;
@@ -98,9 +103,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
     private int _pmResolveFailures;
     private DateTime _lastPmReadUtc = DateTime.MinValue;
     private DateTime _lastGpdSvcCheckUtc = DateTime.MinValue;
+    private DateTime _lastMaxToolSvcCheckUtc = DateTime.MinValue;
     private DateTime _lastPawnIoInitAttemptUtc = DateTime.MinValue;
     private bool _cachedGpdSvcExists;
     private bool _cachedGpdSvcRunning;
+    private bool _cachedMaxToolSvcRunning;
     private readonly ulong[] _pmTableBuf = new ulong[1024];
     private readonly TdpLockReconciler _tdpReconciler = new();
     private readonly FanSleepResumeController _fanController = new();
@@ -329,7 +336,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
     private void TryEnsurePawnIoReadyLocked()
     {
-        bool needEc = IsSupportedGpdEcBoard(_dmiBoard) && (!_ecReady || _ecHandle == 0);
+        bool needEc = IsCurrentBoardEcSupportedLocked() && (!_ecReady || _ecHandle == 0);
         if (_smuReady && _smuHandle != 0 && !needEc)
         {
             return;
@@ -348,7 +355,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         _lastPawnIoInitAttemptUtc = DateTime.UtcNow;
         if (string.IsNullOrEmpty(_dmiBoard))
         {
-            _dmiBoard = ReadDmiBoardLabel();
+            var (mfg, prod, board, _, _) = ReadDmiBiosDetails();
+            _dmiManufacturer = mfg;
+            _dmiProduct = prod;
+            _dmiBaseboard = board;
+            _dmiBoard = $"{mfg} {board} {prod}".Trim();
         }
 
         _pawnIoInstalled = File.Exists(PawnIoDllPath);
@@ -423,47 +434,56 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             }
         }
 
-        // Only unlock SuperIO / EC writes on confirmed GPD handheld boards (G1618-05 Win5 / G1622-01 Win4/Mini)
-        if ((!_ecReady || _ecHandle == 0) && IsSupportedGpdEcBoard(_dmiBoard))
+        // Verified GPD boards sharing the Slot-1 mirrored PWM protocol: G1618-05 (Win 5), G1622-01 (Duo), G1638-01 (Win Max 3).
+        // Check MaxToolHardwareSvc ONLY on the EC channel so RyzenSMU telemetry/TDP remain available in coexistence setups.
+        if ((!_ecReady || _ecHandle == 0) && IsCurrentBoardEcSupportedLocked())
         {
-            string lpcPath = Path.Combine(modDir, "LpcIO.bin");
-            if (File.Exists(lpcPath))
+            if (IsCurrentBoardWinMax3Locked() && CheckMaxToolServiceRunning(forceRefresh: true))
             {
-                try
+                _ecConflictReason = "检测到 MaxToolHardwareSvc 正在运行，已安全让出 EC 风扇控制通道（SMU 温度/监控保持可用）；如需 HaloDeck 接管风扇，请先退出 MaxTool 并停止其硬件服务。";
+            }
+            else
+            {
+                _ecConflictReason = string.Empty;
+                string lpcPath = Path.Combine(modDir, "LpcIO.bin");
+                if (File.Exists(lpcPath))
                 {
-                    byte[] lpcBlob = File.ReadAllBytes(lpcPath);
-                    int hr = _pawnOpen(out _ecHandle);
-                    if (hr >= 0 && _ecHandle != 0)
+                    try
                     {
-                        hr = _pawnLoad(_ecHandle, lpcBlob, (nuint)lpcBlob.Length);
-                        if (hr >= 0)
+                        byte[] lpcBlob = File.ReadAllBytes(lpcPath);
+                        int hr = _pawnOpen(out _ecHandle);
+                        if (hr >= 0 && _ecHandle != 0)
                         {
-                            WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
+                            hr = _pawnLoad(_ecHandle, lpcBlob, (nuint)lpcBlob.Length);
+                            if (hr >= 0)
                             {
-                                var inBuf = new ulong[] { 1 }; // Slot 1 -> 0x4E/0x4F
-                                var outBuf = Array.Empty<ulong>();
-                                int rc = _pawnExecute(_ecHandle, "ioctl_select_slot", inBuf, 1, outBuf, 0, out _);
-                                if (rc >= 0)
+                                WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
                                 {
-                                    _ecReady = true;
-                                    _lastFanRpm = ReadFanRpmInternal();
-                                }
-                            });
+                                    var inBuf = new ulong[] { 1 }; // Slot 1 -> 0x4E/0x4F
+                                    var outBuf = Array.Empty<ulong>();
+                                    int rc = _pawnExecute(_ecHandle, "ioctl_select_slot", inBuf, 1, outBuf, 0, out _);
+                                    if (rc >= 0)
+                                    {
+                                        _ecReady = true;
+                                        _lastFanRpm = ReadFanRpmInternal();
+                                    }
+                                });
+                            }
+                            else
+                            {
+                                _pawnClose(_ecHandle);
+                                _ecHandle = 0;
+                            }
                         }
-                        else
+                        else if (string.IsNullOrEmpty(_lastError))
                         {
-                            _pawnClose(_ecHandle);
-                            _ecHandle = 0;
+                            _lastError = FormatPawnIoOpenError("EC", hr);
                         }
                     }
-                    else if (string.IsNullOrEmpty(_lastError))
+                    catch (Exception ex)
                     {
-                        _lastError = FormatPawnIoOpenError("EC", hr);
+                        _lastError = string.IsNullOrEmpty(_lastError) ? $"LpcIO 初始化异常: {ex.Message}" : _lastError;
                     }
-                }
-                catch (Exception ex)
-                {
-                    _lastError = string.IsNullOrEmpty(_lastError) ? $"LpcIO 初始化异常: {ex.Message}" : _lastError;
                 }
             }
         }
@@ -498,12 +518,61 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         }
     }
 
+    private static bool IsWinMax3Label(string dmi)
+    {
+        var parts = dmi.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 3 && GpdBoardHardwareCatalog.IsWinMax3(parts[0], parts[1], parts[2]);
+    }
+
     internal static bool IsSupportedGpdEcBoard(string dmi)
     {
         if (string.IsNullOrWhiteSpace(dmi)) return false;
+        if (IsWinMax3Label(dmi)) return true;
         return dmi.Contains("GPD", StringComparison.OrdinalIgnoreCase) &&
                (dmi.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
                 dmi.Contains("G1622-01", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool IsSupportedGpdEcBoard(string? manufacturer, string? baseboardProduct, string? productName)
+    {
+        if (GpdBoardHardwareCatalog.IsWinMax3(manufacturer, baseboardProduct, productName))
+        {
+            return true;
+        }
+        string combined = $"{manufacturer} {baseboardProduct} {productName}".Trim();
+        return combined.Contains("GPD", StringComparison.OrdinalIgnoreCase) &&
+               (combined.Contains("G1618-05", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("G1622-01", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private bool IsCurrentBoardWinMax3Locked()
+    {
+        if (!string.IsNullOrEmpty(_dmiManufacturer) || !string.IsNullOrEmpty(_dmiBaseboard) || !string.IsNullOrEmpty(_dmiProduct))
+        {
+            return GpdBoardHardwareCatalog.IsWinMax3(_dmiManufacturer, _dmiBaseboard, _dmiProduct);
+        }
+        return IsWinMax3Label(_dmiBoard);
+    }
+
+    private bool IsCurrentBoardEcSupportedLocked()
+    {
+        if (!string.IsNullOrEmpty(_dmiManufacturer) || !string.IsNullOrEmpty(_dmiBaseboard) || !string.IsNullOrEmpty(_dmiProduct))
+        {
+            return IsSupportedGpdEcBoard(_dmiManufacturer, _dmiBaseboard, _dmiProduct);
+        }
+        return IsSupportedGpdEcBoard(_dmiBoard);
+    }
+
+    private bool CheckMaxToolServiceRunning(bool forceRefresh)
+    {
+        DateTime nowUtc = DateTime.UtcNow;
+        if (!forceRefresh && (nowUtc - _lastMaxToolSvcCheckUtc) < TimeSpan.FromSeconds(12))
+        {
+            return _cachedMaxToolSvcRunning;
+        }
+        _cachedMaxToolSvcRunning = ProbeWindowsServiceState("MaxToolHardwareSvc").Running;
+        _lastMaxToolSvcCheckUtc = nowUtc;
+        return _cachedMaxToolSvcRunning;
     }
 
     private async Task PipeServerLoopAsync(CancellationToken ct)
@@ -575,10 +644,33 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 }
                 lastLoopUtc = nowUtc;
 
+                // Check MaxToolHardwareSvc outside _hwLock (throttled every 12s) so we never block hardware calls or spam SCM.
+                bool maxToolConflict = false;
+                if (_ecReady)
+                {
+                    bool isWinMax3;
+                    lock (_hwLock)
+                    {
+                        isWinMax3 = IsCurrentBoardWinMax3Locked();
+                    }
+                    if (isWinMax3)
+                    {
+                        maxToolConflict = CheckMaxToolServiceRunning(forceRefresh: false);
+                    }
+                }
+
                 lock (_hwLock)
                 {
                     if (_fanController.IsSuspended)
                     {
+                        continue;
+                    }
+
+                    if (_ecReady && maxToolConflict)
+                    {
+                        // Drop our EC handle cleanly without writing EC or disrupting RyzenSMU telemetry.
+                        _ecConflictReason = "检测到 MaxToolHardwareSvc 已启动，已安全释放 EC 风扇通道避免双控冲突（SMU 监控保持可用）。";
+                        CloseEcHandleLocked();
                         continue;
                     }
 
@@ -799,9 +891,11 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     if (!_ecReady || _ecHandle == 0)
                     {
                         string boardNote = string.IsNullOrWhiteSpace(_dmiBoard) ? "未知主板" : _dmiBoard;
-                        string ecMsg = IsSupportedGpdEcBoard(_dmiBoard)
-                            ? "EC 风扇通道尚未就绪，请检查 PawnIO 驱动后重试"
-                            : $"EC 风扇直控暂仅支持已验证主板 (G1618-05 / G1622-01)；当前设备 [{boardNote}] 已安全锁定 BIOS 自动温控（SMU 功耗/OSD/超分功能可正常使用）";
+                        string ecMsg = IsCurrentBoardEcSupportedLocked()
+                            ? (!string.IsNullOrWhiteSpace(_ecConflictReason)
+                                ? _ecConflictReason
+                                : (!string.IsNullOrWhiteSpace(_lastError) ? _lastError : "EC 风扇通道尚未就绪，请检查 PawnIO 驱动后重试"))
+                            : $"EC 风扇直控暂仅支持已验证主板 (G1618-05 / G1622-01 / G1638-01)；当前设备 [{boardNote}] 已安全锁定 BIOS 自动温控（SMU 功耗/OSD/超分功能可正常使用）";
                         return new { ok = false, error = ecMsg, status = BuildStatusSnapshotLocked(fpsSample.Fps, fpsSample.FrameTimeMs, fpsSample.SourcePid) };
                     }
 
@@ -878,6 +972,21 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 }
             }
 
+            case "set_rtss_global_limit":
+            {
+                int rawLimit = root.TryGetProperty("limit", out var lp) && lp.ValueKind == JsonValueKind.Number
+                    ? lp.GetInt32()
+                    : 0;
+                int clamped = rawLimit <= 0 ? 0 : Math.Clamp(rawLimit, 15, 500);
+                bool okWrite = TryWriteRtssGlobalProfileAsService(clamped, out string writeErr);
+                return new
+                {
+                    ok = okWrite,
+                    error = writeErr,
+                    limit = clamped
+                };
+            }
+
             default:
                 return new { ok = false, error = $"Unknown op: {op}" };
         }
@@ -919,7 +1028,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             CurrentFps = currentFps,
             FrameTimeMs = frameTimeMs,
             FpsPid = fpsPid,
-            LastError = _lastError
+            LastError = !string.IsNullOrWhiteSpace(_lastError) ? _lastError : _ecConflictReason
         };
     }
 
@@ -941,12 +1050,19 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
         WithNamedMutex(@"Global\Access_PCI", () =>
         {
-            bool okStapm = SendMp1MailboxCommand(0x14, stapmMw, out int rspCode);
-            bool okFast = SendMp1MailboxCommand(0x15, fastMw, out _);
-            bool okSlow = SendMp1MailboxCommand(0x16, slowMw, out _);
+            bool okStapm = SendMp1MailboxCommandWithRetry(0x14, stapmMw, out int rspCode);
+            bool okFast = SendMp1MailboxCommandWithRetry(0x15, fastMw, out int fastRsp);
+            bool okSlow = SendMp1MailboxCommandWithRetry(0x16, slowMw, out int slowRsp);
 
             if (okStapm)
             {
+                if (!okFast || !okSlow)
+                {
+                    // Retry Fast/Slow PPT once after brief settle so CPU boost never bursts past target TDP
+                    Thread.Sleep(20);
+                    if (!okFast) okFast = SendMp1MailboxCommandWithRetry(0x15, fastMw, out fastRsp);
+                    if (!okSlow) okSlow = SendMp1MailboxCommandWithRetry(0x16, slowMw, out slowRsp);
+                }
                 success = true;
                 return;
             }
@@ -961,7 +1077,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 return;
             }
 
-            localErr = $"SMU TDP 写入失败 (MP1 rsp={rspCode}, PSMU hr=0x{hr:X8})";
+            localErr = $"SMU TDP 写入失败 (MP1 rsp={rspCode}, fast={fastRsp}, slow={slowRsp}, PSMU hr=0x{hr:X8})";
         });
 
         if (!success && allowReinitRetry)
@@ -984,6 +1100,10 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _hwFastLimitWatts = fastWatts;
             _lastPmReadUtc = DateTime.MinValue;
             _lastError = string.Empty;
+
+            // Force a real hardware PM-table readback after a brief settle so BIOS clamps or PMF overrides surface immediately
+            Thread.Sleep(110);
+            TryRefreshPmTableLocked(force: true);
         }
         else
         {
@@ -991,6 +1111,81 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _lastError = localErr;
         }
         return success;
+    }
+
+    private bool SendMp1MailboxCommandWithRetry(uint msgId, uint arg0, out int responseCode)
+    {
+        if (SendMp1MailboxCommand(msgId, arg0, out responseCode))
+        {
+            return true;
+        }
+        Thread.Sleep(15);
+        return SendMp1MailboxCommand(msgId, arg0, out responseCode);
+    }
+
+    private static bool TryWriteRtssGlobalProfileAsService(int limitFps, out string error)
+    {
+        error = string.Empty;
+        try
+        {
+            string? rtssDir = ResolveTrustedRtssDirectory();
+            if (string.IsNullOrWhiteSpace(rtssDir))
+            {
+                error = "硬件服务未定位到已安装的 RTSS 目录。";
+                return false;
+            }
+
+            string profilesDir = Path.Combine(rtssDir, "Profiles");
+            Directory.CreateDirectory(profilesDir);
+            string globalPath = Path.Combine(profilesDir, "Global");
+
+            string existing = File.Exists(globalPath) ? File.ReadAllText(globalPath) : string.Empty;
+            string updated = RtssProfileIniPatcher.ApplyGlobalFramerateLimit(existing, limitFps);
+
+            string tmpPath = globalPath + ".hd.tmp";
+            File.WriteAllText(tmpPath, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tmpPath, globalPath, overwrite: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"硬件服务写入 RTSS Profiles\\Global 失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static string? ResolveTrustedRtssDirectory()
+    {
+        try
+        {
+            using var key32 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Unwinder\RTSS");
+            string? regDir = key32?.GetValue("InstallDir") as string;
+            if (!string.IsNullOrWhiteSpace(regDir) && File.Exists(Path.Combine(regDir.Trim('"'), "RTSS.exe")))
+            {
+                return regDir.Trim('"');
+            }
+            using var key64 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Unwinder\RTSS");
+            string? regDir64 = key64?.GetValue("InstallDir") as string;
+            if (!string.IsNullOrWhiteSpace(regDir64) && File.Exists(Path.Combine(regDir64.Trim('"'), "RTSS.exe")))
+            {
+                return regDir64.Trim('"');
+            }
+        }
+        catch { }
+
+        foreach (string dir in new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "RivaTuner Statistics Server"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RivaTuner Statistics Server")
+        })
+        {
+            if (File.Exists(Path.Combine(dir, "RTSS.exe")))
+            {
+                return dir;
+            }
+        }
+
+        return null;
     }
 
     private void ReinitializeSmuHandleLocked()
@@ -1027,7 +1222,8 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             return;
         }
 
-        if (!force && (DateTime.UtcNow - _lastPmReadUtc) < TimeSpan.FromSeconds(10))
+        TimeSpan refreshInterval = _tdpLockActive ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(10);
+        if (!force && (DateTime.UtcNow - _lastPmReadUtc) < refreshInterval)
         {
             return;
         }
@@ -1139,7 +1335,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         return hr >= 0;
     }
 
-    private void ReinitializeEcHandleLocked()
+    private void CloseEcHandleLocked()
     {
         if (_pawnClose is not null && _ecHandle != 0)
         {
@@ -1147,6 +1343,12 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
         }
         _ecHandle = 0;
         _ecReady = false;
+        _appliedFanPwm = 0;
+    }
+
+    private void ReinitializeEcHandleLocked()
+    {
+        CloseEcHandleLocked();
         InitializePawnIoLocked();
     }
 

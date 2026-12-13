@@ -32,7 +32,9 @@ public static class PowerRuntimeEstimator
         double previousSlowApuWatts = -1)
     {
         double batW = Math.Max(0, batteryPowerWatts ?? 0);
-        bool reverseDischargingOnAc = isAcOnline && hasBattery && isBatteryDischarging && batW > 0.35;
+        // Even if the EC reports 0 / unknown instantaneous DischargeRate while Discharging=true (or fuel-gauge
+        // trend confirms net drain on a weak USB-PD power bank), NEVER misclassify it as "charging" or "ac_sustained".
+        bool reverseDischargingOnAc = isAcOnline && hasBattery && isBatteryDischarging;
         bool batteryDischargingOffAc = !isAcOnline && hasBattery && (isBatteryDischarging || !isCharging) && batW > 0.35;
         bool activelyCharging = isAcOnline && hasBattery && !reverseDischargingOnAc && isCharging && batW > 0.35;
         double chargeWatts = activelyCharging ? Math.Round(batW, 1) : 0.0;
@@ -91,10 +93,10 @@ public static class PowerRuntimeEstimator
 
         if (isAcOnline && reverseDischargingOnAc)
         {
-            double disW = Math.Round(batW, 1);
-            double chargerInputW = Math.Round(Math.Max(0.0, systemDrawWatts - disW), 1);
-            double nextEma = SmoothDischargeEma(disW, previousEmaSystemDrawWatts);
-            int? standbyMinutes = ComputeRemainingMinutes(batteryRemainingWh, nextEma);
+            double disW = batW > 0.35 ? Math.Round(batW, 1) : 0.0;
+            double? chargerInputW = disW > 0.35 ? Math.Round(Math.Max(0.0, systemDrawWatts - disW), 1) : null;
+            double nextEma = disW > 0.35 ? SmoothDischargeEma(disW, previousEmaSystemDrawWatts) : previousEmaSystemDrawWatts;
+            int? standbyMinutes = nextEma > 0.35 ? ComputeRemainingMinutes(batteryRemainingWh, nextEma) : null;
 
             return new PowerRuntimeResult(
                 SystemDrawWatts: systemDrawWatts,

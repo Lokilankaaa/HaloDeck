@@ -3202,6 +3202,7 @@ body:not([data-theme="frost"]) .pill-badge.live {
   width: 100%;
   max-width: 1720px;
   margin: 0 auto;
+  padding-bottom: 6px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3223,16 +3224,17 @@ body:not([data-theme="frost"]) .pill-badge.live {
 }
 
 .bento-balanced-grid {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1.05fr 1fr;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  align-items: start;
   gap: 12px;
 }
 
 .bento-col-left,
 .bento-col-right {
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -3240,13 +3242,13 @@ body:not([data-theme="frost"]) .pill-badge.live {
 }
 
 .bento-power-card {
-  flex: 1.15;
+  flex: 0 0 auto;
   padding: 15px 18px !important;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 11px;
-  min-height: 0;
+  min-width: 0;
 }
 
 .bento-power-top {
@@ -3401,6 +3403,7 @@ body:not([data-theme="frost"]) .pill-badge.live {
 .bento-power-subbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 7px 11px;
   border-radius: var(--radius-inner);
@@ -3431,13 +3434,13 @@ body:not([data-theme="frost"]) .pill-badge.live {
 
 /* Dedicated Active Game Profile Card (Bottom Left) */
 .bento-game-card {
-  flex: 0.85;
+  flex: 0 0 auto;
   padding: 13px 16px !important;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
-  min-height: 0;
+  min-width: 0;
 }
 
 .bento-game-card-top {
@@ -3571,18 +3574,19 @@ body:not([data-theme="frost"]) .pill-badge.live {
 }
 
 .bento-modes-card {
-  flex: 1;
+  flex: 0 0 auto;
   padding: 6px 14px !important;
   display: flex;
   flex-direction: column;
   justify-content: space-around;
-  min-height: 0;
+  min-width: 0;
 }
 
 .bento-ctrl-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 4px 0;
 }
@@ -4066,10 +4070,17 @@ body:not([data-theme="frost"]) .pill-badge.live {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+  overflow: hidden;
   font-size: 11.5px;
   font-weight: 600;
-  white-space: nowrap;
+}
+
+.game-perf-cell .seg-group {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .style-studio-label {
@@ -5689,7 +5700,7 @@ body[data-theme="frost"] .diag-log-trigger {
 
 /* Tab 1 Bento Live Telemetry Strip & Balanced Proportions */
 .bento-power-card {
-  flex: 1.18;
+  flex: 0 0 auto;
   gap: 10px;
 }
 
@@ -5729,7 +5740,7 @@ body[data-theme="frost"] .diag-log-trigger {
 }
 
 .bento-game-card {
-  flex: 0.82;
+  flex: 0 0 auto;
 }
 
 /* Tab 2 Left Column Summary Card */
@@ -6809,11 +6820,11 @@ body[data-theme="frost"] .brand-ver-chip.has-update {
 }
 
 .bento-ql-list {
-  flex: 1;
+  flex: 0 0 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 6px;
 }
 
@@ -7477,10 +7488,13 @@ body[data-theme="frost"] .comp-missing-qam-names {
 .game-perf-cell.is-gyro .seg-group {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
 }
 
 .game-perf-cell.is-gyro .seg-group .seg-btn {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 52px;
+  padding: 3px 6px;
   text-align: center;
 }
 
@@ -9384,6 +9398,154 @@ body[data-tone="light"] .qam-del-custom-btn {
   gap: 8px;
   margin-top: 2px;
 }
+
+/* ---------------- Responsive Console Window Adaptation (Resolution / DPI Changes) ---------------- */
+body.mode-console .top-bar {
+  overflow: hidden;
+  min-width: 0;
+}
+
+body.mode-console .top-nav {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+body.mode-console .top-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.bento-av-card,
+.bento-toolbox-card {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.bento-av-card .seg-group,
+.bento-ctrl-row .seg-group {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.bento-av-card .seg-group .seg-btn {
+  flex: 1 1 auto;
+  min-width: 44px;
+}
+
+.bento-power-top {
+  flex-wrap: wrap;
+}
+
+.bento-live-metrics {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+@media (max-width: 1240px) {
+  body.mode-console .top-bar .bumper-cap {
+    display: none;
+  }
+
+  body.mode-console #controllerChip #controllerLabel {
+    display: none;
+  }
+
+  body.mode-console .tab-btn {
+    padding: 5px 7px;
+    font-size: 11px;
+  }
+
+  body.mode-console .gp-status-chip {
+    max-width: 154px;
+    padding: 4px 6px;
+  }
+}
+
+@media (max-width: 1080px) {
+  body.mode-console #topSysChip,
+  body.mode-console #controllerChip {
+    display: none;
+  }
+
+  .bento-balanced-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bento-sliders-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  body.mode-console #topApuChip,
+  body.mode-console .brand-sub,
+  body.mode-console .brand-ver-chip,
+  body.mode-console #btnThemeSwitch #topThemeLabel,
+  body.mode-console #btnOpenQam span {
+    display: none;
+  }
+
+  body.mode-console .main-view {
+    padding: 10px 10px;
+    overflow-y: auto;
+  }
+
+  .tune-layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+}
+
+@media (max-width: 960px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .settings-nav {
+    padding: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .settings-nav-list {
+    flex-direction: row;
+    gap: 6px;
+  }
+
+  .settings-nav-item {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .settings-nav-copy span,
+  .settings-nav-footer {
+    display: none;
+  }
+
+  .settings-nav-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .hh-card-head {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 780px) {
+  .bento-telemetry-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .settings-backkey-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
 
 
 

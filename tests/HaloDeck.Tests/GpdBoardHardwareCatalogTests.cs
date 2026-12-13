@@ -55,6 +55,21 @@ public sealed class GpdBoardHardwareCatalogTests
     }
 
     [Fact]
+    public void WinMax3_G1638_01_MatchesVerifiedReadWriteOnlyWithStrictThreeFieldDmi()
+    {
+        var spec = GpdBoardHardwareCatalog.Match("GPD", "G1638-01", "G1638-01", "Standard");
+        Assert.NotNull(spec);
+        Assert.Equal("gpd-g1638", spec!.ModelId);
+        Assert.Equal(GpdEcFamily.Win5DualFan, spec.EcFamily);
+        Assert.Equal(GpdEcControlLevel.VerifiedReadWrite, spec.ControlLevel);
+        Assert.False(spec.DualFan);
+        Assert.True(DeviceProfileDetector.IsSupportedGpdEcBoard("G1638-01"));
+        Assert.True(global::HaloDeck.App.Native.PawnIoHardwareDaemon.IsSupportedGpdEcBoard("GPD G1638-01 G1638-01"));
+        Assert.Null(GpdBoardHardwareCatalog.Match("GPD", "G1638-01", "G1638-02", "Standard"));
+        Assert.False(global::HaloDeck.App.Native.PawnIoHardwareDaemon.IsSupportedGpdEcBoard("Other G1638-01 G1638-01"));
+    }
+
+    [Fact]
     public void Match_ReturnsNullForNonGpdHandhelds()
     {
         Assert.Null(GpdBoardHardwareCatalog.Match("ASUSTeK COMPUTER INC.", "ROG Ally RC71L", "RC71L", "1.0"));

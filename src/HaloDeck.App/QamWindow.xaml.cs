@@ -368,7 +368,8 @@ public partial class QamWindow : Window
 
     public async Task HideAndRestoreGameFocusAsync(
         Func<bool>? isButtonHeldOverride = null,
-        bool forceShield = false)
+        bool forceShield = false,
+        nint preferredRestoreHwnd = 0)
     {
         if (!IsVisible || _isClosingShieldActive) return;
 
@@ -424,9 +425,12 @@ public partial class QamWindow : Window
         PositionOnRightEdge();
         _bridge.RestoreMutedGameControllerInput();
 
-        if (_previousForegroundHwnd != 0 && Win32Interop.IsWindow(_previousForegroundHwnd))
+        nint restoreHwnd = preferredRestoreHwnd != 0 && Win32Interop.IsWindow(preferredRestoreHwnd)
+            ? preferredRestoreHwnd
+            : _previousForegroundHwnd;
+        if (restoreHwnd != 0 && Win32Interop.IsWindow(restoreHwnd))
         {
-            Win32Interop.RestoreWindowFocusIfValid(_previousForegroundHwnd);
+            Win32Interop.RestoreWindowFocusIfValid(restoreHwnd);
         }
         ClosingShieldChanged?.Invoke();
     }

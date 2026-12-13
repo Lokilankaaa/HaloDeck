@@ -172,7 +172,9 @@ public partial class OverlayHudWindow : Window
             {
                 "charging" => $"整机 ≈{sys.SystemDrawWatts:F1}W · 正在充电 {sys.BatteryPercent}% (+{sys.BatteryPowerWatts ?? 0:F1}W)",
                 "ac_sustained" => $"整机 ≈{sys.SystemDrawWatts:F1}W · 插电持续供电 ({sys.BatteryPercent}%)",
-                "ac_discharging" => $"整机 ≈{sys.SystemDrawWatts:F1}W · 供电不足 补电-{sys.BatteryDischargeWatts:F1}W{(etaShort != "" ? $" ({etaShort})" : "")}",
+                "ac_discharging" => sys.BatteryDischargeWatts > 0.35
+                    ? $"整机 ≈{sys.SystemDrawWatts:F1}W · 供电不足 补电-{sys.BatteryDischargeWatts:F1}W{(etaShort != "" ? $" ({etaShort})" : "")}"
+                    : $"整机 ≈{sys.SystemDrawWatts:F1}W · 供电不足 正在掉电 ({sys.BatteryPercent}%)",
                 _ => $"{sys.BatteryPercent}% (-{sys.SystemDrawWatts:F1}W{(etaShort != "" ? $" · {etaShort}" : "")})"
             };
 
@@ -277,7 +279,9 @@ public partial class OverlayHudWindow : Window
                 {
                     "charging" => $"{bypassOrWatts} · 正在充电 {sys.BatteryPercent}% (+{sys.BatteryPowerWatts ?? 0:F1}W)",
                     "ac_sustained" => $"{bypassOrWatts} · 持续供电 ({sys.BatteryPercent}%)",
-                    "ac_discharging" => $"整机 ≈{sys.SystemDrawWatts:F1}W · 电池放电-{sys.BatteryDischargeWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)",
+                    "ac_discharging" => sys.BatteryDischargeWatts > 0.35
+                        ? $"整机 ≈{sys.SystemDrawWatts:F1}W · 电池放电-{sys.BatteryDischargeWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)"
+                        : $"整机 ≈{sys.SystemDrawWatts:F1}W · 供电不足 正在掉电 ({sys.BatteryPercent}%)",
                     _ => !sys.HasBattery
                         ? $"整机: ≈{sys.SystemDrawWatts:F1}W (AC 直连)"
                         : $"整机: {sys.SystemDrawWatts:F1}W · 续航约 {etaShort} ({sys.BatteryPercent}%)"

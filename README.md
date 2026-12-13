@@ -78,7 +78,7 @@ HaloDeck 将 **GPD Win 5 原生 SMU 功耗墙 / 双风扇 EC 控温 / 零冲突�
 
 HaloDeck 动态识别主板型号与 AMD 核显（例如 `GPD WIN 5 · 8060S`、`GPD WIN MAX 3 · 8060S`、`ROG ALLY · 780M`），并在非 Win 5 机型上优雅降级专有 EC/背键能力，同时支持 **一键学习机身侧栏实体快捷键**。
 
-| 能力模块 | GPD Win 5 (Strix Halo 8060S) | GPD Win Max 3 / Win 4 / Win Mini | ROG Ally / Ally X / Legion Go / Ayaneo / OneXPlayer |
+| 能力模块 | GPD Win 5 / Win Max 3 (Strix Halo) | GPD Win 4 / Win Mini / Win Max 2 | ROG Ally / Ally X / Legion Go / Ayaneo / OneXPlayer |
 | :--- | :---: | :---: | :---: |
 | **开放 TDP 调控 (`PawnIO` SMU) & 稳帧省电** | 完整支持 (`8W–120W`) | 完整支持 | 完整支持（按机型 APU 自动匹配） |
 | **无钩子 ETW 性能浮窗 & 刷新率 (`DRR / VRR`)** | 完整支持 | 完整支持 | 完整支持 |

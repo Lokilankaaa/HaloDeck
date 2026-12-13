@@ -5,14 +5,16 @@
     "zh-CN": {
       title: "小黄鸭侧栏快控",
       sub: "Lossless Scaling · LSFG 补帧与超分快捷控制台",
-      stRunning: "已安装 · 运行中",
+      stScaling: "⚡ 补帧运行中",
+      stRunning: "已安装 · 待命",
       stStopped: "已安装 · 未启动",
       stMissing: "未检测到小黄鸭",
       missingGuide: "未在 Steam 库中找到 Lossless Scaling（AppID 993090）。请先安装并运行一次以生成 Settings.xml。",
       btnRecheck: "重新检测",
       toastRecheckFound: "已检测到 Lossless Scaling",
       toastRecheckMissing: "仍未检测到小黄鸭，请确认已安装",
-      btnTrigger: "⚡ 一键触发补帧",
+      btnTrigger: "⚡ 开启补帧",
+      btnStopScale: "⏹ 关闭补帧",
       btnLaunch: "启动小黄鸭",
       btnRestart: "重载小黄鸭",
       lblScope: "配置作用域",
@@ -36,24 +38,32 @@
       off: "关",
       btnApplyReload: "应用并重载生效",
       btnSaveOnly: "仅保存",
-      toastTriggered: "已发送补帧快捷键：",
+      toastTriggered: "已切回游戏并开启补帧：",
+      toastStopped: "已关闭小黄鸭补帧",
+      toastAlreadyStopped: "当前未开启补帧",
+      toastAutoLaunching: "小黄鸭未运行，正在自动启动并等待就绪…",
       toastSaved: "配置已写入 Settings.xml",
       toastApplied: "已保存并重载 Lossless Scaling",
       toastLaunched: "已启动 Lossless Scaling",
       toastRestarted: "已重载 Lossless Scaling",
+      errLaunchFailed: "小黄鸭启动失败，请确认安装路径与权限设置",
+      errNoGameWindow: "未检测到正在运行的游戏窗口，请先进入游戏后再触发补帧（或在游戏内呼出侧边栏点击）",
+      errFocusFailed: "无法将前台焦点切回游戏窗口，请切回游戏后再按补帧快捷键",
       settingsPrefix: "配置文件："
     },
     "en-US": {
       title: "Lossless Scaling",
       sub: "Quick LSFG Frame Gen & Upscaling Side Control",
-      stRunning: "Installed · Running",
+      stScaling: "⚡ Scaling Active",
+      stRunning: "Installed · Ready",
       stStopped: "Installed · Stopped",
       stMissing: "Not Detected",
       missingGuide: "Lossless Scaling (Steam AppID 993090) was not found. Install and launch it once to create Settings.xml.",
       btnRecheck: "Re-check",
       toastRecheckFound: "Lossless Scaling detected",
       toastRecheckMissing: "Still not detected. Please verify installation.",
-      btnTrigger: "⚡ Scale Now",
+      btnTrigger: "⚡ Start Scaling",
+      btnStopScale: "⏹ Stop Scaling",
       btnLaunch: "Launch LS",
       btnRestart: "Reload LS",
       lblScope: "Profile Scope",
@@ -77,11 +87,17 @@
       off: "OFF",
       btnApplyReload: "Apply & Reload",
       btnSaveOnly: "Save Only",
-      toastTriggered: "Scale hotkey sent: ",
+      toastTriggered: "Focused game & started scaling: ",
+      toastStopped: "Stopped Lossless Scaling",
+      toastAlreadyStopped: "Scaling is already stopped",
+      toastAutoLaunching: "Lossless Scaling is not running — starting in background…",
       toastSaved: "Saved to Settings.xml",
       toastApplied: "Saved & reloaded Lossless Scaling",
       toastLaunched: "Lossless Scaling started",
       toastRestarted: "Lossless Scaling reloaded",
+      errLaunchFailed: "Failed to launch Lossless Scaling. Verify install path and permissions.",
+      errNoGameWindow: "No running game window detected. Launch or switch into a game first, then trigger scaling.",
+      errFocusFailed: "Could not return foreground focus to the game window. Switch back to the game and try again.",
       settingsPrefix: "Config: "
     }
   };
@@ -92,6 +108,7 @@
   let state = {
     isInstalled: true,
     isRunning: false,
+    isScaling: false,
     installPath: "",
     settingsPath: "",
     hotkey: "Ctrl + Alt + S",
@@ -154,6 +171,9 @@
     if (!state.isInstalled) {
       pill.textContent = t("stMissing");
       pill.className = "pill missing";
+    } else if (state.isScaling) {
+      pill.textContent = t("stScaling");
+      pill.className = "pill scaling";
     } else if (state.isRunning) {
       pill.textContent = t("stRunning");
       pill.className = "pill running";
@@ -172,8 +192,11 @@
       guide.classList.add("hidden");
     }
 
-    $("btnTriggerScale").textContent = t("btnTrigger");
-    $("btnTriggerScale").disabled = busy || !state.isInstalled;
+    const triggerBtn = $("btnTriggerScale");
+    triggerBtn.textContent = state.isScaling ? t("btnStopScale") : t("btnTrigger");
+    triggerBtn.classList.toggle("danger", !!state.isScaling);
+    triggerBtn.classList.toggle("primary", !state.isScaling);
+    triggerBtn.disabled = busy || !state.isInstalled;
     $("btnLaunchRestart").textContent = state.isRunning ? t("btnRestart") : t("btnLaunch");
     $("btnLaunchRestart").disabled = busy || !state.isInstalled;
 
@@ -336,7 +359,11 @@
     render();
     try {
       const wasRunning = !!state.isRunning;
-      const res = await rpc("launchOrRestart", { restart: wasRunning });
+      const res = await rpc("launchOrRestart", {
+        restart: wasRunning,
+        minimizeAfterStart: true,
+        waitReadyMs: 4500
+      });
       if (res) {
         state.isRunning = !!res.isRunning;
         if (res.installPath) state.installPath = res.installPath;
@@ -350,11 +377,75 @@
     }
   }
 
-  async function triggerHotkey() {
+  async function toggleScaling() {
     busy = true;
     render();
     try {
-      const res = await rpc("triggerScaleHotkey", { delayMs: 180 });
+      const sdk = window.HaloDeckPlugin;
+      if (sdk && sdk.games) {
+        runningGame = await sdk.games.getRunning().catch(() => runningGame);
+      }
+      const st = await rpc("getStatus", {
+        activeGameExe: runningGame ? (runningGame.mainExecutablePath || "") : "",
+        activeGameName: runningGame ? (runningGame.title || "") : ""
+      }).catch(() => null);
+      if (st) applyStatus(st);
+
+      // Dedicated STOP path when scaling is currently active (never needs game-window refocus gymnastics)
+      if (state.isScaling) {
+        if (sdk && sdk.ui && typeof sdk.ui.hideQam === "function") {
+          await sdk.ui.hideQam().catch(() => {});
+        }
+        const stopRes = await rpc("stopScaling", { delayMs: 90 });
+        if (stopRes) {
+          state.isScaling = !!stopRes.isScaling;
+        }
+        toast(stopRes && stopRes.alreadyStopped ? t("toastAlreadyStopped") : t("toastStopped"), "success");
+        return;
+      }
+
+      // 1. Auto-launch Lossless Scaling in background & wait until its hotkey loop is ready
+      //    BEFORE handing foreground focus to the game so LS never steals focus back.
+      if (!state.isRunning) {
+        toast(t("toastAutoLaunching"), "info");
+        const launchRes = await rpc("launchOrRestart", {
+          restart: false,
+          minimizeAfterStart: true,
+          waitReadyMs: 4500
+        });
+        if (launchRes) {
+          state.isRunning = !!launchRes.isRunning;
+          if (launchRes.installPath) state.installPath = launchRes.installPath;
+        }
+        if (!state.isRunning) {
+          throw new Error(t("errLaunchFailed"));
+        }
+      }
+
+      // 2. Ask HaloDeck host to hide QAM / minimize Console and focus the actual game window.
+      let handoff = null;
+      if (sdk && sdk.ui && typeof sdk.ui.hideAndFocusGame === "function") {
+        handoff = await sdk.ui.hideAndFocusGame();
+        if (!handoff || !handoff.focused) {
+          const reason = handoff && handoff.reason ? handoff.reason : "no_game_window";
+          toast(reason === "focus_failed" ? t("errFocusFailed") : t("errNoGameWindow"), "warn");
+          return;
+        }
+      } else if (sdk && sdk.ui && typeof sdk.ui.hideQam === "function") {
+        await sdk.ui.hideQam();
+      }
+
+      // 3. Fire the scale hotkey only after foreground focus is confirmed on the game window.
+      const res = await rpc("triggerScaleHotkey", {
+        mode: "start",
+        delayMs: 120,
+        expectedPid: (handoff && handoff.foregroundPid) ? handoff.foregroundPid : 0
+      });
+      if (res && typeof res.isScaling === "boolean") {
+        state.isScaling = res.isScaling;
+      } else {
+        state.isScaling = true;
+      }
       toast(t("toastTriggered") + ((res && res.hotkey) || state.hotkey), "success");
     } catch (err) {
       toast(err.message, "error");
@@ -385,7 +476,7 @@
     }
   }
 
-  $("btnTriggerScale").addEventListener("click", triggerHotkey);
+  $("btnTriggerScale").addEventListener("click", toggleScaling);
   $("btnLaunchRestart").addEventListener("click", launchOrRestart);
   $("btnRecheck").addEventListener("click", recheckStatus);
   $("btnScopeDefault").addEventListener("click", () => switchScope("default"));
@@ -417,6 +508,36 @@
       lang = resolveLang(nextLang);
       render();
     });
+
+    let syncInFlight = false;
+    async function syncLiveStatusSilently() {
+      if (busy || syncInFlight || document.hidden) return;
+      syncInFlight = true;
+      try {
+        runningGame = await sdk.games.getRunning().catch(() => runningGame);
+        const st = await rpc("getStatus", {
+          activeGameExe: runningGame ? (runningGame.mainExecutablePath || "") : "",
+          activeGameName: runningGame ? (runningGame.title || "") : ""
+        });
+        if (st && (st.isRunning !== state.isRunning || st.isScaling !== state.isScaling || st.isInstalled !== state.isInstalled)) {
+          state.isInstalled = !!st.isInstalled;
+          state.isRunning = !!st.isRunning;
+          state.isScaling = !!st.isScaling;
+          if (st.hotkey) state.hotkey = st.hotkey;
+          render();
+        }
+      } catch {
+        // Ignore transient background poll errors
+      } finally {
+        syncInFlight = false;
+      }
+    }
+
+    window.addEventListener("focus", syncLiveStatusSilently);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) syncLiveStatusSilently();
+    });
+    setInterval(syncLiveStatusSilently, 2500);
 
     try {
       const ctx = await sdk.ready();

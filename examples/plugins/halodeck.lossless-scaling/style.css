@@ -127,6 +127,13 @@ body {
   border-color: rgba(34, 197, 94, 0.36);
 }
 
+.pill.scaling {
+  background: rgba(26, 140, 255, 0.22);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+}
+
 .pill.stopped {
   background: rgba(245, 158, 11, 0.16);
   color: var(--warn);
@@ -221,6 +228,17 @@ body {
 
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+.btn.danger {
+  background: rgba(239, 68, 68, 0.88);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #ffffff;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #f87171;
 }
 
 .btn.full {

@@ -191,15 +191,16 @@ public sealed class TdpResumeReconcilerTests
         reconciler.RecordApplied(t0.AddSeconds(5), target, drift1.Reason, 120.0, 120.0, 120.0);
 
         // Hardware recovers to 30W -> clears post-drift clamp check
-        var recovered = reconciler.Evaluate(t0.AddSeconds(10), target, 30.0, 30.0, 32.0);
+        var recovered = reconciler.Evaluate(t0.AddSeconds(8), target, 30.0, 30.0, 32.0);
         Assert.False(recovered.ShouldApply);
 
-        // Later another drift occurs inside 12s cooldown -> blocked until cooldown expires
-        var duringCooldown = reconciler.Evaluate(t0.AddSeconds(14), target, 85.0, 85.0, 85.0);
+        // Overshoot drift inside fast 4s overshoot cooldown (t0+8.5s = +3.5s since drift1 at t0+5s) -> blocked
+        var duringCooldown = reconciler.Evaluate(t0.AddSeconds(8.5), target, 85.0, 85.0, 85.0);
         Assert.False(duringCooldown.ShouldApply);
         Assert.Equal("drift_cooldown", duringCooldown.Diagnostic);
 
-        var afterCooldown = reconciler.Evaluate(t0.AddSeconds(18), target, 85.0, 85.0, 85.0);
+        // Once fast overshoot cooldown expires -> promptly re-enforces target TDP
+        var afterCooldown = reconciler.Evaluate(t0.AddSeconds(10), target, 85.0, 85.0, 85.0);
         Assert.True(afterCooldown.ShouldApply);
         Assert.Equal(TdpReapplyReason.HardwareDrift, afterCooldown.Reason);
     }

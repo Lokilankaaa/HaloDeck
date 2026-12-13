@@ -255,6 +255,8 @@
       // Hardware Service Banner
       "当前普通用户态运行（开启硬件服务可免 UAC 直控 8–120W 功耗与双风扇）": "Running in standard mode — enable Hardware Service for UAC-free 8–120W TDP & fan control",
       "PawnIO 内核驱动未就绪，请先安装或启动官方 PawnIO 驱动后重试": "PawnIO driver not ready — install or start official PawnIO driver and retry",
+      "检测到新版 PawnIO 硬件协议 v8（免提权 RTSS 锁帧写入 + 3 秒 TDP 超限快纠），点击右侧可热升级": "New PawnIO v8 protocol available (elevation-free RTSS limit write + 3s TDP overshoot recovery) — click to upgrade",
+      "热升级 v8": "Upgrade v8",
       "检测到新版 PawnIO 硬件协议 v7（修复休眠/唤醒风扇曲线丢失与 EC 自恢复），点击右侧可热升级": "New PawnIO v7 protocol available (fixes sleep/resume fan curve & EC recovery) — click to upgrade",
       "热升级 v7": "Upgrade v7",
       "检测到新版 PawnIO 硬件协议 v5（支持休眠唤醒自动锁功耗），点击右侧可热升级": "New PawnIO v5 protocol available (auto TDP lock after sleep) — click to upgrade",
@@ -1788,6 +1790,7 @@
       [/^旁路直供（已限充停在 (\d+)%）$/, "Bypass Power (Capped at $1%)"],
       [/^充电中 (.+)$/, "Charging $1"],
       [/^电池供电 (.+)$/, "On Battery $1"],
+      [/^⚠ 检测到系统「最大处理器状态」被锁在 (\d+)%，睿频已被 Windows 拦截；点选「智能平衡 \/ 积极满血」将自动恢复为 100%$/, "⚠ Max Processor State is capped at $1% (blocking Turbo Boost); click Balanced / Aggressive to auto-restore 100%"],
       [/^充电器功率不足 · 补电 (.+)$/, "Weak Charger · Drain $1"],
 
       // Fallback fragments for compound labels
