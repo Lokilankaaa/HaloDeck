@@ -482,6 +482,43 @@ public sealed class MenuButtonAndUpdaterTests
         }
     }
 
+    [Fact]
+    public void AppUpdateService_UpdaterScript_StopsLingeringUserSessionUiWithoutTouchingSession0Service()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"HaloDeck_MultiProcTest_{Guid.NewGuid():N}");
+        string targetDir = Path.Combine(tempRoot, "app");
+        string stageRoot = Path.Combine(tempRoot, "stage");
+        string payloadDir = Path.Combine(stageRoot, "payload");
+        Directory.CreateDirectory(targetDir);
+        Directory.CreateDirectory(payloadDir);
+
+        try
+        {
+            var staged = new StagedAppUpdate
+            {
+                StageRoot = stageRoot,
+                PayloadDir = payloadDir,
+                Version = "0.7.2"
+            };
+
+            string scriptPath = AppUpdateService.WritePortableUpdaterScript(
+                staged,
+                targetDir,
+                currentPid: 12345,
+                launchAfterApply: true);
+
+            string script = File.ReadAllText(scriptPath);
+            Assert.Contains("if ($launchAfterApply)", script);
+            Assert.Contains("Get-Process -Name 'HaloDeck','HandheldOpti'", script);
+            Assert.Contains("$_.SessionId -ne 0", script);
+            Assert.Contains("Stop-Process -Id $sp.Id -Force", script);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

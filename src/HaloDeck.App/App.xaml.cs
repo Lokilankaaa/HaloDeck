@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
@@ -102,13 +104,23 @@ public partial class App : System.Windows.Application
             bool acquired = false;
             for (int attempt = 0; attempt < (relaunchWaitPid > 0 ? 25 : 1); attempt++)
             {
-                _singleInstanceMutex = new Mutex(true, scopedMutexName, out bool isNew);
+                bool isNew = false;
+                try
+                {
+                    _singleInstanceMutex = CreateUserAccessibleMutex(scopedMutexName, out isNew);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Another instance (typically elevated via Task Scheduler) already owns the mutex.
+                    _singleInstanceMutex = null;
+                    isNew = false;
+                }
                 if (isNew)
                 {
                     acquired = true;
                     break;
                 }
-                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex?.Dispose();
                 _singleInstanceMutex = null;
                 if (relaunchWaitPid > 0)
                 {
@@ -1575,13 +1587,61 @@ public partial class App : System.Windows.Application
         return false;
     }
 
+    private static Mutex CreateUserAccessibleMutex(string name, out bool createdNew)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is { } userSid)
+            {
+                var security = new MutexSecurity();
+                security.AddAccessRule(new MutexAccessRule(
+                    userSid,
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
+                return MutexAcl.Create(true, name, out createdNew, security);
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Fall back to default ACL when security descriptor setup is unsupported
+        }
+
+        return new Mutex(true, name, out createdNew);
+    }
+
+    private static EventWaitHandle CreateUserAccessibleEvent(string name)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is { } userSid)
+            {
+                var security = new EventWaitHandleSecurity();
+                security.AddAccessRule(new EventWaitHandleAccessRule(
+                    userSid,
+                    EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize,
+                    AccessControlType.Allow));
+                return EventWaitHandleAcl.Create(false, EventResetMode.AutoReset, name, out _, security);
+            }
+        }
+        catch
+        {
+            // Fall back to default ACL
+        }
+
+        return new EventWaitHandle(false, EventResetMode.AutoReset, name);
+    }
+
     private void RegisterSingleInstanceIpcWaiters()
     {
         try
         {
-            _showConsoleEvent = new EventWaitHandle(
-                false,
-                EventResetMode.AutoReset,
+            _showConsoleEvent = CreateUserAccessibleEvent(
                 GetScopedSingleInstanceName(SingleInstanceShowConsoleEvent));
             _showConsoleWaitHandle = ThreadPool.RegisterWaitForSingleObject(
                 _showConsoleEvent,
@@ -1606,9 +1666,7 @@ public partial class App : System.Windows.Application
                 Timeout.Infinite,
                 executeOnlyOnce: false);
 
-            _toggleQamEvent = new EventWaitHandle(
-                false,
-                EventResetMode.AutoReset,
+            _toggleQamEvent = CreateUserAccessibleEvent(
                 GetScopedSingleInstanceName(SingleInstanceToggleQamEvent));
             _toggleQamWaitHandle = ThreadPool.RegisterWaitForSingleObject(
                 _toggleQamEvent,

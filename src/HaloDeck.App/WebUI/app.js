@@ -635,6 +635,7 @@
     } else if (name === "powerSettingsPatched" && data) {
       if (state.snapshot?.settings) {
         if (typeof data.currentTdpWatts === "number") state.snapshot.settings.currentTdpWatts = data.currentTdpWatts;
+        if (typeof data.flatPowerLock === "boolean") state.snapshot.settings.flatPowerLock = data.flatPowerLock;
         if (typeof data.unlockThreeStagePower === "boolean") state.snapshot.settings.unlockThreeStagePower = data.unlockThreeStagePower;
         if (typeof data.slowPptWatts === "number") state.snapshot.settings.slowPptWatts = data.slowPptWatts;
         if (typeof data.fastPptWatts === "number") state.snapshot.settings.fastPptWatts = data.fastPptWatts;
@@ -643,15 +644,15 @@
         const hw = state.snapshot.systemControl.hardwareService;
         if (typeof data.appliedTdpWatts === "number") {
           hw.appliedTdpWatts = data.appliedTdpWatts;
-          hw.hwStapmLimitWatts = data.appliedTdpWatts;
+          hw.hwStapmLimitWatts = typeof data.hwStapmLimitWatts === "number" ? data.hwStapmLimitWatts : data.appliedTdpWatts;
         }
         if (typeof data.appliedSlowWatts === "number") {
           hw.appliedSlowWatts = data.appliedSlowWatts;
-          hw.hwSlowLimitWatts = data.appliedSlowWatts;
+          hw.hwSlowLimitWatts = typeof data.hwSlowLimitWatts === "number" ? data.hwSlowLimitWatts : data.appliedSlowWatts;
         }
         if (typeof data.appliedFastWatts === "number") {
           hw.appliedFastWatts = data.appliedFastWatts;
-          hw.hwFastLimitWatts = data.appliedFastWatts;
+          hw.hwFastLimitWatts = typeof data.hwFastLimitWatts === "number" ? data.hwFastLimitWatts : data.appliedFastWatts;
         }
       }
       if (state.activeSliderDrag !== "tdp" && typeof data.currentTdpWatts === "number") {
@@ -8374,8 +8375,10 @@
       kpiApuSub.textContent = tr(`设定 ${w}W · ${state.snapshot?.systemControl?.adlAvailable ? "ADL2 采样" : "待命"}`);
     }
     const pmLine = document.getElementById("pmReadbackLine");
-    if (pmLine && !state.snapshot?.settings?.unlockThreeStagePower) {
-      pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`);
+    const flatNow = !!state.snapshot?.settings?.flatPowerLock;
+    if (pmLine && (flatNow || !state.snapshot?.settings?.unlockThreeStagePower)) {
+      const fastTarget = flatNow ? w : Math.min(140, w + 2);
+      pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${fastTarget}W`);
     }
     document.querySelectorAll("[data-tdp-watt]").forEach((btn) => {
       const isMatch = Number(btn.dataset.tdpWatt) === w;

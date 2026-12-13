@@ -107,6 +107,11 @@ public sealed class InputHubService : IDisposable
 
     public bool LastRegisterF13Success { get; private set; }
     public int LastRegisterF13Error { get; private set; }
+    public bool LastRegisterQamSuccess { get; private set; }
+    public int LastRegisterQamError { get; private set; }
+
+    private int _hotkeyRetryVersion;
+    private static readonly int[] HotkeyRetryDelaysMs = [500, 1200, 2500, 5000];
 
     public event Action? ToggleQamRequested;
     public event Action? ToggleConsoleRequested;
@@ -565,20 +570,31 @@ public sealed class InputHubService : IDisposable
 
         UnregisterGlobalHotkeys();
 
-        TryRegisterHotkey(HotkeyQamId, _settings.QamHotkey);
-        TryRegisterHotkey(HotkeyInsertId, _settings.InsertHotkey);
-        TryRegisterHotkey(HotkeyConsoleId, _settings.ConsoleHotkey);
-        TryRegisterHotkey(HotkeyOsdId, _settings.OsdHotkey);
+        bool wantQam = _settings.QamHotkey is { VirtualKey: > 0 };
+        if (wantQam)
+        {
+            LastRegisterQamSuccess = TryRegisterHotkey(HotkeyQamId, _settings.QamHotkey!, out int qamErr);
+            LastRegisterQamError = qamErr;
+        }
+        else
+        {
+            LastRegisterQamSuccess = false;
+            LastRegisterQamError = 0;
+        }
+        TryRegisterHotkey(HotkeyInsertId, _settings.InsertHotkey, out _);
+        TryRegisterHotkey(HotkeyConsoleId, _settings.ConsoleHotkey, out _);
+        TryRegisterHotkey(HotkeyOsdId, _settings.OsdHotkey, out _);
         if (_settings.EnableGameFridgeHotkey)
         {
-            TryRegisterHotkey(HotkeyGameFridgeId, _settings.GameFridgeHotkey);
+            TryRegisterHotkey(HotkeyGameFridgeId, _settings.GameFridgeHotkey, out _);
         }
 
         // GPD Win 5 physical front quick-menu key (short press of GPD Tool / gamepad-mouse toggle key) emits VK_F13 (0x7C).
         // Decoupled from L4/R4 back buttons so users can summon QAM with the dedicated physical key while keeping L4/R4 untouched.
         bool filterByHw = _assignedBackButtonFnHidCodes is not null;
         bool backF13 = _settings.EnableBackButtonHotkeys && (!filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x0068));
-        if (_settings.InterceptPhysicalMenuButton || backF13)
+        bool wantF13 = _settings.InterceptPhysicalMenuButton || backF13;
+        if (wantF13)
         {
             LastRegisterF13Success = Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleQamF13Id, Win32Interop.MOD_NOREPEAT, 0x7C);
             LastRegisterF13Error = LastRegisterF13Success ? 0 : Marshal.GetLastWin32Error();
@@ -587,6 +603,19 @@ public sealed class InputHubService : IDisposable
         {
             LastRegisterF13Success = false;
             LastRegisterF13Error = 0;
+        }
+
+        // If an outgoing instance momentarily held F13 or the QAM shortcut during an update/restart
+        // (ERROR_HOTKEY_ALREADY_REGISTERED = 1409), retry cleanly on the UI dispatcher with bounded backoff.
+        bool qamContended = wantQam && !LastRegisterQamSuccess && LastRegisterQamError == 1409;
+        bool f13Contended = wantF13 && !LastRegisterF13Success && LastRegisterF13Error == 1409;
+        if (qamContended || f13Contended)
+        {
+            ScheduleContendedHotkeyRetry();
+        }
+        else
+        {
+            Interlocked.Increment(ref _hotkeyRetryVersion);
         }
 
         // Bare paddle bindings for GPD Win 5 L4/R4:
@@ -990,10 +1019,86 @@ public sealed class InputHubService : IDisposable
         return Win32Interop.CallNextHookEx(hookHandle, nCode, wParam, lParam);
     }
 
-    private void TryRegisterHotkey(int id, HotkeyBinding binding)
+    private void ScheduleContendedHotkeyRetry()
     {
-        if (binding is null || binding.VirtualKey == 0) return;
-        Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, id, binding.Modifiers | Win32Interop.MOD_NOREPEAT, binding.VirtualKey);
+        int retryVersion = Interlocked.Increment(ref _hotkeyRetryVersion);
+        var dispatcher = _uiDispatcher;
+        if (dispatcher is null || _cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            foreach (int delayMs in HotkeyRetryDelaysMs)
+            {
+                try
+                {
+                    await Task.Delay(delayMs, _cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                if (Volatile.Read(ref _hotkeyRetryVersion) != retryVersion || _cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                bool allRecovered = false;
+                try
+                {
+                    allRecovered = await dispatcher.InvokeAsync(() =>
+                    {
+                        if (_hotkeyWindowHwnd == 0 || Volatile.Read(ref _hotkeyRetryVersion) != retryVersion)
+                        {
+                            return true;
+                        }
+
+                        bool wantQam = _settings.QamHotkey is { VirtualKey: > 0 };
+                        if (wantQam && !LastRegisterQamSuccess)
+                        {
+                            LastRegisterQamSuccess = TryRegisterHotkey(HotkeyQamId, _settings.QamHotkey!, out int qamErr);
+                            LastRegisterQamError = qamErr;
+                        }
+
+                        bool filterByHw = _assignedBackButtonFnHidCodes is not null;
+                        bool backF13 = _settings.EnableBackButtonHotkeys && (!filterByHw || _assignedBackButtonFnHidCodes!.Contains(0x0068));
+                        bool wantF13 = _settings.InterceptPhysicalMenuButton || backF13;
+                        if (wantF13 && !LastRegisterF13Success)
+                        {
+                            LastRegisterF13Success = Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, HotkeyPaddleQamF13Id, Win32Interop.MOD_NOREPEAT, 0x7C);
+                            LastRegisterF13Error = LastRegisterF13Success ? 0 : Marshal.GetLastWin32Error();
+                        }
+
+                        return (!wantQam || LastRegisterQamSuccess) && (!wantF13 || LastRegisterF13Success);
+                    });
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (allRecovered)
+                {
+                    return;
+                }
+            }
+        }, _cts.Token);
+    }
+
+    private bool TryRegisterHotkey(int id, HotkeyBinding? binding, out int lastError)
+    {
+        if (binding is null || binding.VirtualKey == 0)
+        {
+            lastError = 0;
+            return false;
+        }
+
+        bool ok = Win32Interop.RegisterHotKey(_hotkeyWindowHwnd, id, binding.Modifiers | Win32Interop.MOD_NOREPEAT, binding.VirtualKey);
+        lastError = ok ? 0 : Marshal.GetLastWin32Error();
+        return ok;
     }
 
     private void UnregisterGlobalHotkeys()
