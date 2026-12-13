@@ -144,7 +144,7 @@ public static class DeviceProfileDetector
             "full" => (supportsFullHardwareControl || allowUnsupportedFullOverride)
                 ? AppExperienceMode.GpdFull
                 : degradedFallback,
-            _ => isGpdWin5
+            _ => (isGpdWin5 || winMax3)
                 ? AppExperienceMode.GpdFull
                 : degradedFallback
         };

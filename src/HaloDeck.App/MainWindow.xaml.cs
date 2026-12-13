@@ -5,6 +5,7 @@ using System.Windows.Media;
 using HaloDeck.App.Bridge;
 using HaloDeck.App.Native;
 using HaloDeck.Core.Models;
+using Microsoft.Win32;
 
 namespace HaloDeck.App;
 
@@ -31,32 +32,113 @@ public partial class MainWindow : Window
         _backdropMode = _bridge.CurrentWindowBackdrop;
         _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
         StateChanged += (_, _) => UpdateRootPaddingForWindowState();
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
-        var workArea = SystemParameters.WorkArea;
-        if (Width > workArea.Width - 24)
-        {
-            Width = Math.Max(MinWidth, workArea.Width - 24);
-        }
-        if (Height > workArea.Height - 20)
-        {
-            Height = Math.Max(MinHeight, workArea.Height - 20);
-        }
+        UpdateRootPaddingForWindowState();
+        ClampWindowToWorkArea();
 
         Loaded += async (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             Win32Interop.EnableRoundedCorners(hwnd);
             ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
+            ClampWindowToWorkArea();
             await EnsureInitializedOffscreenForVerifyAsync();
         };
     }
 
     private void UpdateRootPaddingForWindowState()
     {
-        // Compensate for WindowChrome 7px resize overhang when maximized (unless true borderless fullscreen)
-        RootGrid.Margin = (WindowState == WindowState.Maximized && !_isFullscreen)
-            ? new Thickness(7)
-            : new Thickness(0);
+        if (WindowState == WindowState.Maximized)
+        {
+            // Compensate for WindowChrome 7px resize overhang when maximized (unless true borderless fullscreen)
+            RootGrid.Margin = _isFullscreen ? new Thickness(0) : new Thickness(7);
+            ConsoleWebView.Margin = new Thickness(0);
+        }
+        else
+        {
+            // Preserve a subtle 4px WPF border around the Win32 WebView2 HWND in Normal mode so
+            // WindowChrome's ResizeBorderThickness receives WM_NCHITTEST on all 4 edges and corners.
+            RootGrid.Margin = new Thickness(0);
+            ConsoleWebView.Margin = _isFullscreen ? new Thickness(0) : new Thickness(4);
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        _ = Dispatcher.BeginInvoke(async () =>
+        {
+            try
+            {
+                await Task.Delay(120);
+                ClampWindowToWorkArea();
+                if (IsVisible)
+                {
+                    RefreshWebViewCompositorSurface();
+                }
+            }
+            catch { }
+        });
+    }
+
+    private Rect ResolveCurrentWorkAreaDip()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0)
+            {
+                var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
+                var wa = screen.WorkingArea;
+                var source = PresentationSource.FromVisual(this);
+                double scaleX = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+                double scaleY = source?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
+                if (scaleX > 0.1 && scaleY > 0.1)
+                {
+                    return new Rect(wa.Left / scaleX, wa.Top / scaleY, wa.Width / scaleX, wa.Height / scaleY);
+                }
+            }
+        }
+        catch { }
+
+        return SystemParameters.WorkArea;
+    }
+
+    public void ClampWindowToWorkArea()
+    {
+        if (_isFullscreen || WindowState == WindowState.Maximized || WindowState == WindowState.Minimized)
+        {
+            return;
+        }
+
+        Rect workArea = ResolveCurrentWorkAreaDip();
+        if (workArea.Width < 320 || workArea.Height < 240)
+        {
+            return;
+        }
+
+        double maxW = Math.Max(320, workArea.Width - 20);
+        double maxH = Math.Max(240, workArea.Height - 20);
+        double effMinW = Math.Min(MinWidth, maxW);
+        double effMinH = Math.Min(MinHeight, maxH);
+
+        double curW = double.IsNaN(Width) ? 1200 : Width;
+        double curH = double.IsNaN(Height) ? 640 : Height;
+        double targetW = Math.Clamp(curW, effMinW, maxW);
+        double targetH = Math.Clamp(curH, effMinH, maxH);
+
+        if (Math.Abs(targetW - curW) > 0.5) Width = targetW;
+        if (Math.Abs(targetH - curH) > 0.5) Height = targetH;
+
+        if (!double.IsNaN(Left) && !double.IsNaN(Top))
+        {
+            double maxLeft = workArea.Right - targetW;
+            double maxTop = workArea.Bottom - targetH;
+            double targetLeft = Math.Clamp(Left, workArea.Left, Math.Max(workArea.Left, maxLeft));
+            double targetTop = Math.Clamp(Top, workArea.Top, Math.Max(workArea.Top, maxTop));
+            if (Math.Abs(targetLeft - Left) > 0.5) Left = targetLeft;
+            if (Math.Abs(targetTop - Top) > 0.5) Top = targetTop;
+        }
     }
 
     public void BeginDragMove()
@@ -113,6 +195,7 @@ public partial class MainWindow : Window
     public void NotifyDisplayOrDwmChanged()
     {
         ApplyBackdrop(_backdropMode, _solidLightTone);
+        ClampWindowToWorkArea();
         if (IsVisible)
         {
             RefreshWebViewCompositorSurface();
@@ -248,5 +331,11 @@ public partial class MainWindow : Window
             return;
         }
         base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        base.OnClosed(e);
     }
 }
