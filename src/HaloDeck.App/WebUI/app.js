@@ -4617,6 +4617,11 @@
           </div>
 
           <div class="settings-backkey-grid">
+            ${gpd.connected && gpd.firmwareHasLeftAltBug ? `
+              <div style="grid-column:1 / -1;font-size:11.5px;line-height:1.45;padding:7px 10px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);color:#fcd34d;">
+                ⚠ 检测到手柄键盘固件为较旧的 K${esc(gpd.firmwareK)}，该版本存在将组合键中的 Left Alt (0xE2) 硬件错发为 Ctrl 的已知原厂 Bug；建议升级至官方 K1.08+ 固件（或暂用 RAlt 替代）。
+              </div>
+            ` : ""}
             <div class="backkey-slot-row">
               <div class="backkey-slot-meta">
                 <strong>L4 左背键</strong>
@@ -5328,11 +5333,11 @@
             </div>
             <div class="cw-row" style="min-height:44px;padding:8px 12px;">
               <div class="cw-row-copy">
-                <span class="cw-row-title">5 秒实体按键信号抓包</span>
-                <span class="cw-row-sub">实时采集 GPD 0xFF00 HID / RawInput / XInputEx 原始报文，用于排查切换鼠标键与实体按键触发</span>
+                <span class="cw-row-title">5 秒物理按键信号抓包</span>
+                <span class="cw-row-sub">实时采集 0xFF00 HID / RawInput / XInputEx 原始报文，可用于排查 L4/R4 背键、手柄按键、组合键或机身菜单/切鼠键</span>
               </div>
               <button id="btnMenuKeyDiag" class="btn btn-sm ${state.menuKeyDiagRunning ? "btn-primary" : ""}" data-focusable="true" ${state.menuKeyDiagRunning ? "disabled" : ""}>
-                ${state.menuKeyDiagRunning ? `抓包中 (${state.menuKeyDiagSecLeft || 5}s)... 请按切换鼠标键` : "开始 5 秒抓包"}
+                ${state.menuKeyDiagRunning ? `抓包中 (${state.menuKeyDiagSecLeft || 5}s)... 请按待测按键` : "开始 5 秒抓包"}
               </button>
             </div>
 
@@ -5343,9 +5348,9 @@
                 return `
                   <div class="diag-capture-panel" id="menuKeyDiagPanel" style="margin:0 12px 10px;">
                     <div class="diag-capture-head">
-                      <span class="diag-capture-title">正在监听实体按键原始信号（剩余 ${state.menuKeyDiagSecLeft || 5}s）...</span>
+                      <span class="diag-capture-title">正在监听物理按键原始信号（剩余 ${state.menuKeyDiagSecLeft || 5}s）...</span>
                     </div>
-                    <div class="diag-empty-hint">请在 5 秒内短按一次机身切换鼠标键（或 L4/R4），抓包期间已自动暂停侧栏弹出以免遮挡。</div>
+                    <div class="diag-empty-hint">请在 5 秒内按下任意需要排查的物理按键（如 L4/R4 背键、机身菜单/切鼠键、手柄或键盘组合键），抓包期间已自动暂停侧栏弹出以免遮挡。</div>
                   </div>
                 `;
               }
@@ -9708,7 +9713,7 @@
       state.menuKeyDiagSecLeft = 5;
       state.menuKeyDiagReport = null;
       render();
-      showToast("开始 5 秒抓包：请立即短按一次机身切换鼠标键", "info");
+      showToast("开始 5 秒抓包：请立即按下需要排查的物理按键（背键 / 手柄 / 键盘 / 切鼠键）", "info");
       const timer = setInterval(() => {
         if (!state.menuKeyDiagRunning) {
           clearInterval(timer);
@@ -9716,9 +9721,9 @@
         }
         state.menuKeyDiagSecLeft = Math.max(1, (state.menuKeyDiagSecLeft || 1) - 1);
         const btn = document.getElementById("btnMenuKeyDiag");
-        if (btn) btn.textContent = `抓包中 (${state.menuKeyDiagSecLeft}s)... 请按切换鼠标键`;
+        if (btn) btn.textContent = `抓包中 (${state.menuKeyDiagSecLeft}s)... 请按待测按键`;
         const ttl = document.querySelector("#menuKeyDiagPanel .diag-capture-title");
-        if (ttl) ttl.textContent = `正在监听实体按键原始信号（剩余 ${state.menuKeyDiagSecLeft}s）...`;
+        if (ttl) ttl.textContent = `正在监听物理按键原始信号（剩余 ${state.menuKeyDiagSecLeft}s）...`;
       }, 1000);
       try {
         const rep = await rpc("runMenuKeyDiagnostic", { durationMs: 5000 });

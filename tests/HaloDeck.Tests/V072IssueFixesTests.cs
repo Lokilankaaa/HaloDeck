@@ -218,4 +218,17 @@ public sealed class V072IssueFixesTests
         // When F14 is NOT suppressed (e.g. intentionally mapped or non-GPD controller), allow recording it
         Assert.False(GpdV2PacketCodec.ShouldIgnoreGhostFnDuringRecord(0x7D, suppressGhostF14: false, suppressGhostF15: true));
     }
+
+    [Theory]
+    [InlineData("1.07", true)]
+    [InlineData("K1.07", true)]
+    [InlineData("1.06", true)]
+    [InlineData("1.08", false)]
+    [InlineData("1.18", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void GpdCodec_DetectsEarlyK107LeftAltFirmwareBug(string? fwK, bool expected)
+    {
+        Assert.Equal(expected, GpdV2PacketCodec.HasKnownLeftAltModifierBug(fwK));
+    }
 }
