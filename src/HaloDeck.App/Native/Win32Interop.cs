@@ -196,6 +196,123 @@ internal static class Win32Interop
         }
     }
 
+    public static void NudgeWindowPosChanged(nint hwnd)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd)) return;
+        try
+        {
+            _ = SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+        catch
+        {
+            // Ignore transient layout nudge failures
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessDpiAwarenessContext(nint value);
+
+    private static readonly nint DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
+
+    public static void TryEnablePerMonitorV2DpiAwareness()
+    {
+        try
+        {
+            _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        catch
+        {
+            // Safe fallback if already declared via app.manifest or older Windows build
+        }
+    }
+
+    private const uint MONITOR_DEFAULTTOPRIMARY = 1;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern nint FindWindowExW(nint hwndParent, nint hwndChildAfter, string? lpszClass, string? lpszWindow);
+
+    public static bool TryGetMonitorBoundsAndDpi(
+        nint preferredHwnd,
+        out RECT monitorBoundsPx,
+        out RECT workAreaPx,
+        out double scaleX,
+        out double scaleY)
+    {
+        monitorBoundsPx = default;
+        workAreaPx = default;
+        scaleX = 1.0;
+        scaleY = 1.0;
+
+        try
+        {
+            nint hMon = MonitorFromWindow(preferredHwnd != 0 && IsWindow(preferredHwnd) ? preferredHwnd : 0, MONITOR_DEFAULTTOPRIMARY);
+            if (hMon == 0)
+            {
+                return false;
+            }
+
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (!GetMonitorInfoW(hMon, ref mi))
+            {
+                return false;
+            }
+
+            monitorBoundsPx = mi.rcMonitor;
+            workAreaPx = mi.rcWork;
+
+            if (GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0 && dpiX >= 48 && dpiY >= 48)
+            {
+                scaleX = dpiX / 96.0;
+                scaleY = dpiY / 96.0;
+            }
+            else if (preferredHwnd != 0 && IsWindow(preferredHwnd))
+            {
+                uint winDpi = GetDpiForWindow(preferredHwnd);
+                if (winDpi >= 48)
+                {
+                    scaleX = winDpi / 96.0;
+                    scaleY = winDpi / 96.0;
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     [DllImport("user32.dll")]
     private static extern int SetWindowCompositionAttribute(nint hwnd, ref WindowCompositionAttributeData data);
 
@@ -932,6 +1049,9 @@ internal static class Win32Interop
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern int GetClassNameW(nint hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int GetWindowTextW(nint hWnd, StringBuilder lpString, int nMaxCount);
 
     public static string GetForegroundWindowClassName()
     {

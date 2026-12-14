@@ -174,6 +174,7 @@ public sealed class AppSettings
     public string FanMode { get; set; } = "auto"; // "auto" | "manual" | "curve"
     public int ManualFanPercent { get; set; } = 55;
     public string ActiveFanCurveId { get; set; } = "linear_60";
+    public int FanCurveResponseDelaySeconds { get; set; } = FanCurveResponseDelayFilter.DefaultDelaySeconds; // 0..15s (0 = instant)
     public List<FanCurveProfile> FanCurves { get; set; } = FanCurveEvaluator.CreateDefaultCurves();
 
     // Steady & Eco Mode (Zero-Hook Frame Stability & Peripheral Power Sanitizer)

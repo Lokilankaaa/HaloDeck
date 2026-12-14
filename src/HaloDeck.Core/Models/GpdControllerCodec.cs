@@ -218,6 +218,14 @@ public static class GpdV2PacketCodec
     }
 
     /// <summary>
+    /// Filters out GPD Win 5 firmware's unconditional ghost F14 (0x7D) / F15 (0x7E) keystrokes during
+    /// back-button chord recording when those ghost keys are actively suppressed (Issue #14).
+    /// </summary>
+    public static bool ShouldIgnoreGhostFnDuringRecord(uint vkCode, bool suppressGhostF14, bool suppressGhostF15) =>
+        (vkCode == 0x7D && suppressGhostF14) ||
+        (vkCode == 0x7E && suppressGhostF15);
+
+    /// <summary>
     /// Maps a Windows Virtual-Key code (WH_KEYBOARD_LL) to the exact USB HID Usage Page 0x07 code expected by GPD V2 firmware.
     /// </summary>
     public static ushort MapWindowsVkToHidUsage(uint vkCode, uint scanCode, uint llkhfFlags)

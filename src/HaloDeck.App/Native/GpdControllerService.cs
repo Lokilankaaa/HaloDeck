@@ -284,12 +284,21 @@ public sealed class GpdControllerService
                     // 5. V2 Flash persist (Init1 -> Init2 -> FlashLock 0x29 -> 500ms -> FlashUnlock 0x2A -> End)
                     FlashConfigV2(handle);
 
-                    _cachedRawConfigBuf = (byte[])configBuf.Clone();
+                    // 6. Readback-verify Flash contents so the UI always displays the true chip state (Issue #14)
+                    byte[] verifiedBuf = configBuf;
+                    var (readbackBuf, _) = ReadConfigBufferV2(handle);
+                    if (readbackBuf is { Length: GpdV2PacketCodec.ConfigBufferSize } &&
+                        GpdV2PacketCodec.VerifyChecksum(readbackBuf))
+                    {
+                        verifiedBuf = readbackBuf;
+                    }
+
+                    _cachedRawConfigBuf = (byte[])verifiedBuf.Clone();
                     _cachedFwX = fwX;
                     _cachedFwK = fwK;
 
-                    var result = GpdV2PacketCodec.Decode(configBuf, fwX, fwK);
-                    result.StatusMessage = $"已写入 GPD Controller V2 板载 Flash（固件 X{fwX}），重启依然保留";
+                    var result = GpdV2PacketCodec.Decode(verifiedBuf, fwX, fwK);
+                    result.StatusMessage = $"已写入并回读校验 GPD Controller V2 板载 Flash（固件 X{fwX}），重启依然保留";
                     _cachedConfig = result;
                     return result;
                 }

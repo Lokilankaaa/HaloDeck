@@ -432,7 +432,8 @@ public sealed class InputHubService : IDisposable
 
     private bool TryHandleBackButtonKeyboardRecord(uint vkCode, uint scanCode, uint flags, bool isDown, bool isUp, long nowMs)
     {
-        if (GpdV2PacketCodec.IsAltGrSyntheticLeftCtrl(vkCode, scanCode, flags))
+        if (GpdV2PacketCodec.IsAltGrSyntheticLeftCtrl(vkCode, scanCode, flags) ||
+            GpdV2PacketCodec.ShouldIgnoreGhostFnDuringRecord(vkCode, _suppressFirmwareGhostF14, _suppressFirmwareGhostF15))
         {
             return true;
         }

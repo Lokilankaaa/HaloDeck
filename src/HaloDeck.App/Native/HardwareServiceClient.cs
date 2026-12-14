@@ -103,7 +103,9 @@ public sealed class HardwareServiceClient
         string mode,
         int percent,
         int tempC,
-        IEnumerable<FanCurvePoint>? curvePoints = null)
+        IEnumerable<FanCurvePoint>? curvePoints = null,
+        int responseDelaySeconds = FanCurveResponseDelayFilter.DefaultDelaySeconds,
+        bool immediate = true)
     {
         bool v1Daemon = _cachedStatus.ServiceRunning && _cachedStatus.DaemonVersion < 2;
         string normalized = (mode ?? "auto").Trim().ToLowerInvariant();
@@ -122,7 +124,9 @@ public sealed class HardwareServiceClient
             mode = normalized,
             percent = Math.Clamp(percent, 20, 100),
             tempC,
-            curvePoints = pts
+            curvePoints = pts,
+            responseDelaySeconds = FanCurveResponseDelayFilter.NormalizeDelaySeconds(responseDelaySeconds),
+            immediate
         });
         ApplyControlStatus(res.Status);
         return (res.Ok, res.Error, _cachedStatus);
