@@ -712,13 +712,21 @@ public sealed class WebUiBridge : IDisposable
             if (_settings.FanMode is "curve" or "silent" or "balanced")
             {
                 bool modeMismatch = !string.Equals(sys.HardwareService.FanMode, "curve", StringComparison.OrdinalIgnoreCase);
-                bool periodicDue = (DateTime.UtcNow - _lastFanCurvePushUtc) >= TimeSpan.FromSeconds(3.5);
-                bool tempChanged = peakTemp > 0 && Math.Abs(peakTemp - _lastFanCurveTempC) >= 2;
+                double heartbeatIntervalSec = _settings.FanCurveResponseDelaySeconds > 0 ? 1.5 : 3.5;
+                int tempDeltaThreshold = _settings.FanCurveResponseDelaySeconds > 0 ? 1 : 2;
+                bool periodicDue = (DateTime.UtcNow - _lastFanCurvePushUtc) >= TimeSpan.FromSeconds(heartbeatIntervalSec);
+                bool tempChanged = peakTemp > 0 && Math.Abs(peakTemp - _lastFanCurveTempC) >= tempDeltaThreshold;
                 if (modeMismatch || periodicDue || tempChanged)
                 {
                     int safeTemp = peakTemp > 0 ? peakTemp : (_lastFanCurveTempC > 0 ? _lastFanCurveTempC : 48);
                     var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
-                    _systemControl.HardwareClient.SetFan("curve", _settings.ManualFanPercent, safeTemp, activeCurve.Points);
+                    _systemControl.HardwareClient.SetFan(
+                        "curve",
+                        _settings.ManualFanPercent,
+                        safeTemp,
+                        activeCurve.Points,
+                        responseDelaySeconds: _settings.FanCurveResponseDelaySeconds,
+                        immediate: modeMismatch);
                     _lastFanCurvePushUtc = DateTime.UtcNow;
                     _lastFanCurveTempC = safeTemp;
                 }
@@ -1395,6 +1403,7 @@ public sealed class WebUiBridge : IDisposable
                 "setPowerLinkage" => SetPowerLinkage(payload),
                 "setFanMode" => SetFanMode(payload),
                 "saveFanCurves" => SaveFanCurves(payload),
+                "setFanCurveResponseDelay" => SetFanCurveResponseDelay(payload),
                 "openSettingsJson" => OpenSettingsJson(),
                 "reloadSettingsJson" => ReloadSettingsJson(),
                 "setOverlayHud" => await SetOverlayHudAsync(payload),
@@ -3748,6 +3757,11 @@ public sealed class WebUiBridge : IDisposable
             }
         }
 
+        if (payload.TryGetProperty("responseDelaySeconds", out var delayProp) && delayProp.ValueKind == JsonValueKind.Number)
+        {
+            _settings.FanCurveResponseDelaySeconds = FanCurveResponseDelayFilter.NormalizeDelaySeconds(delayProp.GetInt32());
+        }
+
         string mode = rawMode.Trim().ToLowerInvariant() switch
         {
             "auto" => "auto",
@@ -3767,7 +3781,13 @@ public sealed class WebUiBridge : IDisposable
         if (curSys.HardwareService.ServiceRunning)
         {
             int tempC = Math.Max(curSys.GpuTempC, curSys.CpuTempC);
-            var (ok, err, _) = _systemControl.HardwareClient.SetFan(mode, manualPct, tempC, activeCurve.Points);
+            var (ok, err, _) = _systemControl.HardwareClient.SetFan(
+                mode,
+                manualPct,
+                tempC,
+                activeCurve.Points,
+                responseDelaySeconds: _settings.FanCurveResponseDelaySeconds,
+                immediate: true);
             if (!ok)
             {
                 throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? "下发 EC 风扇策略失败" : err);
@@ -3814,6 +3834,11 @@ public sealed class WebUiBridge : IDisposable
             _settings.ActiveFanCurveId = cid;
         }
 
+        if (payload.TryGetProperty("responseDelaySeconds", out var delayProp) && delayProp.ValueKind == JsonValueKind.Number)
+        {
+            _settings.FanCurveResponseDelaySeconds = FanCurveResponseDelayFilter.NormalizeDelaySeconds(delayProp.GetInt32());
+        }
+
         var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
         _settings.ActiveFanCurveId = activeCurve.Id;
         bool activate = payload.TryGetProperty("activate", out var actProp) && actProp.GetBoolean();
@@ -3827,7 +3852,13 @@ public sealed class WebUiBridge : IDisposable
         if (_settings.FanMode == "curve" && sys.HardwareService.ServiceRunning)
         {
             int tempC = Math.Max(sys.GpuTempC, sys.CpuTempC);
-            var (ok, err, _) = _systemControl.HardwareClient.SetFan("curve", _settings.ManualFanPercent, tempC, activeCurve.Points);
+            var (ok, err, _) = _systemControl.HardwareClient.SetFan(
+                "curve",
+                _settings.ManualFanPercent,
+                tempC,
+                activeCurve.Points,
+                responseDelaySeconds: _settings.FanCurveResponseDelaySeconds,
+                immediate: true);
             if (!ok)
             {
                 throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? "更新 EC 风扇曲线失败" : err);
@@ -3838,6 +3869,36 @@ public sealed class WebUiBridge : IDisposable
 
         BroadcastStateSnapshot();
         return new { ok = true, settings = _settings, activeCurve, systemControl = sys };
+    }
+
+    private object SetFanCurveResponseDelay(JsonElement payload)
+    {
+        int rawSec = payload.TryGetProperty("seconds", out var sp) && sp.ValueKind == JsonValueKind.Number
+            ? sp.GetInt32()
+            : FanCurveResponseDelayFilter.DefaultDelaySeconds;
+        int delaySec = FanCurveResponseDelayFilter.NormalizeDelaySeconds(rawSec);
+        _settings.FanCurveResponseDelaySeconds = delaySec;
+        _settingsStore.Save(_settings);
+
+        var sys = _systemControl.GetState(includeHardwareRefresh: true);
+        if (_settings.FanMode is "curve" or "silent" or "balanced" && sys.HardwareService.ServiceRunning)
+        {
+            int tempC = Math.Max(sys.GpuTempC, sys.CpuTempC);
+            var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
+            _systemControl.HardwareClient.SetFan(
+                "curve",
+                _settings.ManualFanPercent,
+                tempC,
+                activeCurve.Points,
+                responseDelaySeconds: delaySec,
+                immediate: false);
+        }
+
+        BroadcastStateSnapshot();
+        string msg = delaySec == 0
+            ? "风扇曲线已设为即时响应"
+            : $"风扇曲线响应延迟已设为 {delaySec} 秒（≥82°C 高温保护始终即时响应）";
+        return new { ok = true, responseDelaySeconds = delaySec, message = msg, settings = _settings };
     }
 
     private object OpenSettingsJson()
@@ -3885,7 +3946,7 @@ public sealed class WebUiBridge : IDisposable
             catch { }
 
             var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
-            try { _systemControl.HardwareClient.SetFan(_settings.FanMode, _settings.ManualFanPercent, Math.Max(sys.GpuTempC, sys.CpuTempC), activeCurve.Points); } catch { }
+            try { _systemControl.HardwareClient.SetFan(_settings.FanMode, _settings.ManualFanPercent, Math.Max(sys.GpuTempC, sys.CpuTempC), activeCurve.Points, responseDelaySeconds: _settings.FanCurveResponseDelaySeconds, immediate: true); } catch { }
             sys = _systemControl.GetState(includeHardwareRefresh: true);
         }
 
@@ -4253,7 +4314,7 @@ public sealed class WebUiBridge : IDisposable
                 _tdpReconciler.RecordApplied(DateTime.UtcNow, stageTarget);
             }
             var activeCurve = FanCurveEvaluator.ResolveActiveCurve(_settings.FanCurves, _settings.ActiveFanCurveId);
-            _systemControl.HardwareClient.SetFan(_settings.FanMode, _settings.ManualFanPercent, Math.Max(sys.GpuTempC, sys.CpuTempC), activeCurve.Points);
+            _systemControl.HardwareClient.SetFan(_settings.FanMode, _settings.ManualFanPercent, Math.Max(sys.GpuTempC, sys.CpuTempC), activeCurve.Points, responseDelaySeconds: _settings.FanCurveResponseDelaySeconds, immediate: true);
             sys = _systemControl.GetState(includeHardwareRefresh: true);
         }
 
@@ -4639,7 +4700,7 @@ public sealed class WebUiBridge : IDisposable
         if (!haveLocal)
         {
             using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(90) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.7.1");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("HaloDeck/0.7.2-rc.1");
             var candidates = HaloDeck.Core.Plugins.PluginRegistryClient.BuildDownloadCandidateUrls(
                 ViGEmVirtualGamepad.OfficialViGEmBusInstallerUrl,
                 _settings.PluginDownloadMirrorPrefix);

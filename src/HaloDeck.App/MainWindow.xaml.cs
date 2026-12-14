@@ -5,6 +5,7 @@ using System.Windows.Media;
 using HaloDeck.App.Bridge;
 using HaloDeck.App.Native;
 using HaloDeck.Core.Models;
+using HaloDeck.Core.Services;
 using Microsoft.Win32;
 
 namespace HaloDeck.App;
@@ -20,6 +21,7 @@ public partial class MainWindow : Window
     private ResizeMode _savedResize = ResizeMode.CanResize;
     private WindowBackdropMode _backdropMode = WindowBackdropMode.None;
     private bool _solidLightTone;
+    private HwndSource? _hwndSource;
 
     public bool WebViewInitialized { get; private set; }
     public event Action? CloseToTrayRequested;
@@ -33,6 +35,7 @@ public partial class MainWindow : Window
         _solidLightTone = UiThemeCatalog.IsLight(_bridge.Settings.UiTheme);
         StateChanged += (_, _) => UpdateRootPaddingForWindowState();
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        IsVisibleChanged += OnMainWindowIsVisibleChanged;
 
         UpdateRootPaddingForWindowState();
         ClampWindowToWorkArea();
@@ -81,22 +84,47 @@ public partial class MainWindow : Window
         });
     }
 
+    private void OnMainWindowIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (IsVisible)
+        {
+            _ = Dispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    NotifyDisplayOrDwmChanged();
+                    await Task.Delay(160);
+                    if (IsVisible)
+                    {
+                        RefreshWebViewCompositorSurface();
+                    }
+                }
+                catch { }
+            });
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        NotifyDisplayOrDwmChanged();
+    }
+
     private Rect ResolveCurrentWorkAreaDip()
     {
         try
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd != 0)
+            if (Win32Interop.TryGetMonitorBoundsAndDpi(hwnd, out _, out var workPx, out double scaleX, out double scaleY))
             {
-                var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
-                var wa = screen.WorkingArea;
-                var source = PresentationSource.FromVisual(this);
-                double scaleX = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
-                double scaleY = source?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
-                if (scaleX > 0.1 && scaleY > 0.1)
-                {
-                    return new Rect(wa.Left / scaleX, wa.Top / scaleY, wa.Width / scaleX, wa.Height / scaleY);
-                }
+                var (leftDip, topDip, widthDip, heightDip) = DisplayGeometryHelper.ComputeWorkAreaDip(
+                    workPx.Left,
+                    workPx.Top,
+                    workPx.Right - workPx.Left,
+                    workPx.Bottom - workPx.Top,
+                    scaleX,
+                    scaleY);
+                return new Rect(leftDip, topDip, widthDip, heightDip);
             }
         }
         catch { }
@@ -151,7 +179,21 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(MainWndProc);
         ApplyBackdrop(_bridge.CurrentWindowBackdrop, UiThemeCatalog.IsLight(_bridge.Settings.UiTheme));
+    }
+
+    private nint MainWndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (msg is Win32Interop.WM_DWMCOMPOSITIONCHANGED
+            or Win32Interop.WM_DISPLAYCHANGE
+            or Win32Interop.WM_DPICHANGED)
+        {
+            Dispatcher.BeginInvoke(NotifyDisplayOrDwmChanged);
+        }
+        return 0;
     }
 
     public void ApplyBackdrop(WindowBackdropMode mode, bool solidLightTone = false)
@@ -206,6 +248,10 @@ public partial class MainWindow : Window
     {
         try
         {
+            if (ConsoleWebView.CoreWebView2 is not null && Math.Abs(ConsoleWebView.ZoomFactor - 1.0) > 0.01)
+            {
+                ConsoleWebView.ZoomFactor = 1.0;
+            }
             UpdateLayout();
             ConsoleWebView.InvalidateMeasure();
             ConsoleWebView.InvalidateArrange();
@@ -213,6 +259,7 @@ public partial class MainWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != 0)
             {
+                Win32Interop.NudgeWindowPosChanged(hwnd);
                 Win32Interop.RefreshWindowSurface(hwnd);
             }
             if (ConsoleWebView.CoreWebView2 is { } core)
@@ -336,6 +383,9 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        IsVisibleChanged -= OnMainWindowIsVisibleChanged;
+        _hwndSource?.RemoveHook(MainWndProc);
+        _hwndSource = null;
         base.OnClosed(e);
     }
 }

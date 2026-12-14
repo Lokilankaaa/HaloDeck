@@ -204,6 +204,85 @@ public static class FanCurveEvaluator
     }
 }
 
+/// <summary>
+/// Stateful response-delay / thermal-hysteresis filter for fan curve mode (Issue #13).
+/// Prevents brief CPU spikes (e.g. launching apps) from hunting fan RPM while ALWAYS bypassing
+/// delay immediately when temperature enters the thermal safety floor (&gt;= 82°C).
+/// </summary>
+public sealed class FanCurveResponseDelayFilter
+{
+    public const int DefaultDelaySeconds = 5;
+    public const int MinDelaySeconds = 0;
+    public const int MaxDelaySeconds = 15;
+
+    private int? _appliedPercent;
+    private int _pendingDirection; // -1 = ramp down, 0 = steady, +1 = ramp up
+    private DateTime _pendingSinceUtc = DateTime.MinValue;
+
+    public static int NormalizeDelaySeconds(int seconds) =>
+        Math.Clamp(seconds, MinDelaySeconds, MaxDelaySeconds);
+
+    public void Reset()
+    {
+        _appliedPercent = null;
+        _pendingDirection = 0;
+        _pendingSinceUtc = DateTime.MinValue;
+    }
+
+    public int Evaluate(
+        int tempC,
+        IEnumerable<FanCurvePoint>? curvePoints,
+        int delaySeconds,
+        DateTime nowUtc,
+        bool forceImmediate = false)
+    {
+        int targetPct = FanCurveEvaluator.Evaluate(tempC, curvePoints);
+        int delaySec = NormalizeDelaySeconds(delaySeconds);
+
+        bool thermalSafetyEscalation =
+            tempC >= FanCurveEvaluator.SafetyWarnTempC &&
+            (!_appliedPercent.HasValue || targetPct > _appliedPercent.Value);
+
+        if (forceImmediate || delaySec == 0 || !_appliedPercent.HasValue || thermalSafetyEscalation)
+        {
+            _appliedPercent = targetPct;
+            _pendingDirection = 0;
+            _pendingSinceUtc = DateTime.MinValue;
+            return targetPct;
+        }
+
+        int currentPct = FanCurveEvaluator.ApplySafetyFloor(tempC, _appliedPercent.Value);
+        int delta = targetPct - currentPct;
+        if (delta == 0)
+        {
+            _appliedPercent = currentPct;
+            _pendingDirection = 0;
+            _pendingSinceUtc = DateTime.MinValue;
+            return currentPct;
+        }
+
+        int dir = delta > 0 ? 1 : -1;
+        if (_pendingDirection != dir || _pendingSinceUtc == DateTime.MinValue)
+        {
+            _appliedPercent = currentPct;
+            _pendingDirection = dir;
+            _pendingSinceUtc = nowUtc;
+            return currentPct;
+        }
+
+        if ((nowUtc - _pendingSinceUtc) >= TimeSpan.FromSeconds(delaySec))
+        {
+            _appliedPercent = targetPct;
+            _pendingDirection = 0;
+            _pendingSinceUtc = DateTime.MinValue;
+            return targetPct;
+        }
+
+        _appliedPercent = currentPct;
+        return currentPct;
+    }
+}
+
 public static class ZenThermalDecoder
 {
     private const uint ThmTconCurTmpRangeSel = 1u << 19;

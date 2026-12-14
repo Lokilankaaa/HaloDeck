@@ -39,6 +39,8 @@ public static class Program
             return PawnIoHardwareDaemon.SetGpdServicePaused(false);
         }
 
+        Win32Interop.TryEnablePerMonitorV2DpiAwareness();
+
         var app = new App();
         app.InitializeComponent();
         return app.Run();

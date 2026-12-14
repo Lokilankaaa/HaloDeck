@@ -2898,6 +2898,15 @@
                       <div class="ck-fan-svg-wrap">
                         ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
                       </div>
+                      <div class="ck-fan-delay-row" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;">
+                        <span style="font-size:11px;color:var(--text-muted);" title="避免短时高负载导致风扇频繁变速；温度 ≥82°C 安全红线始终即时响应">响应延迟</span>
+                        <div style="display:flex;gap:4px;">
+                          ${[0, 3, 5, 8, 10].map((sec) => {
+                            const curDelay = typeof settings.fanCurveResponseDelaySeconds === "number" ? settings.fanCurveResponseDelaySeconds : 5;
+                            return `<button class="bento-link-pill ${curDelay === sec ? "is-sel" : ""}" data-fan-curve-delay="${sec}" data-focusable="true">${sec === 0 ? "即时" : `${sec}s`}</button>`;
+                          }).join("")}
+                        </div>
+                      </div>
                     </div>
                   `)}
                 </div>
@@ -3472,6 +3481,15 @@
                   </div>
                 </div>
                 ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
+                <div class="fan-delay-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">
+                  <span style="font-size:11.5px;color:var(--text-muted);" title="避免打开软件等短时脉冲导致风扇频繁拉转；≥82°C 安全红线始终即时响应">温控响应延迟</span>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                    ${[0, 3, 5, 8, 10].map((sec) => {
+                      const curDelay = typeof settings.fanCurveResponseDelaySeconds === "number" ? settings.fanCurveResponseDelaySeconds : 5;
+                      return `<button class="pill-btn small ${curDelay === sec ? "active" : ""}" data-fan-curve-delay="${sec}" data-focusable="true">${sec === 0 ? "即时" : `${sec}s`}</button>`;
+                    }).join("")}
+                  </div>
+                </div>
                 ${state.fanNodesOpen ? `
                   <div style="display:flex;justify-content:flex-end;gap:6px;margin:6px 0;">
                     <button id="btnAddFanCurve" class="pill-btn small" data-focusable="true">+ 新建曲线</button>
@@ -6614,6 +6632,10 @@
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
       const physicalMenuQam = settings.interceptPhysicalMenuButton !== false;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
+      const origL4State = gpd?.connected ? resolveGpdSlotState(gpd.l4Mode, gpd.l4Slots, gpd.l4KeyCode, gpd.l4ComboCodes) : null;
+      const origR4State = gpd?.connected ? resolveGpdSlotState(gpd.r4Mode, gpd.r4Slots, gpd.r4KeyCode, gpd.r4ComboCodes) : null;
+      const l4Dirty = !!origL4State && (origL4State.legacyMode0 || draft.l4Key !== origL4State.key || JSON.stringify(normalizeComboCodesList(draft.l4Combo || [])) !== JSON.stringify(origL4State.combo || []));
+      const r4Dirty = !!origR4State && (origR4State.legacyMode0 || draft.r4Key !== origR4State.key || JSON.stringify(normalizeComboCodesList(draft.r4Combo || [])) !== JSON.stringify(origR4State.combo || []));
       const displayModel = getDisplayModel();
       const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
 
@@ -6628,11 +6650,11 @@
             <div class="backkey-slot-list compact" style="margin-bottom:8px;">
               <button id="btnPickL4" class="backkey-slot-row btn-like" data-focusable="true">
                 <strong>L4 左背键</strong>
-                <span id="l4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.l4Key, draft.l4Combo))} ▸</span>
+                <span id="l4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.l4Key, draft.l4Combo))}${l4Dirty ? " · 未写入" : ""} ▸</span>
               </button>
               <button id="btnPickR4" class="backkey-slot-row btn-like" data-focusable="true">
                 <strong>R4 右背键</strong>
-                <span id="r4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.r4Key, draft.r4Combo))} ▸</span>
+                <span id="r4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.r4Key, draft.r4Combo))}${r4Dirty ? " · 未写入" : ""} ▸</span>
               </button>
             </div>
             <div style="display:flex;gap:6px;">
@@ -8665,6 +8687,18 @@
           const curveId = el.dataset.selectFanCurve;
           const res = await rpc("setFanMode", { mode: "curve", curveId });
           showToast(res?.message || "已应用所选风扇温度曲线", res?.hardwareApplied ? "success" : "info");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-fan-curve-delay]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        try {
+          const seconds = Number(el.dataset.fanCurveDelay);
+          const res = await rpc("setFanCurveResponseDelay", { seconds });
+          showToast(res?.message || `风扇响应延迟已设为 ${seconds}s`, "success");
         } catch (err) {
           showToast(err.message, "error");
         }
@@ -10820,8 +10854,10 @@
       comboCodes: curCombo.length ? [...curCombo] : (curSingle > 0 ? [curSingle] : [])
     };
 
+    const gpdHw = state.snapshot?.gpdController;
+    const hwLabel = slot === "l4" ? (gpdHw?.l4KeyLabel || "未映射") : (gpdHw?.r4KeyLabel || "未映射");
     document.getElementById("modalTitle").textContent = `配置${slotTitle}映射`;
-    document.getElementById("modalSubtitle").textContent = `当前草稿：${curDesc}（选中后请点击「应用到手柄」写入 Flash）`;
+    document.getElementById("modalSubtitle").textContent = `芯片当前：${hwLabel} · 草稿：${curDesc}（选中后请点击「应用到手柄」写入 Flash）`;
     const body = document.getElementById("modalBody");
 
     const startLiveRecording = () => {
@@ -12380,6 +12416,15 @@
       }
       const hid = CODE_TO_HID_MAP[e.code];
       if (hid) {
+        const gpd = state.snapshot?.gpdController;
+        if (gpd?.connected && (hid === 0x0069 || hid === 0x006A)) {
+          const l4Has = gpd.l4KeyCode === hid || (Array.isArray(gpd.l4ComboCodes) && gpd.l4ComboCodes.includes(hid));
+          const r4Has = gpd.r4KeyCode === hid || (Array.isArray(gpd.r4ComboCodes) && gpd.r4ComboCodes.includes(hid));
+          if ((hid === 0x0069 && !l4Has) || (hid === 0x006A && !r4Has)) {
+            e.preventDefault();
+            return;
+          }
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -12396,6 +12441,15 @@
     if (state.backModal.open && state.backModal.tab === "record" && state.backModal.recordingActive) {
       const hid = CODE_TO_HID_MAP[e.code];
       if (hid) {
+        const gpd = state.snapshot?.gpdController;
+        if (gpd?.connected && (hid === 0x0069 || hid === 0x006A)) {
+          const l4Has = gpd.l4KeyCode === hid || (Array.isArray(gpd.l4ComboCodes) && gpd.l4ComboCodes.includes(hid));
+          const r4Has = gpd.r4KeyCode === hid || (Array.isArray(gpd.r4ComboCodes) && gpd.r4ComboCodes.includes(hid));
+          if ((hid === 0x0069 && !l4Has) || (hid === 0x006A && !r4Has)) {
+            e.preventDefault();
+            return;
+          }
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
