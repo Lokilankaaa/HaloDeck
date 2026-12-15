@@ -4448,7 +4448,7 @@
     const navItems = [
       { id: "gamepad", label: isDesktop ? "快捷键" : "手柄与按键", desc: isDesktop ? "键盘热键 · 侧栏 · 冰箱" : "背键 · 陀螺仪 · 菜单键" },
       { id: "system", label: "外观与系统", desc: isDesktop ? "运行模式 · 主题 · 电源" : "布局 · 主题 · 电源偏好" },
-      { id: "components", label: "组件与许可", desc: isDesktop ? "超分内核 · 开源许可" : "驱动 · 超分内核 · MIT" },
+      { id: "components", label: "组件与许可", desc: isDesktop ? "超分内核 · 开源许可" : "驱动 · 超分内核 · 许可" },
       { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 诊断信息", dot: hasUpd },
       { id: "community", label: "社区与支持", desc: "开源仓库 · 作者主页" }
     ];
@@ -5242,11 +5242,12 @@
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <strong class="about-brand-name">HaloDeck</strong>
                   <span class="hh-card-badge">v${esc(curVer)}</span>
+                  <span class="hh-card-badge">GPL-3.0 免费开源</span>
                   ${hasUpd
                     ? `<span class="hh-card-badge live">发现新版 v${esc(upd.latestVersion)}${upd.isPrerelease ? " RC" : ""}</span>`
                     : (upd ? `<span class="hh-card-badge live">已是最新版本</span>` : `<span class="hh-card-badge">点击检查更新</span>`)}
                 </div>
-                <span class="cw-row-sub">全平台游戏控制中心 · GPD 掌机直控与桌面超分伴侣 · 完整保留本地配置原地升级</span>
+                <span class="cw-row-sub">原作者 Lokilankaaa · 唯一官方免费地址 github.com/Lokilankaaa/HaloDeck（如花钱购买或遇付费网盘请立刻退款）</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -5452,11 +5453,14 @@
             </div>
             <div class="community-hero-copy">
               <h3>开源 · 免费 · 为掌机玩家而生</h3>
-              <p>HaloDeck 遵循 MIT 开源协议持续迭代，所有功耗调优、FSR 4 / XeFG 超分部署与社区插件沙箱均永久免费开放。欢迎在 GitHub 点亮 Star、提交反馈或共同参与贡献。</p>
+              <p>HaloDeck 由 Lokilankaaa 原创并遵循 GNU GPL-3.0 强开源协议永久免费发布。所有功耗调优、FSR 4 / XeFG 超分部署与社区插件沙箱均免费开放；任何修改、换皮或二次分发必须保留原作者署名并同步公开全部修改源码。</p>
               <div class="community-hero-pills">
-                <span class="hh-card-badge live">MIT 开源协议</span>
+                <span class="hh-card-badge live">GPL-3.0 开源协议</span>
                 <span class="hh-card-badge">永久免费 · 无广告</span>
                 <span class="hh-card-badge">本地运行 · 零遥测</span>
+              </div>
+              <div style="margin-top:10px;padding:8px 11px;border-radius:9px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.32);font-size:12px;line-height:1.5;color:#fcd34d;">
+                ⚠ 官方防倒卖声明：HaloDeck 唯一官方免费渠道为 github.com/Lokilankaaa/HaloDeck，从未授权任何收费网盘、付费群或第三方倒卖。若你是花钱购买或遇到抹除署名的换皮收款版本，请立即申请退款并警惕二次打包安全风险。
               </div>
             </div>
           </div>

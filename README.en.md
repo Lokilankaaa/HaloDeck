@@ -18,6 +18,11 @@
 
 HaloDeck unifies **native GPD Win 5 open TDP / dual-fan EC curves / zero-ghost back buttons**, **zero-driver BMI160/BMI260 gyroscope aiming & Cemuhook DSU**, **Battery Health & Smart Charging Care**, **hook-free ETW / NVML / RTSS performance HUD**, **1-click OptiScaler management (700+ official Wiki compat catalog · FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X / RTX 40/50 native DLSS-G)**, **automatic cover scraping for custom & non-Steam games**, **Game Fridge instant process freeze**, a **Decky-style plugin ecosystem (`--plugin-worker`)**, and **atomic resumable SHA-256 self-updates**. On non-GPD handhelds (ROG Ally, Legion Go, etc.) and desktop/laptop PCs, HaloDeck automatically runs in **Zero-Driver Coexist / Desktop Mode** without conflicting with OEM thermal utilities.
 
+> [!IMPORTANT]
+> **Official Free Distribution & GPL-3.0 Copyleft Notice**
+> - **Only Official Source**: [GitHub Releases](https://github.com/Lokilankaaa/HaloDeck/releases). HaloDeck is **100% free** and has **never authorized paid netdisks, paid groups, or rebranded resellers**. If you paid for HaloDeck or a rebranded fork, request a refund immediately and beware of tampered binaries.
+> - **GPL-3.0 Requirement**: HaloDeck is licensed under **[GNU GPL v3.0](LICENSE)**. Any modified, rebranded, or redistributed build **must preserve original copyright/license notices and publish the complete corresponding source code under GPL-3.0**. Closed-source rebrands violate copyright law.
+
 ---
 
 ## Visual Showcase
@@ -164,7 +169,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
 
 ## License & Acknowledgments
 
-Released under the **[MIT License](LICENSE)**.
+Released under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for third-party component and contributor notices.
+
+> Under GPL-3.0, any modified or rebranded distribution of HaloDeck **must retain original copyright notices and make its complete corresponding source code available under GPL-3.0**.
 
 Special thanks to the open-source projects that make HaloDeck possible:
 - [**PawnIO**](https://github.com/namazso/PawnIO) (by `namazso`) — Signed kernel driver for SMU/EC control
