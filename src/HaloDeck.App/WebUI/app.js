@@ -5504,7 +5504,7 @@
             </div>
             <div class="social-card-copy">
               <strong>作者哔哩哔哩主页</strong>
-              <span>嗷嗷嗷嗷的猫神 · 版本演示、实机测帧与掌机调优视频</span>
+              <span>Lokilankaaa · 版本演示、实机测帧与掌机调优视频</span>
             </div>
             <span class="social-card-url">b23.tv/pANRtSc</span>
           </button>
