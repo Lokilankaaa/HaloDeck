@@ -18,6 +18,11 @@
 
 HaloDeck 将 **GPD Win 5 原生 SMU 功耗墙 / 双风扇 EC 控温 / 零冲突背键**、**零驱动 BMI160/BMI260 陀螺仪体感瞄准 & Cemuhook DSU**、**电池健康与智能充电养护**、**无钩子 ETW / NVML / RTSS 帧率悬浮窗**、**OptiScaler 超分管理（700+ 官方兼容库 · FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X / RTX 40/50 原生 DLSS-G）**、**自定义/非 Steam 游戏自动封面刮削**、**游戏冰箱一键冻结**、**Decky 风格插件商店（内置零依赖 `.NET 8` C# 插件运行器 `--plugin-worker`）** 以及 **应用内断点续传原地自我更新** 集于一身。在非 GPD 掌机（ROG Ally / Legion Go 等）与台式机/笔记本上自动启用 **零内核驱动共存/桌面轻量模式**，不与原厂控制中心冲突。
 
+> [!IMPORTANT]
+> **官方免费与开源合规声明（防倒卖 / 防套壳）**
+> - **唯一官方免费发布渠道**：[GitHub Releases](https://github.com/Lokilankaaa/HaloDeck/releases)（软件内置免费国内下载加速线路与 SHA-256 校验自动更新）。HaloDeck **永久免费、无任何收费网盘 / 付费群 / 第三方授权倒卖**；若你通过闲鱼、收费网盘或换皮软件（如抹除原作者署名的第三方套壳程序）付费获取，请立刻申请退款并警惕二次打包夹带恶意代码的风险。
+> - **GPL-3.0 强开源约束**：本项目采用 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议。**任何修改、换皮或二次分发本软件（哪怕部分复用界面或代码）的个人或团队，必须完整保留原作者（Lokilankaaa / HaloDeck）版权与协议声明，且必须以 GPL-3.0 公开其修改后的全部完整源码**；否则自动丧失授权并构成软件著作权侵权。
+
 ---
 
 ## 界面与官方插件实拍
@@ -198,7 +203,9 @@ HaloDeck/
 
 ## 开源协议与致谢
 
-本项目基于 **[MIT License](LICENSE)** 开源。
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 开源（第三方组件与社区贡献声明详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。
+
+> 依据 GPL-3.0 条款，任何基于 HaloDeck 进行修改、换皮或二次分发的衍生作品，**必须完整保留原版权与协议声明，并同步公开其修改后的全部完整源代码**。严禁抹除原作者署名进行闭源分发或收费套壳。
 
 衷心感谢以下开源项目与作者：
 - [**PawnIO**](https://github.com/namazso/PawnIO)（by `namazso`）— 签名内核驱动底座，支持 SMU/EC 硬件控制
