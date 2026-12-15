@@ -995,7 +995,7 @@
       "关注 Lokilankaaa 开源动态、插件生态与新工具发布": "Follow Lokilankaaa for updates, plugins, and new handheld tools",
       "前往 B 站 ↗": "Open Bilibili ↗",
       "作者哔哩哔哩主页": "Author's Bilibili",
-      "嗷嗷嗷嗷的猫神 · 版本演示、实机测帧与掌机调优视频": "Release demos, live FPS tests, and handheld tuning guides",
+      "Lokilankaaa · 版本演示、实机测帧与掌机调优视频": "Lokilankaaa · Release demos, live FPS tests, and handheld tuning guides",
 
       // Tab 5 Plugins & QAM Plugins
       "社区插件": "Community Plugins",
