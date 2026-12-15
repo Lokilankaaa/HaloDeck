@@ -51,7 +51,7 @@ public sealed class HardwareDaemonStatus
 /// </summary>
 public sealed class PawnIoHardwareDaemon : ServiceBase
 {
-    public const int CurrentDaemonVersion = 8;
+    public const int CurrentDaemonVersion = 9;
     public const string WindowsServiceName = "HaloDeckHardwareSvc";
     public const string PipeName = "HaloDeck.Hardware.v1";
 
@@ -116,6 +116,8 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
     private string _fanMode = "auto";
     private int _manualFanPercent = 55;
+    private int _fanCurveResponseDelaySeconds = FanCurveResponseDelayFilter.DefaultDelaySeconds;
+    private readonly FanCurveResponseDelayFilter _fanCurveDelayFilter = new();
     private List<FanCurvePoint> _activeCurvePoints = FanCurveEvaluator.CreateDefaultCurves()[1].Points;
     private int _lastTempC = 48;
     private int _lastSmuCpuTempC;
@@ -272,6 +274,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _lastPmReadUtc = DateTime.MinValue;
             _pmResolveFailures = 0;
             _lastFanHeartbeatUtc = nowUtc;
+            _fanCurveDelayFilter.Reset();
             _fanController.NotifyResume(nowUtc);
         }
         _tdpReconciler.NotifyPowerResume(nowUtc, source);
@@ -701,11 +704,12 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                                 {
                                     case FanWatchdogActionKind.ApplyDesiredMode:
                                         _lastTempC = fanDecision.EffectiveTempC;
-                                        ecWriteFailed = !ApplyFanModeLocked(
+                                        ecWriteFailed = !ApplyFanModeCoreLocked(
                                             fanDecision.EffectiveMode,
                                             _manualFanPercent,
                                             fanDecision.EffectiveTempC,
-                                            forceWrite: fanDecision.ForceWrite);
+                                            forceWrite: fanDecision.ForceWrite,
+                                            immediateCurveApply: fanDecision.ReinitEcBeforeWrite);
                                         break;
 
                                     case FanWatchdogActionKind.TemporaryThermalFallbackToAuto:
@@ -869,6 +873,10 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                 string mode = (root.TryGetProperty("mode", out var mp) ? mp.GetString() : "auto") ?? "auto";
                 int pct = Math.Clamp(root.TryGetProperty("percent", out var pp) ? pp.GetInt32() : 55, 20, 100);
                 int tempC = root.TryGetProperty("tempC", out var tp) ? Math.Clamp(tp.GetInt32(), 0, 115) : _lastTempC;
+                int? delaySecReq = root.TryGetProperty("responseDelaySeconds", out var dp) && dp.ValueKind == JsonValueKind.Number
+                    ? FanCurveResponseDelayFilter.NormalizeDelaySeconds(dp.GetInt32())
+                    : null;
+                bool immediateReq = !root.TryGetProperty("immediate", out var ip) || ip.ValueKind != JsonValueKind.False;
                 var fpsSample = _fpsTracker?.GetCurrentFps(_lastTargetPid) ?? (0, 0.0, 0);
 
                 List<FanCurvePoint>? parsedCurve = null;
@@ -883,6 +891,10 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     _lastTempC = tempC;
                     _lastFanHeartbeatUtc = DateTime.UtcNow;
                     _fanController.RecordClientSetFan(mode, tempC, _lastFanHeartbeatUtc);
+                    if (delaySecReq.HasValue)
+                    {
+                        _fanCurveResponseDelaySeconds = delaySecReq.Value;
+                    }
                     if (parsedCurve is { Count: > 0 })
                     {
                         _activeCurvePoints = FanCurveEvaluator.NormalizePoints(parsedCurve);
@@ -902,7 +914,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     bool writeOk = false;
                     WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
                     {
-                        writeOk = ApplyFanModeLocked(mode, pct, tempC, forceWrite: true);
+                        writeOk = ApplyFanModeCoreLocked(mode, pct, tempC, forceWrite: immediateReq, immediateCurveApply: immediateReq);
                         _lastFanRpm = ReadFanRpmInternal();
                     });
                     if (!writeOk)
@@ -912,7 +924,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                         {
                             WithNamedMutex(@"Global\Access_ISABUS.HTP.Method", () =>
                             {
-                                writeOk = ApplyFanModeLocked(mode, pct, tempC, forceWrite: true);
+                                writeOk = ApplyFanModeCoreLocked(mode, pct, tempC, forceWrite: true, immediateCurveApply: immediateReq);
                                 _lastFanRpm = ReadFanRpmInternal();
                             });
                         }
@@ -1063,6 +1075,14 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
                     if (!okFast) okFast = SendMp1MailboxCommandWithRetry(0x15, fastMw, out fastRsp);
                     if (!okSlow) okSlow = SendMp1MailboxCommandWithRetry(0x16, slowMw, out slowRsp);
                 }
+
+                // On confirmed Strix Halo (PM Table 0x0064xxxx), also align APU_SLOW_LIMIT (MP1 0x23) best-effort
+                // so neither lower flat-lock caps nor high-watt (>70W) targets conflict with BIOS APU_SLOW defaults.
+                if (_pmTableVersion.StartsWith("0x0064", StringComparison.OrdinalIgnoreCase))
+                {
+                    _ = SendMp1MailboxCommand(0x23, slowMw, out _);
+                }
+
                 success = true;
                 return;
             }
@@ -1101,9 +1121,28 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             _lastPmReadUtc = DateTime.MinValue;
             _lastError = string.Empty;
 
-            // Force a real hardware PM-table readback after a brief settle so BIOS clamps or PMF overrides surface immediately
+            // Force a real hardware PM-table readback after a brief settle so BIOS clamps or PMF overrides surface immediately.
             Thread.Sleep(110);
             TryRefreshPmTableLocked(force: true);
+
+            // If real PM-table readback still overshoots requested target (e.g. SMU contention dropped 0x15/0x16
+            // or AMD PMF raced in during the write), immediately re-assert once and re-verify.
+            var target = new TdpPowerTarget(watts, slowWatts, fastWatts);
+            if (TdpLockPolicy.HasHardwareOvershoot(target, _hwStapmLimitWatts, _hwSlowLimitWatts, _hwFastLimitWatts))
+            {
+                WithNamedMutex(@"Global\Access_PCI", () =>
+                {
+                    _ = SendMp1MailboxCommandWithRetry(0x14, stapmMw, out _);
+                    _ = SendMp1MailboxCommandWithRetry(0x15, fastMw, out _);
+                    _ = SendMp1MailboxCommandWithRetry(0x16, slowMw, out _);
+                    if (_pmTableVersion.StartsWith("0x0064", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ = SendMp1MailboxCommand(0x23, slowMw, out _);
+                    }
+                });
+                Thread.Sleep(90);
+                TryRefreshPmTableLocked(force: true);
+            }
         }
         else
         {
@@ -1222,7 +1261,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             return;
         }
 
-        TimeSpan refreshInterval = _tdpLockActive ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(10);
+        TimeSpan refreshInterval = _tdpLockActive ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(10);
         if (!force && (DateTime.UtcNow - _lastPmReadUtc) < refreshInterval)
         {
             return;
@@ -1354,7 +1393,15 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
     private DateTime _lastEcPwmWriteUtc = DateTime.MinValue;
 
-    private bool ApplyFanModeLocked(string mode, int manualPct, int tempC, bool forceWrite = false)
+    private bool ApplyFanModeLocked(string mode, int manualPct, int tempC, bool forceWrite = false) =>
+        ApplyFanModeCoreLocked(mode, manualPct, tempC, forceWrite, immediateCurveApply: forceWrite);
+
+    private bool ApplyFanModeCoreLocked(
+        string mode,
+        int manualPct,
+        int tempC,
+        bool forceWrite,
+        bool immediateCurveApply)
     {
         string normalized = mode.Trim().ToLowerInvariant();
         string prevMode = _fanMode;
@@ -1371,6 +1418,7 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
 
         if (_fanMode == "auto")
         {
+            _fanCurveDelayFilter.Reset();
             if (forceWrite || prevMode != "auto" || _appliedFanPwm != 0)
             {
                 _appliedFanPwm = 0;
@@ -1382,9 +1430,21 @@ public sealed class PawnIoHardwareDaemon : ServiceBase
             return true;
         }
 
-        int pct = _fanMode == "manual"
-            ? FanCurveEvaluator.ApplySafetyFloor(tempC, _manualFanPercent)
-            : FanCurveEvaluator.Evaluate(tempC, _activeCurvePoints);
+        int pct;
+        if (_fanMode == "manual")
+        {
+            _fanCurveDelayFilter.Reset();
+            pct = FanCurveEvaluator.ApplySafetyFloor(tempC, _manualFanPercent);
+        }
+        else
+        {
+            pct = _fanCurveDelayFilter.Evaluate(
+                tempC,
+                _activeCurvePoints,
+                _fanCurveResponseDelaySeconds,
+                DateTime.UtcNow,
+                forceImmediate: immediateCurveApply || prevMode != _fanMode);
+        }
 
         byte pwm = (byte)Math.Clamp((int)Math.Round(pct / 100.0 * 244.0), 36, 244);
         bool regDrifted = !forceWrite && (EcReadByte(0x047A) != pwm || EcReadByte(0x047B) != pwm);

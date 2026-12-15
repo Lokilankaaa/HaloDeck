@@ -96,6 +96,10 @@ public partial class QamWindow : Window
     {
         try
         {
+            if (QamWebView.CoreWebView2 is not null && Math.Abs(QamWebView.ZoomFactor - 1.0) > 0.01)
+            {
+                QamWebView.ZoomFactor = 1.0;
+            }
             UpdateLayout();
             QamWebView.InvalidateMeasure();
             QamWebView.InvalidateArrange();
@@ -104,6 +108,7 @@ public partial class QamWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != 0)
             {
+                Win32Interop.NudgeWindowPosChanged(hwnd);
                 Win32Interop.RefreshWindowSurface(hwnd);
             }
 
@@ -439,7 +444,45 @@ public partial class QamWindow : Window
 
     private void PositionOnRightEdge()
     {
-        const double panelWidth = 440;
+        const double panelWidth = DisplayGeometryHelper.DefaultQamWidthDip;
+        var hwnd = new WindowInteropHelper(this).Handle;
+
+        // Prefer the monitor currently hosting the active game/foreground window so QAM docks cleanly on
+        // external monitors with mixed DPI scales instead of using boot-frozen SystemParameters metrics (Issue #15).
+        nint targetMonitorAnchor = _previousForegroundHwnd != 0 && Win32Interop.IsWindow(_previousForegroundHwnd)
+            ? _previousForegroundHwnd
+            : 0;
+
+        if (Win32Interop.TryGetMonitorBoundsAndDpi(targetMonitorAnchor, out var monPx, out _, out double scaleX, out double scaleY))
+        {
+            var layout = DisplayGeometryHelper.ComputeRightEdgeOverlayLayout(
+                monPx.Left,
+                monPx.Top,
+                monPx.Right - monPx.Left,
+                monPx.Bottom - monPx.Top,
+                scaleX,
+                scaleY,
+                panelWidth);
+
+            Width = layout.WidthDip;
+            Height = layout.HeightDip;
+            Left = layout.LeftDip;
+            Top = layout.TopDip;
+
+            if (hwnd != 0)
+            {
+                Win32Interop.SetWindowPos(
+                    hwnd,
+                    Win32Interop.HWND_TOPMOST,
+                    layout.PhysicalX,
+                    layout.PhysicalY,
+                    layout.PhysicalWidth,
+                    layout.PhysicalHeight,
+                    Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_NOOWNERZORDER);
+            }
+            return;
+        }
+
         var screenWidth = SystemParameters.PrimaryScreenWidth;
         var screenHeight = SystemParameters.PrimaryScreenHeight;
         double targetLeft = Math.Max(0, screenWidth - panelWidth);
@@ -449,7 +492,6 @@ public partial class QamWindow : Window
         Left = targetLeft;
         Top = 0;
 
-        var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != 0 && PresentationSource.FromVisual(this)?.CompositionTarget is { } ct)
         {
             int pxX = (int)Math.Round(targetLeft * ct.TransformToDevice.M11);

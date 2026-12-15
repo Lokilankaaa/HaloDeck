@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
@@ -54,6 +56,7 @@ public partial class App : System.Windows.Application
     private nint _lastExternalForegroundHwnd;
     private int _consoleCloseVersion;
     private bool _isConsoleClosingShieldActive;
+    private bool _mainEverFocusedSinceShow;
     private bool _mainWasParkedOffscreen;
     private double _savedMainLeft;
     private double _savedMainTop;
@@ -102,13 +105,23 @@ public partial class App : System.Windows.Application
             bool acquired = false;
             for (int attempt = 0; attempt < (relaunchWaitPid > 0 ? 25 : 1); attempt++)
             {
-                _singleInstanceMutex = new Mutex(true, scopedMutexName, out bool isNew);
+                bool isNew = false;
+                try
+                {
+                    _singleInstanceMutex = CreateUserAccessibleMutex(scopedMutexName, out isNew);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Another instance (typically elevated via Task Scheduler) already owns the mutex.
+                    _singleInstanceMutex = null;
+                    isNew = false;
+                }
                 if (isNew)
                 {
                     acquired = true;
                     break;
                 }
-                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex?.Dispose();
                 _singleInstanceMutex = null;
                 if (relaunchWaitPid > 0)
                 {
@@ -586,7 +599,11 @@ public partial class App : System.Windows.Application
             ScheduleOverlayTopmostBurst(forceReband: true);
         };
 
-        _mainWindow.Activated += (_, _) => UpdateUiActiveFlag();
+        _mainWindow.Activated += (_, _) =>
+        {
+            _mainEverFocusedSinceShow = true;
+            UpdateUiActiveFlag();
+        };
         _mainWindow.Deactivated += (_, _) =>
         {
             UpdateUiActiveFlag();
@@ -649,6 +666,7 @@ public partial class App : System.Windows.Application
         if (_mainWindow is null) return;
         ++_consoleCloseVersion;
         _isConsoleClosingShieldActive = false;
+        _mainEverFocusedSinceShow = false;
         RestoreMainBoundsIfParked();
         EnsureMainWindowWithinVisibleScreen();
         _mainWindow.Opacity = 1.0;
@@ -690,7 +708,22 @@ public partial class App : System.Windows.Application
             Win32Interop.ForceForegroundWindow(mainHwnd, makeTopmost: false);
         }
         _mainWindow.ConsoleWebView.Focus();
+        if (mainHwnd != 0 && Win32Interop.IsWindowOrChildForeground(mainHwnd))
+        {
+            _mainEverFocusedSinceShow = true;
+        }
+        _mainWindow.NotifyDisplayOrDwmChanged();
         UpdateUiActiveFlag();
+
+        // In Windows 11 Xbox Full Screen Experience (Build 26300+), the Xbox shell may briefly reclaim
+        // foreground ~50-120ms after Show(); re-evaluate focus routing so gamepad navigation stays alive.
+        int showVer = _consoleCloseVersion;
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            await Task.Delay(150);
+            if (showVer != _consoleCloseVersion || _mainWindow is not { IsVisible: true }) return;
+            UpdateUiActiveFlag();
+        });
     }
 
     private void EnsureMainWindowWithinVisibleScreen()
@@ -702,10 +735,19 @@ public partial class App : System.Windows.Application
         if (double.IsNaN(winW) || winW <= 0) winW = 1200;
         if (double.IsNaN(winH) || winH <= 0) winH = 640;
 
-        double vsLeft = SystemParameters.VirtualScreenLeft;
-        double vsTop = SystemParameters.VirtualScreenTop;
-        double vsWidth = SystemParameters.VirtualScreenWidth;
-        double vsHeight = SystemParameters.VirtualScreenHeight;
+        var hwnd = new WindowInteropHelper(_mainWindow).Handle;
+        Rect work = SystemParameters.WorkArea;
+        if (Win32Interop.TryGetMonitorBoundsAndDpi(hwnd, out _, out var workPx, out double scaleX, out double scaleY))
+        {
+            var (wl, wt, ww, wh) = DisplayGeometryHelper.ComputeWorkAreaDip(
+                workPx.Left, workPx.Top, workPx.Right - workPx.Left, workPx.Bottom - workPx.Top, scaleX, scaleY);
+            work = new Rect(wl, wt, ww, wh);
+        }
+
+        double vsLeft = Math.Min(SystemParameters.VirtualScreenLeft, work.Left);
+        double vsTop = Math.Min(SystemParameters.VirtualScreenTop, work.Top);
+        double vsWidth = Math.Max(SystemParameters.VirtualScreenWidth, work.Width);
+        double vsHeight = Math.Max(SystemParameters.VirtualScreenHeight, work.Height);
 
         bool outOfBounds =
             double.IsNaN(_mainWindow.Left) ||
@@ -717,10 +759,10 @@ public partial class App : System.Windows.Application
 
         if (outOfBounds)
         {
-            var work = SystemParameters.WorkArea;
             _mainWindow.Left = work.Left + Math.Max(0, (work.Width - winW) / 2.0);
             _mainWindow.Top = work.Top + Math.Max(0, (work.Height - winH) / 2.0);
         }
+        _mainWindow.ClampWindowToWorkArea();
     }
 
     private void HideMainConsoleAndRestoreGame()
@@ -1165,6 +1207,7 @@ public partial class App : System.Windows.Application
         double msSinceShown = (DateTime.UtcNow - _qamWindow.ShownAtUtc).TotalMilliseconds;
         bool selfElevated = Win32Interop.IsCurrentProcessElevated();
         bool fgElevated = !selfElevated && fgPid != 0 && fgPid != (uint)Environment.ProcessId && Win32Interop.IsProcessElevated(fgPid);
+        bool fgXboxShell = IsForegroundXboxOrGamingShell(fg, fgPid);
 
         if (fgElevated && _lastElevatedQamHintPid != fgPid)
         {
@@ -1197,7 +1240,8 @@ public partial class App : System.Windows.Application
                 externalForegroundIsElevated: fgElevated,
                 selfIsElevated: selfElevated,
                 qamWebViewInitialized: _qamWindow.WebViewInitialized,
-                qamEverFocusedSinceShow: _qamWindow.EverFocusedSinceShow))
+                qamEverFocusedSinceShow: _qamWindow.EverFocusedSinceShow,
+                externalForegroundIsXboxOrGamingShell: fgXboxShell))
         {
             _qamWindow.HideWithoutRestoringGame();
             UpdateUiActiveFlag();
@@ -1318,11 +1362,65 @@ public partial class App : System.Windows.Application
         });
     }
 
+    private static string TryGetWindowTitleSafe(nint hwnd)
+    {
+        if (hwnd == 0) return "";
+        try
+        {
+            var sb = new System.Text.StringBuilder(128);
+            int len = Win32Interop.GetWindowTextW(hwnd, sb, sb.Capacity);
+            return len > 0 ? sb.ToString(0, len) : "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static bool IsForegroundXboxOrGamingShell(nint fg, uint fgPid)
+    {
+        if (fg == 0 || fgPid == 0 || fgPid == (uint)Environment.ProcessId)
+        {
+            return false;
+        }
+
+        string procName = TryGetProcessNameSafe((int)fgPid);
+        string className = TryGetWindowClassNameSafe(fg);
+        string childProcName = string.Empty;
+        string title = string.Empty;
+
+        if (string.Equals(procName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(className, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+        {
+            nint coreChild = Win32Interop.FindWindowExW(fg, 0, "Windows.UI.Core.CoreWindow", null);
+            if (coreChild != 0)
+            {
+                Win32Interop.GetWindowThreadProcessId(coreChild, out uint childPid);
+                if (childPid != 0 && childPid != fgPid)
+                {
+                    childProcName = TryGetProcessNameSafe((int)childPid);
+                }
+            }
+            if (string.IsNullOrEmpty(childProcName))
+            {
+                title = TryGetWindowTitleSafe(fg);
+            }
+        }
+
+        return FrontendFocusArbitrator.IsXboxOrGamingShellForeground(procName, childProcName, className, title);
+    }
+
     private void UpdateUiActiveFlag()
     {
         if (_inputHub is null) return;
         nint fg = Win32Interop.GetForegroundWindow();
         bool desktopHasNoForeground = fg == 0;
+
+        uint fgPid = 0;
+        if (fg != 0)
+        {
+            Win32Interop.GetWindowThreadProcessId(fg, out fgPid);
+        }
 
         bool qamInteractive = _qamWindow is { IsInteractiveVisible: true };
         nint qamHwnd = qamInteractive ? new WindowInteropHelper(_qamWindow!).Handle : 0;
@@ -1331,17 +1429,24 @@ public partial class App : System.Windows.Application
         bool qamFocusBlockedByElevation = false;
         if (qamInteractive && !qamFocused && fg != 0 && !Win32Interop.IsCurrentProcessElevated())
         {
-            Win32Interop.GetWindowThreadProcessId(fg, out uint fgPid);
             if (fgPid != 0 && fgPid != (uint)Environment.ProcessId && Win32Interop.IsProcessElevated(fgPid))
             {
                 qamFocusBlockedByElevation = true;
             }
         }
 
-        bool mainVisible = _mainWindow is { IsVisible: true } && !_isConsoleClosingShieldActive;
+        bool mainVisible = _mainWindow is { IsVisible: true, WindowState: not WindowState.Minimized } && !_isConsoleClosingShieldActive;
         nint mainHwnd = mainVisible ? new WindowInteropHelper(_mainWindow!).Handle : 0;
         bool mainFocused = mainVisible &&
                            (_mainWindow!.IsActive || Win32Interop.IsWindowOrChildForeground(mainHwnd));
+        if (mainFocused)
+        {
+            _mainEverFocusedSinceShow = true;
+        }
+
+        bool fgXboxShell = (qamInteractive && !qamFocused) || (mainVisible && !mainFocused)
+            ? IsForegroundXboxOrGamingShell(fg, fgPid)
+            : false;
 
         bool tabTipVisible = HandheldToolboxService.ShouldCloseFromHookSnapshotFast();
 
@@ -1353,7 +1458,9 @@ public partial class App : System.Windows.Application
             desktopHasNoForeground,
             qamFocusBlockedByElevation,
             tabTipVisible: tabTipVisible,
-            qamEverFocusedSinceShow: _qamWindow?.EverFocusedSinceShow ?? true);
+            qamEverFocusedSinceShow: _qamWindow?.EverFocusedSinceShow ?? true,
+            foregroundIsXboxOrGamingShell: fgXboxShell,
+            mainEverFocusedSinceShow: _mainEverFocusedSinceShow);
 
         _inputHub.ActiveUiTarget = nextTarget;
 
@@ -1575,13 +1682,61 @@ public partial class App : System.Windows.Application
         return false;
     }
 
+    private static Mutex CreateUserAccessibleMutex(string name, out bool createdNew)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is { } userSid)
+            {
+                var security = new MutexSecurity();
+                security.AddAccessRule(new MutexAccessRule(
+                    userSid,
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
+                return MutexAcl.Create(true, name, out createdNew, security);
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Fall back to default ACL when security descriptor setup is unsupported
+        }
+
+        return new Mutex(true, name, out createdNew);
+    }
+
+    private static EventWaitHandle CreateUserAccessibleEvent(string name)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is { } userSid)
+            {
+                var security = new EventWaitHandleSecurity();
+                security.AddAccessRule(new EventWaitHandleAccessRule(
+                    userSid,
+                    EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize,
+                    AccessControlType.Allow));
+                return EventWaitHandleAcl.Create(false, EventResetMode.AutoReset, name, out _, security);
+            }
+        }
+        catch
+        {
+            // Fall back to default ACL
+        }
+
+        return new EventWaitHandle(false, EventResetMode.AutoReset, name);
+    }
+
     private void RegisterSingleInstanceIpcWaiters()
     {
         try
         {
-            _showConsoleEvent = new EventWaitHandle(
-                false,
-                EventResetMode.AutoReset,
+            _showConsoleEvent = CreateUserAccessibleEvent(
                 GetScopedSingleInstanceName(SingleInstanceShowConsoleEvent));
             _showConsoleWaitHandle = ThreadPool.RegisterWaitForSingleObject(
                 _showConsoleEvent,
@@ -1606,9 +1761,7 @@ public partial class App : System.Windows.Application
                 Timeout.Infinite,
                 executeOnlyOnce: false);
 
-            _toggleQamEvent = new EventWaitHandle(
-                false,
-                EventResetMode.AutoReset,
+            _toggleQamEvent = CreateUserAccessibleEvent(
                 GetScopedSingleInstanceName(SingleInstanceToggleQamEvent));
             _toggleQamWaitHandle = ThreadPool.RegisterWaitForSingleObject(
                 _toggleQamEvent,

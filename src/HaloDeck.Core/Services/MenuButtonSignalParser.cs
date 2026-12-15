@@ -161,7 +161,7 @@ public sealed class KeyCaptureDiagnosticSession
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("=== HaloDeck 实体菜单键抓包诊断报告 ===");
+        sb.AppendLine("=== HaloDeck 物理按键信号抓包诊断报告 ===");
         sb.AppendLine($"抓包时长: {durationMs} ms | 捕获事件数: {snapshot.Count}");
         sb.AppendLine($"HaloDeck 权限: {(env.SelfElevated ? "管理员 (High IL)" : "普通用户态 (Medium IL)")}");
         sb.AppendLine($"硬件开关: 切换鼠标键(F13)拦截={(env.InterceptPhysicalMenuButton ? "开" : "关")} | Guide(0x0400)={(env.InterceptGuideMenuButton ? "开" : "关")}");

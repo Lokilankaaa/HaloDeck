@@ -38,14 +38,31 @@ public static class TdpLockPolicy
         int fastPptWatts)
     {
         int stapm = Math.Clamp(stapmWatts, MinStapmWatts, MaxStapmWatts);
+        if (flatPowerLock)
+        {
+            return new TdpPowerTarget(stapm, stapm, stapm);
+        }
+
         int slow = unlockThreeStagePower
             ? Math.Clamp(slowPptWatts, MinStapmWatts, MaxSlowPptWatts)
             : stapm;
         int fast = unlockThreeStagePower
             ? Math.Clamp(fastPptWatts, MinStapmWatts, MaxFastPptWatts)
-            : (flatPowerLock ? stapm : Math.Min(MaxFastPptWatts, stapm + 2));
+            : Math.Min(MaxFastPptWatts, stapm + 2);
 
         return new TdpPowerTarget(stapm, slow, fast);
+    }
+
+    public static bool HasHardwareOvershoot(
+        TdpPowerTarget target,
+        double? hwStapmWatts,
+        double? hwSlowWatts,
+        double? hwFastWatts,
+        double toleranceWatts = 2.0)
+    {
+        return (hwStapmWatts.HasValue && (hwStapmWatts.Value - target.StapmWatts) >= toleranceWatts) ||
+               (hwSlowWatts.HasValue && (hwSlowWatts.Value - target.SlowWatts) >= toleranceWatts) ||
+               (hwFastWatts.HasValue && (hwFastWatts.Value - target.FastWatts) >= toleranceWatts);
     }
 
     public static TdpPowerTarget ResolveEffectiveTarget(

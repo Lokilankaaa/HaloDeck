@@ -24,6 +24,82 @@ public static class FrontendFocusArbitrator
         return msSinceLastButtonOrTrigger >= 0 && msSinceLastButtonOrTrigger <= RecentGamepadCloseWindowMs;
     }
 
+    private static readonly HashSet<string> XboxOrGamingShellProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "XboxPcApp",
+        "XboxPcAppFT",
+        "XboxApp",
+        "GameBar",
+        "XboxGameBar",
+        "XboxGameBarWidgets",
+        "GameBarFTServer",
+        "GameBarPresenceWriter",
+        "XboxGameOverlay",
+        "GamingServices",
+        "ShellHost",
+        "ShellExperienceHost"
+    };
+
+    private static readonly HashSet<string> XboxHostedAppProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "XboxPcApp",
+        "XboxPcAppFT",
+        "XboxApp",
+        "GameBar",
+        "XboxGameBar",
+        "XboxGameBarWidgets",
+        "XboxGameOverlay"
+    };
+
+    private static string NormalizeProcessName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+        string trimmed = name.Trim();
+        return trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? trimmed[..^4]
+            : trimmed;
+    }
+
+    /// <summary>
+    /// Detects Windows 11 Xbox Full Screen Experience (Build 26300+) and Game Bar shell foreground hosts
+    /// that aggressively police/reclaim Win32 focus over visible HaloDeck windows (Issue #12).
+    /// </summary>
+    public static bool IsXboxOrGamingShellForeground(
+        string? foregroundProcessName,
+        string? hostedCoreWindowProcessName = null,
+        string? windowClassName = null,
+        string? windowTitle = null)
+    {
+        string fgProc = NormalizeProcessName(foregroundProcessName);
+        if (fgProc.Length > 0 && XboxOrGamingShellProcesses.Contains(fgProc))
+        {
+            return true;
+        }
+
+        string childProc = NormalizeProcessName(hostedCoreWindowProcessName);
+        if (childProc.Length > 0 && XboxHostedAppProcesses.Contains(childProc))
+        {
+            return true;
+        }
+
+        // In Win11 Xbox Full Screen Experience (Build 26300+), ApplicationFrameHost hosts the Xbox app;
+        // if CoreWindow PID lookup is restricted by UIPI, fall back to the frame window title.
+        if (string.Equals(fgProc, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(windowClassName?.Trim(), "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(windowTitle))
+        {
+            string title = windowTitle.Trim();
+            if (string.Equals(title, "Xbox", StringComparison.OrdinalIgnoreCase) ||
+                title.StartsWith("Xbox ", StringComparison.OrdinalIgnoreCase) ||
+                title.StartsWith("Game Bar", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static string? ResolveActiveUiTarget(
         bool qamInteractiveVisible,
         bool qamActiveOrForeground,
@@ -32,7 +108,9 @@ public static class FrontendFocusArbitrator
         bool desktopHasNoForeground,
         bool qamFocusBlockedByElevation = false,
         bool tabTipVisible = false,
-        bool qamEverFocusedSinceShow = true)
+        bool qamEverFocusedSinceShow = true,
+        bool foregroundIsXboxOrGamingShell = false,
+        bool mainEverFocusedSinceShow = true)
     {
         if (tabTipVisible)
         {
@@ -40,12 +118,20 @@ public static class FrontendFocusArbitrator
         }
 
         if (qamInteractiveVisible &&
-            (qamActiveOrForeground || desktopHasNoForeground || qamFocusBlockedByElevation || !qamEverFocusedSinceShow))
+            (qamActiveOrForeground ||
+             desktopHasNoForeground ||
+             qamFocusBlockedByElevation ||
+             !qamEverFocusedSinceShow ||
+             foregroundIsXboxOrGamingShell))
         {
             return "qam";
         }
 
-        if (mainVisible && (mainActiveOrForeground || desktopHasNoForeground))
+        if (mainVisible &&
+            (mainActiveOrForeground ||
+             desktopHasNoForeground ||
+             !mainEverFocusedSinceShow ||
+             foregroundIsXboxOrGamingShell))
         {
             return "console";
         }
@@ -77,7 +163,8 @@ public static class FrontendFocusArbitrator
         bool externalForegroundIsElevated = false,
         bool selfIsElevated = false,
         bool qamWebViewInitialized = true,
-        bool qamEverFocusedSinceShow = true)
+        bool qamEverFocusedSinceShow = true,
+        bool externalForegroundIsXboxOrGamingShell = false)
     {
         if (!qamInteractiveVisible || foregroundHwnd == 0 || tabTipVisible)
         {
@@ -91,6 +178,13 @@ public static class FrontendFocusArbitrator
         }
 
         if (foregroundPid == 0 || foregroundPid == selfPid)
+        {
+            return false;
+        }
+
+        // In Windows 11 Xbox Full Screen Experience (Build 26300+), XboxPcApp / GameBar / ShellHost
+        // frequently retain or reclaim Win32 foreground over topmost overlays; never auto-dismiss QAM.
+        if (externalForegroundIsXboxOrGamingShell)
         {
             return false;
         }

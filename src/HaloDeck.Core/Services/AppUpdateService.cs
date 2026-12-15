@@ -801,6 +801,29 @@ public sealed class AppUpdateService : IDisposable
                 Start-Sleep -Milliseconds 200
             }
 
+            if ($launchAfterApply) {
+                # Stop any lingering user-session HaloDeck UI processes (SessionId -ne 0) so stale instances
+                # never keep locking HaloDeck.exe/WebView2 or hold RegisterHotKey(F13/Ctrl+Alt+O) after the update.
+                # Never touch Session 0 (HaloDeckHardwareSvc).
+                try {
+                    $staleUi = @(Get-Process -Name 'HaloDeck','HandheldOpti' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 })
+                    if ($staleUi.Count -gt 0) {
+                        $stalePids = ($staleUi | ForEach-Object { $_.Id }) -join ','
+                        Write-UpdateLog "Stopping $($staleUi.Count) lingering user-session HaloDeck UI process(es): $stalePids"
+                        foreach ($sp in $staleUi) {
+                            try { Stop-Process -Id $sp.Id -Force -ErrorAction SilentlyContinue } catch {}
+                        }
+                        for ($w = 0; $w -lt 20; $w++) {
+                            $rem = @(Get-Process -Name 'HaloDeck','HandheldOpti' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 })
+                            if ($rem.Count -eq 0) { break }
+                            Start-Sleep -Milliseconds 150
+                        }
+                    }
+                } catch {
+                    Write-UpdateLog "Cleanup of lingering UI processes failed: $($_.Exception.Message)"
+                }
+            }
+
             Start-Sleep -Milliseconds 400
             $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
             $lockedDir = [System.IO.Path]::Combine($target, ".old_locked_$stamp")

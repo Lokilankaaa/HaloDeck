@@ -22,6 +22,7 @@ public sealed class GpdControllerConfig
     public int LeftDeadzone { get; set; }
     public int RightDeadzone { get; set; }
     public bool ChecksumValid { get; set; }
+    public bool FirmwareHasLeftAltBug { get; set; }
     public string StatusMessage { get; set; } = string.Empty;
 }
 
@@ -218,6 +219,27 @@ public static class GpdV2PacketCodec
     }
 
     /// <summary>
+    /// Filters out GPD Win 5 firmware's unconditional ghost F14 (0x7D) / F15 (0x7E) keystrokes during
+    /// back-button chord recording when those ghost keys are actively suppressed (Issue #14).
+    /// </summary>
+    public static bool ShouldIgnoreGhostFnDuringRecord(uint vkCode, bool suppressGhostF14, bool suppressGhostF15) =>
+        (vkCode == 0x7D && suppressGhostF14) ||
+        (vkCode == 0x7E && suppressGhostF15);
+
+    /// <summary>
+    /// Detects early GPD Win 5 keyboard MCU firmware (&lt;= K1.07) confirmed via live RawInput capture (Issue #14)
+    /// to mistakenly emit Left Ctrl (make=0x1D) when executing 0x00E2 (Left Alt) inside Mode-2 back-button macros.
+    /// Fixed in GPD K1.08 / K1.18+.
+    /// </summary>
+    public static bool HasKnownLeftAltModifierBug(string? firmwareK)
+    {
+        if (string.IsNullOrWhiteSpace(firmwareK)) return false;
+        string clean = firmwareK.Trim().TrimStart('K', 'k');
+        if (!Version.TryParse(clean, out var parsed)) return false;
+        return parsed.Major == 1 && parsed.Minor <= 7;
+    }
+
+    /// <summary>
     /// Maps a Windows Virtual-Key code (WH_KEYBOARD_LL) to the exact USB HID Usage Page 0x07 code expected by GPD V2 firmware.
     /// </summary>
     public static ushort MapWindowsVkToHidUsage(uint vkCode, uint scanCode, uint llkhfFlags)
@@ -381,7 +403,8 @@ public static class GpdV2PacketCodec
             RumbleLevel = Math.Clamp((int)data[RumbleOffset], 0, 2),
             LeftDeadzone = Math.Clamp((int)(sbyte)data[LeftDeadzoneOffset], -10, 10),
             RightDeadzone = Math.Clamp((int)(sbyte)data[RightDeadzoneOffset], -10, 10),
-            ChecksumValid = VerifyChecksum(configBuf)
+            ChecksumValid = VerifyChecksum(configBuf),
+            FirmwareHasLeftAltBug = HasKnownLeftAltModifierBug(fwK)
         };
     }
 

@@ -12,8 +12,11 @@
     <RootNamespace>HaloDeck.App</RootNamespace>
     <Product>HaloDeck</Product>
     <Company>HaloDeck</Company>
-    <Version>0.7.1</Version>
+    <Version>0.7.2</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF + WebView2 require PerMonitorV2 in app.manifest (WinForms ApplicationHighDpiMode is not invoked by WPF StartupObject) -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <StartupObject>HaloDeck.App.Program</StartupObject>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
   </PropertyGroup>
@@ -50,6 +53,12 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="..\..\compat-presets.json" Link="compat-presets.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\LICENSE" Link="LICENSE">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

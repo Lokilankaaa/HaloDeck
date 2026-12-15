@@ -635,6 +635,7 @@
     } else if (name === "powerSettingsPatched" && data) {
       if (state.snapshot?.settings) {
         if (typeof data.currentTdpWatts === "number") state.snapshot.settings.currentTdpWatts = data.currentTdpWatts;
+        if (typeof data.flatPowerLock === "boolean") state.snapshot.settings.flatPowerLock = data.flatPowerLock;
         if (typeof data.unlockThreeStagePower === "boolean") state.snapshot.settings.unlockThreeStagePower = data.unlockThreeStagePower;
         if (typeof data.slowPptWatts === "number") state.snapshot.settings.slowPptWatts = data.slowPptWatts;
         if (typeof data.fastPptWatts === "number") state.snapshot.settings.fastPptWatts = data.fastPptWatts;
@@ -643,15 +644,15 @@
         const hw = state.snapshot.systemControl.hardwareService;
         if (typeof data.appliedTdpWatts === "number") {
           hw.appliedTdpWatts = data.appliedTdpWatts;
-          hw.hwStapmLimitWatts = data.appliedTdpWatts;
+          hw.hwStapmLimitWatts = typeof data.hwStapmLimitWatts === "number" ? data.hwStapmLimitWatts : data.appliedTdpWatts;
         }
         if (typeof data.appliedSlowWatts === "number") {
           hw.appliedSlowWatts = data.appliedSlowWatts;
-          hw.hwSlowLimitWatts = data.appliedSlowWatts;
+          hw.hwSlowLimitWatts = typeof data.hwSlowLimitWatts === "number" ? data.hwSlowLimitWatts : data.appliedSlowWatts;
         }
         if (typeof data.appliedFastWatts === "number") {
           hw.appliedFastWatts = data.appliedFastWatts;
-          hw.hwFastLimitWatts = data.appliedFastWatts;
+          hw.hwFastLimitWatts = typeof data.hwFastLimitWatts === "number" ? data.hwFastLimitWatts : data.appliedFastWatts;
         }
       }
       if (state.activeSliderDrag !== "tdp" && typeof data.currentTdpWatts === "number") {
@@ -2897,6 +2898,15 @@
                       <div class="ck-fan-svg-wrap">
                         ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
                       </div>
+                      <div class="ck-fan-delay-row" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;">
+                        <span style="font-size:11px;color:var(--text-muted);" title="避免短时高负载导致风扇频繁变速；温度 ≥82°C 安全红线始终即时响应">响应延迟</span>
+                        <div style="display:flex;gap:4px;">
+                          ${[0, 3, 5, 8, 10].map((sec) => {
+                            const curDelay = typeof settings.fanCurveResponseDelaySeconds === "number" ? settings.fanCurveResponseDelaySeconds : 5;
+                            return `<button class="bento-link-pill ${curDelay === sec ? "is-sel" : ""}" data-fan-curve-delay="${sec}" data-focusable="true">${sec === 0 ? "即时" : `${sec}s`}</button>`;
+                          }).join("")}
+                        </div>
+                      </div>
                     </div>
                   `)}
                 </div>
@@ -3471,6 +3481,15 @@
                   </div>
                 </div>
                 ${renderFanCurveSvg(activeCurve, curTempEval, curveEvalPct)}
+                <div class="fan-delay-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">
+                  <span style="font-size:11.5px;color:var(--text-muted);" title="避免打开软件等短时脉冲导致风扇频繁拉转；≥82°C 安全红线始终即时响应">温控响应延迟</span>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                    ${[0, 3, 5, 8, 10].map((sec) => {
+                      const curDelay = typeof settings.fanCurveResponseDelaySeconds === "number" ? settings.fanCurveResponseDelaySeconds : 5;
+                      return `<button class="pill-btn small ${curDelay === sec ? "active" : ""}" data-fan-curve-delay="${sec}" data-focusable="true">${sec === 0 ? "即时" : `${sec}s`}</button>`;
+                    }).join("")}
+                  </div>
+                </div>
                 ${state.fanNodesOpen ? `
                   <div style="display:flex;justify-content:flex-end;gap:6px;margin:6px 0;">
                     <button id="btnAddFanCurve" class="pill-btn small" data-focusable="true">+ 新建曲线</button>
@@ -4429,7 +4448,7 @@
     const navItems = [
       { id: "gamepad", label: isDesktop ? "快捷键" : "手柄与按键", desc: isDesktop ? "键盘热键 · 侧栏 · 冰箱" : "背键 · 陀螺仪 · 菜单键" },
       { id: "system", label: "外观与系统", desc: isDesktop ? "运行模式 · 主题 · 电源" : "布局 · 主题 · 电源偏好" },
-      { id: "components", label: "组件与许可", desc: isDesktop ? "超分内核 · 开源许可" : "驱动 · 超分内核 · MIT" },
+      { id: "components", label: "组件与许可", desc: isDesktop ? "超分内核 · 开源许可" : "驱动 · 超分内核 · 许可" },
       { id: "about", label: "更新与诊断", desc: "版本 · 镜像 · 诊断信息", dot: hasUpd },
       { id: "community", label: "社区与支持", desc: "开源仓库 · 作者主页" }
     ];
@@ -4598,6 +4617,11 @@
           </div>
 
           <div class="settings-backkey-grid">
+            ${gpd.connected && gpd.firmwareHasLeftAltBug ? `
+              <div style="grid-column:1 / -1;font-size:11.5px;line-height:1.45;padding:7px 10px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);color:#fcd34d;">
+                ⚠ 检测到手柄键盘固件为较旧的 K${esc(gpd.firmwareK)}，该版本存在将组合键中的 Left Alt (0xE2) 硬件错发为 Ctrl 的已知原厂 Bug；建议升级至官方 K1.08+ 固件（或暂用 RAlt 替代）。
+              </div>
+            ` : ""}
             <div class="backkey-slot-row">
               <div class="backkey-slot-meta">
                 <strong>L4 左背键</strong>
@@ -5218,11 +5242,12 @@
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <strong class="about-brand-name">HaloDeck</strong>
                   <span class="hh-card-badge">v${esc(curVer)}</span>
+                  <span class="hh-card-badge">GPL-3.0 免费开源</span>
                   ${hasUpd
                     ? `<span class="hh-card-badge live">发现新版 v${esc(upd.latestVersion)}${upd.isPrerelease ? " RC" : ""}</span>`
                     : (upd ? `<span class="hh-card-badge live">已是最新版本</span>` : `<span class="hh-card-badge">点击检查更新</span>`)}
                 </div>
-                <span class="cw-row-sub">全平台游戏控制中心 · GPD 掌机直控与桌面超分伴侣 · 完整保留本地配置原地升级</span>
+                <span class="cw-row-sub">原作者 Lokilankaaa · 唯一官方免费地址 github.com/Lokilankaaa/HaloDeck（如花钱购买或遇付费网盘请立刻退款）</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -5309,11 +5334,11 @@
             </div>
             <div class="cw-row" style="min-height:44px;padding:8px 12px;">
               <div class="cw-row-copy">
-                <span class="cw-row-title">5 秒实体按键信号抓包</span>
-                <span class="cw-row-sub">实时采集 GPD 0xFF00 HID / RawInput / XInputEx 原始报文，用于排查切换鼠标键与实体按键触发</span>
+                <span class="cw-row-title">5 秒物理按键信号抓包</span>
+                <span class="cw-row-sub">实时采集 0xFF00 HID / RawInput / XInputEx 原始报文，可用于排查 L4/R4 背键、手柄按键、组合键或机身菜单/切鼠键</span>
               </div>
               <button id="btnMenuKeyDiag" class="btn btn-sm ${state.menuKeyDiagRunning ? "btn-primary" : ""}" data-focusable="true" ${state.menuKeyDiagRunning ? "disabled" : ""}>
-                ${state.menuKeyDiagRunning ? `抓包中 (${state.menuKeyDiagSecLeft || 5}s)... 请按切换鼠标键` : "开始 5 秒抓包"}
+                ${state.menuKeyDiagRunning ? `抓包中 (${state.menuKeyDiagSecLeft || 5}s)... 请按待测按键` : "开始 5 秒抓包"}
               </button>
             </div>
 
@@ -5324,9 +5349,9 @@
                 return `
                   <div class="diag-capture-panel" id="menuKeyDiagPanel" style="margin:0 12px 10px;">
                     <div class="diag-capture-head">
-                      <span class="diag-capture-title">正在监听实体按键原始信号（剩余 ${state.menuKeyDiagSecLeft || 5}s）...</span>
+                      <span class="diag-capture-title">正在监听物理按键原始信号（剩余 ${state.menuKeyDiagSecLeft || 5}s）...</span>
                     </div>
-                    <div class="diag-empty-hint">请在 5 秒内短按一次机身切换鼠标键（或 L4/R4），抓包期间已自动暂停侧栏弹出以免遮挡。</div>
+                    <div class="diag-empty-hint">请在 5 秒内按下任意需要排查的物理按键（如 L4/R4 背键、机身菜单/切鼠键、手柄或键盘组合键），抓包期间已自动暂停侧栏弹出以免遮挡。</div>
                   </div>
                 `;
               }
@@ -5428,11 +5453,14 @@
             </div>
             <div class="community-hero-copy">
               <h3>开源 · 免费 · 为掌机玩家而生</h3>
-              <p>HaloDeck 遵循 MIT 开源协议持续迭代，所有功耗调优、FSR 4 / XeFG 超分部署与社区插件沙箱均永久免费开放。欢迎在 GitHub 点亮 Star、提交反馈或共同参与贡献。</p>
+              <p>HaloDeck 由 Lokilankaaa 原创并遵循 GNU GPL-3.0 强开源协议永久免费发布。所有功耗调优、FSR 4 / XeFG 超分部署与社区插件沙箱均免费开放；任何修改、换皮或二次分发必须保留原作者署名并同步公开全部修改源码。</p>
               <div class="community-hero-pills">
-                <span class="hh-card-badge live">MIT 开源协议</span>
+                <span class="hh-card-badge live">GPL-3.0 开源协议</span>
                 <span class="hh-card-badge">永久免费 · 无广告</span>
                 <span class="hh-card-badge">本地运行 · 零遥测</span>
+              </div>
+              <div style="margin-top:10px;padding:8px 11px;border-radius:9px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.32);font-size:12px;line-height:1.5;color:#fcd34d;">
+                ⚠ 官方防倒卖声明：HaloDeck 唯一官方免费渠道为 github.com/Lokilankaaa/HaloDeck，从未授权任何收费网盘、付费群或第三方倒卖。若你是花钱购买或遇到抹除署名的换皮收款版本，请立即申请退款并警惕二次打包安全风险。
               </div>
             </div>
           </div>
@@ -6613,6 +6641,10 @@
       const interceptOsk = settings.interceptPhysicalOskButton !== false;
       const physicalMenuQam = settings.interceptPhysicalMenuButton !== false;
       const dirtyGpd = hasPendingGpdChanges(gpd, draft);
+      const origL4State = gpd?.connected ? resolveGpdSlotState(gpd.l4Mode, gpd.l4Slots, gpd.l4KeyCode, gpd.l4ComboCodes) : null;
+      const origR4State = gpd?.connected ? resolveGpdSlotState(gpd.r4Mode, gpd.r4Slots, gpd.r4KeyCode, gpd.r4ComboCodes) : null;
+      const l4Dirty = !!origL4State && (origL4State.legacyMode0 || draft.l4Key !== origL4State.key || JSON.stringify(normalizeComboCodesList(draft.l4Combo || [])) !== JSON.stringify(origL4State.combo || []));
+      const r4Dirty = !!origR4State && (origR4State.legacyMode0 || draft.r4Key !== origR4State.key || JSON.stringify(normalizeComboCodesList(draft.r4Combo || [])) !== JSON.stringify(origR4State.combo || []));
       const displayModel = getDisplayModel();
       const hasGpdBackKeys = supportsGpdBackKeysUi(gpd);
 
@@ -6627,11 +6659,11 @@
             <div class="backkey-slot-list compact" style="margin-bottom:8px;">
               <button id="btnPickL4" class="backkey-slot-row btn-like" data-focusable="true">
                 <strong>L4 左背键</strong>
-                <span id="l4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.l4Key, draft.l4Combo))} ▸</span>
+                <span id="l4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.l4Key, draft.l4Combo))}${l4Dirty ? " · 未写入" : ""} ▸</span>
               </button>
               <button id="btnPickR4" class="backkey-slot-row btn-like" data-focusable="true">
                 <strong>R4 右背键</strong>
-                <span id="r4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.r4Key, draft.r4Combo))} ▸</span>
+                <span id="r4SlotBadge" class="pill-badge">${esc(resolveBackSlotLabel(draft.r4Key, draft.r4Combo))}${r4Dirty ? " · 未写入" : ""} ▸</span>
               </button>
             </div>
             <div style="display:flex;gap:6px;">
@@ -8374,8 +8406,10 @@
       kpiApuSub.textContent = tr(`设定 ${w}W · ${state.snapshot?.systemControl?.adlAvailable ? "ADL2 采样" : "待命"}`);
     }
     const pmLine = document.getElementById("pmReadbackLine");
-    if (pmLine && !state.snapshot?.settings?.unlockThreeStagePower) {
-      pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${Math.min(140, w + 2)}W`);
+    const flatNow = !!state.snapshot?.settings?.flatPowerLock;
+    if (pmLine && (flatNow || !state.snapshot?.settings?.unlockThreeStagePower)) {
+      const fastTarget = flatNow ? w : Math.min(140, w + 2);
+      pmLine.textContent = tr(`SMU 目标：SPL ${w}W · sPPT ${w}W · fPPT ${fastTarget}W`);
     }
     document.querySelectorAll("[data-tdp-watt]").forEach((btn) => {
       const isMatch = Number(btn.dataset.tdpWatt) === w;
@@ -8662,6 +8696,18 @@
           const curveId = el.dataset.selectFanCurve;
           const res = await rpc("setFanMode", { mode: "curve", curveId });
           showToast(res?.message || "已应用所选风扇温度曲线", res?.hardwareApplied ? "success" : "info");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-fan-curve-delay]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        try {
+          const seconds = Number(el.dataset.fanCurveDelay);
+          const res = await rpc("setFanCurveResponseDelay", { seconds });
+          showToast(res?.message || `风扇响应延迟已设为 ${seconds}s`, "success");
         } catch (err) {
           showToast(err.message, "error");
         }
@@ -9671,7 +9717,7 @@
       state.menuKeyDiagSecLeft = 5;
       state.menuKeyDiagReport = null;
       render();
-      showToast("开始 5 秒抓包：请立即短按一次机身切换鼠标键", "info");
+      showToast("开始 5 秒抓包：请立即按下需要排查的物理按键（背键 / 手柄 / 键盘 / 切鼠键）", "info");
       const timer = setInterval(() => {
         if (!state.menuKeyDiagRunning) {
           clearInterval(timer);
@@ -9679,9 +9725,9 @@
         }
         state.menuKeyDiagSecLeft = Math.max(1, (state.menuKeyDiagSecLeft || 1) - 1);
         const btn = document.getElementById("btnMenuKeyDiag");
-        if (btn) btn.textContent = `抓包中 (${state.menuKeyDiagSecLeft}s)... 请按切换鼠标键`;
+        if (btn) btn.textContent = `抓包中 (${state.menuKeyDiagSecLeft}s)... 请按待测按键`;
         const ttl = document.querySelector("#menuKeyDiagPanel .diag-capture-title");
-        if (ttl) ttl.textContent = `正在监听实体按键原始信号（剩余 ${state.menuKeyDiagSecLeft}s）...`;
+        if (ttl) ttl.textContent = `正在监听物理按键原始信号（剩余 ${state.menuKeyDiagSecLeft}s）...`;
       }, 1000);
       try {
         const rep = await rpc("runMenuKeyDiagnostic", { durationMs: 5000 });
@@ -10817,8 +10863,10 @@
       comboCodes: curCombo.length ? [...curCombo] : (curSingle > 0 ? [curSingle] : [])
     };
 
+    const gpdHw = state.snapshot?.gpdController;
+    const hwLabel = slot === "l4" ? (gpdHw?.l4KeyLabel || "未映射") : (gpdHw?.r4KeyLabel || "未映射");
     document.getElementById("modalTitle").textContent = `配置${slotTitle}映射`;
-    document.getElementById("modalSubtitle").textContent = `当前草稿：${curDesc}（选中后请点击「应用到手柄」写入 Flash）`;
+    document.getElementById("modalSubtitle").textContent = `芯片当前：${hwLabel} · 草稿：${curDesc}（选中后请点击「应用到手柄」写入 Flash）`;
     const body = document.getElementById("modalBody");
 
     const startLiveRecording = () => {
@@ -12377,6 +12425,15 @@
       }
       const hid = CODE_TO_HID_MAP[e.code];
       if (hid) {
+        const gpd = state.snapshot?.gpdController;
+        if (gpd?.connected && (hid === 0x0069 || hid === 0x006A)) {
+          const l4Has = gpd.l4KeyCode === hid || (Array.isArray(gpd.l4ComboCodes) && gpd.l4ComboCodes.includes(hid));
+          const r4Has = gpd.r4KeyCode === hid || (Array.isArray(gpd.r4ComboCodes) && gpd.r4ComboCodes.includes(hid));
+          if ((hid === 0x0069 && !l4Has) || (hid === 0x006A && !r4Has)) {
+            e.preventDefault();
+            return;
+          }
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -12393,6 +12450,15 @@
     if (state.backModal.open && state.backModal.tab === "record" && state.backModal.recordingActive) {
       const hid = CODE_TO_HID_MAP[e.code];
       if (hid) {
+        const gpd = state.snapshot?.gpdController;
+        if (gpd?.connected && (hid === 0x0069 || hid === 0x006A)) {
+          const l4Has = gpd.l4KeyCode === hid || (Array.isArray(gpd.l4ComboCodes) && gpd.l4ComboCodes.includes(hid));
+          const r4Has = gpd.r4KeyCode === hid || (Array.isArray(gpd.r4ComboCodes) && gpd.r4ComboCodes.includes(hid));
+          if ((hid === 0x0069 && !l4Has) || (hid === 0x006A && !r4Has)) {
+            e.preventDefault();
+            return;
+          }
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
