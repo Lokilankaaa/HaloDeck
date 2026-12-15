@@ -13,6 +13,7 @@
 [![Language](https://img.shields.io/badge/i18n-English%20%2F%20中文-7c3aed?style=flat-square)](README.md)
 [![AI Skill](https://img.shields.io/badge/Agent%20Skill-halodeck--plugin--dev-ff7b00?style=flat-square)](.agents/skills/halodeck-plugin-dev/SKILL.md)
 [![Awesome Plugins](https://img.shields.io/badge/Awesome-Plugins%20List-ec4899?style=flat-square)](https://github.com/Lokilankaaa/awesome-halodeck-plugins)
+[![Bilibili](https://img.shields.io/badge/Bilibili-Lokilankaaa-FB7299?style=flat-square)](https://space.bilibili.com/1711256)
 
 </div>
 
