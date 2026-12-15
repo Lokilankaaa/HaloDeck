@@ -12,7 +12,7 @@
     <RootNamespace>HaloDeck.App</RootNamespace>
     <Product>HaloDeck</Product>
     <Company>HaloDeck</Company>
-    <Version>0.7.2-rc.1</Version>
+    <Version>0.7.2</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- WPF + WebView2 require PerMonitorV2 in app.manifest (WinForms ApplicationHighDpiMode is not invoked by WPF StartupObject) -->
