@@ -20,9 +20,14 @@
 HaloDeck unifies **native GPD Win 5 open TDP / dual-fan EC curves / zero-ghost back buttons**, **zero-driver BMI160/BMI260 gyroscope aiming & Cemuhook DSU**, **Battery Health & Smart Charging Care**, **hook-free ETW / NVML / RTSS performance HUD**, **1-click OptiScaler management (700+ official Wiki compat catalog · FSR 4.1.2 / XeSS 2.0 / XeFG 2X–4X / RTX 40/50 native DLSS-G)**, **automatic cover scraping for custom & non-Steam games**, **Game Fridge instant process freeze**, a **Decky-style plugin ecosystem (`--plugin-worker`)**, and **atomic resumable SHA-256 self-updates**. On non-GPD handhelds (ROG Ally, Legion Go, etc.) and desktop/laptop PCs, HaloDeck automatically runs in **Zero-Driver Coexist / Desktop Mode** without conflicting with OEM thermal utilities.
 
 > [!IMPORTANT]
-> **Official Free Distribution & GPL-3.0 Copyleft Notice**
-> - **Only Official Source**: [GitHub Releases](https://github.com/Lokilankaaa/HaloDeck/releases). HaloDeck is **100% free** and has **never authorized paid netdisks, paid groups, or rebranded resellers**. If you paid for HaloDeck or a rebranded fork, request a refund immediately and beware of tampered binaries.
-> - **GPL-3.0 Requirement**: HaloDeck is licensed under **[GNU GPL v3.0](LICENSE)**. Any modified, rebranded, or redistributed build **must preserve original copyright/license notices and publish the complete corresponding source code under GPL-3.0**. Closed-source rebrands violate copyright law.
+> **Official Free Distribution & Upcoming Open-Core Policy Notice**
+> - **Only Official Source**: [GitHub Releases](https://github.com/Lokilankaaa/HaloDeck/releases) (with built-in SHA-256 verified self-updates). HaloDeck is created by **Lokilankaaa** and remains **100% free, ad-free, and zero-telemetry** for personal use. We have never authorized paid netdisks, paid groups, or rebranded builds carrying payment/donation QR codes.
+> - **Source Protection & Future Flexibility**:
+>   - Historical open-source snapshots (`v0.1.0` – `v0.7.2`, including full [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) upstream attributions) remain permanently available at their respective Git tags.
+>   - Following recent unauthorized rebrands that stripped original attribution and license/third-party notice files while distributing binaries with donation QR codes, **starting from upcoming releases (`v0.8.0+`), core application and first-party plugin source code will temporarily move to private maintenance (alongside official software copyright registration)**, and release cadence may slow slightly to focus on polish. We keep the door open to re-opening selected modules in the future as the community ecosystem matures.
+> - **What Stays Open**:
+>   - This public repository remains the official home for **Releases, Issue tracking, hardware compatibility probes, and multi-handheld feedback** (`v0.7.1+` already includes community-contributed **GPD Win Max 3 `G1638-01`** TDP & fan curve support — owners are welcome to test free and open Issues with probe logs).
+>   - The **Plugin SDK, starter templates, and community plugin store specifications remain MIT open source**.
 
 ---
 
