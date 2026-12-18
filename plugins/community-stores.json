@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "name": "HaloDeck 社区第三方插件源索引（非官方担保）",
-  "disclaimer": "以下插件源由第三方社区作者独立维护，未经过 HaloDeck 官方纯净商店审计与安全担保，不保证纯净性、安全性或反作弊兼容性，开启检索与安装风险由使用者自行承担。",
+  "name": "HaloDeck 社区第三方插件源索引（审校认证与风险分级）",
+  "disclaimer": "以下插件源由第三方社区作者独立维护。附带 HaloDeck 分离数字签名（verified）的固定版本已通过代码安全审校与防篡改锁定，但仍请按各分类提示合规使用（如修改器类仅限单机游玩）。",
   "stores": [
     {
       "id": "daxiwow.trainer-hub",
@@ -12,7 +12,28 @@
       "warning": "单机修改器类插件，仅限单机游玩，切勿用于联机/反作弊游戏",
       "homepage": "https://github.com/daxiwow/halodeck-trainer-hub",
       "storeUrl": "https://cdn.jsdelivr.net/gh/daxiwow/halodeck-trainer-hub@dc6253f46b7dd5952d58261d9dcd98b9f26de1f2/store/store.json",
-      "fallbackUrl": "https://raw.githubusercontent.com/daxiwow/halodeck-trainer-hub/dc6253f46b7dd5952d58261d9dcd98b9f26de1f2/store/store.json"
+      "fallbackUrl": "https://raw.githubusercontent.com/daxiwow/halodeck-trainer-hub/dc6253f46b7dd5952d58261d9dcd98b9f26de1f2/store/store.json",
+      "detachedSignatures": {
+        "community.trainer-hub@1.2.0": {
+          "schemaVersion": 1,
+          "algorithm": "ECDSA-P256-SHA256",
+          "keyId": "hd-root-2026-v1",
+          "pluginId": "community.trainer-hub",
+          "version": "1.2.0",
+          "trustTier": "verified",
+          "signer": "HaloDeck Verified (Reviewed by Lokilankaaa, Author: daxiwow)",
+          "issuedAtUtc": "2026-12-18T03:25:09.544Z",
+          "files": {
+            "backend/data/zh-games.json": "59332cce981d410b4e4332a54b91b86410ae48fc144abd4e0a92ed762f531b81",
+            "backend/launch-helper.ps1": "5c516844c9fd8b484a1e6767b24cc40b6561f1109a08633135d4153d5322021b",
+            "backend/worker.ps1": "978a7a075d17eab30b5718fc267bf4f871dcee6938e5f8110a64cbaa7ef141d2",
+            "icon.svg": "b3d4aed1542b76bbf3272855a4b1cc963dc74ab840f854b5393d124c4d8cbce6",
+            "plugin.json": "8cf52d0bf19ec4d8e782dbba9a0116e0fc5d1fdb9b629cbd587726f5f2d649bc",
+            "ui/index.html": "98cb9481664479abf7baf7637f0c99dead2aea25f43694a625cd9cc933bbfef4"
+          },
+          "signature": "BtAxlI7XPM+TzyOmJjC3ap9DBk5z9I4e80E4vOfek/ItRiJq2CJd3+JuUnt4NqeqJEUWX5MvX/j7m/6BOosi3Q=="
+        }
+      }
     }
   ]
 }
