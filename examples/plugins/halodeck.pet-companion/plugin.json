@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "halodeck.pet-companion",
+  "name": "Halo Pet · 桌面悬浮入口",
+  "version": "1.0.0",
+  "author": "Lokilankaaa",
+  "category": "utility",
+  "description": "官方签名轻量桌面悬浮入口：零额外 WebView2 进程、全屏游戏自动 0% 占用休眠、支持绅士大橘/线条小狗/赛博战术核/水墨印灵形象与对话人设切换，一键或语音唤起 Halo AI。",
+  "homepage": "https://github.com/Lokilankaaa/HaloDeck/tree/main/examples/plugins/halodeck.pet-companion",
+  "minHaloDeckVersion": "0.8.0",
+  "mount": ["console", "qam"],
+  "activation": ["onView"],
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "permissions": ["overlay:companion", "agent:invoke", "telemetry:read", "storage"]
+}

@@ -10,10 +10,34 @@
   "mount": ["console", "qam"],
   "activation": ["onView"],
   "entry": "ui/index.html",
+  "icon": "icon.svg",
   "backend": {
     "type": "stdio-jsonrpc",
     "executable": "backend/worker.ps1",
     "idleTimeoutSeconds": 180
   },
-  "permissions": ["games:read", "telemetry:read", "shell:openFolder", "backend"]
+  "permissions": ["games:read", "telemetry:read", "shell:openFolder", "backend"],
+  "agentSkill": {
+    "title": "硬件曲线与一键诊断报告",
+    "summary": "示例后端插件：检查独立 JSON-RPC 工作进程连通性（ping）并一键导出本地硬件与游戏库诊断报告文件。",
+    "instructions": "## 使用规范\n- `ping` 为只读连通性测试；`export_diagnostic_report` 会写入诊断报告文本文件，需用户确认卡。"
+  },
+  "agentTools": [
+    {
+      "name": "ping",
+      "description": "测试独立 JSON-RPC 后端进程连通性并返回 PID 与系统版本",
+      "backendMethod": "ping",
+      "parametersJsonSchema": "{\"type\":\"object\",\"properties\":{}}",
+      "riskTier": "read",
+      "intentTags": ["ping", "后端测试", "诊断插件"]
+    },
+    {
+      "name": "export_diagnostic_report",
+      "description": "导出本地硬件与运行状态诊断报告文件到插件数据目录",
+      "backendMethod": "exportDiagnosticReport",
+      "parametersJsonSchema": "{\"type\":\"object\",\"properties\":{\"telemetry\":{\"type\":\"object\",\"description\":\"可选：当前遥测快照\"},\"gameCount\":{\"type\":\"integer\",\"description\":\"可选：已扫描游戏数量\"}}}",
+      "riskTier": "write",
+      "intentTags": ["导出诊断报告", "硬件报告", "诊断文件"]
+    }
+  ]
 }

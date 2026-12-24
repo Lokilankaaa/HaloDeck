@@ -183,8 +183,9 @@ await HaloDeckPlugin.theme.applyVariables({ "--accent": "#ec4899", "--bg-base": 
 await HaloDeckPlugin.theme.setBackdrop("acrylic-dark");
 await HaloDeckPlugin.theme.reset();
 
-// 唤起 Halo AI 抽屉（需 agent:invoke）
+// 唤起 Halo AI 抽屉（需 agent:invoke，mode 支持 "chat" | "voice"）
 await HaloDeckPlugin.agent.openDrawer("chat");
+await HaloDeckPlugin.agent.openDrawer("voice");
 
 // 读取伴侣实时状态 / 通知伴侣刷新配置（需 overlay:companion；后者需官方或已认证签名插件）
 const petState = await HaloDeckPlugin.companion.getState();
@@ -312,15 +313,16 @@ HaloDeck 使用 **ECDSA P-256（`ECDSA-P256-SHA256`）** 非对称数字签名�
 
 ---
 
-## 8. 官方示例、起步模板与本地调试
+## 8. 起步模板、公开参考示例与本地调试
 
-仓库内置了开箱即用的起步模板与开源参考插件：
-- **`plugins/template/`** — 最小化起步模板（含双主题、中英双语、440px QAM、`agentSkill` + `agentTools` 声明与 PowerShell JSON-RPC 后端）。
+公开仓库保留了开箱即用的起步模板与代表性参考示例：
+- **`plugins/template/`** — 最小化起步模板（含四主题、中英双语、440px QAM、`agentSkill` + `agentTools` 声明与 PowerShell JSON-RPC 后端）。
+- **`examples/plugins/halodeck.pet-companion`** — Halo Pet 桌面悬浮入口（演示 `overlay:companion` + `agent:invoke` 权限、配置同步与 Halo AI 对话/语音抽屉唤起）。
 - **`examples/plugins/halodeck.lan-drop`** — 扫码双向闪传（C# `.NET 8` 独立后端：异步 HTTP 服务、零依赖原生 WinRT Wi-Fi Direct 热点、临时防火墙放行与离线二维码）。
 - **`examples/plugins/halodeck.lossless-scaling`** — 小黄鸭侧栏快控（C# `.NET 8` 独立后端：XML 配置读写、单游戏专属档位与未安装态引导）。
-- **`examples/plugins/halodeck.skin-studio`** — 视觉主题工坊（`ui:theme` 权限主题皮肤插件示例）。
+- **`examples/plugins/halodeck.backend-demo`** — 硬件曲线与诊断报告（PowerShell JSON-RPC 后端、事件推送与 `agentTools` 读写工具声明示例）。
 - **`examples/plugins/halodeck.game-notes`** — 游玩计时与游戏备忘（纯前端零后端示例）。
-- **`examples/plugins/halodeck.backend-demo`** — 硬件曲线与诊断报告（PowerShell JSON-RPC 后端与事件推送示例）。
+- **`examples/plugins/halodeck.skin-studio`** — 基础换肤入门示例（`ui:theme` 权限白名单 CSS 变量覆写）。
 
 ### 合规自检与打包（与官方 CI 规则一致）
 ```powershell

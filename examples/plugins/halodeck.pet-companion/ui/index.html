@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>星环桌宠 · Halo Pet</title>
+  <script src="https://app.halodeck.local/plugin-sdk.js"></script>
+  <style>
+    :root {
+      --bg: var(--bg-base, #0b111c);
+      --card: var(--bg-card, rgba(20, 28, 42, 0.85));
+      --row: var(--bg-row, rgba(255, 255, 255, 0.04));
+      --border-c: var(--border, rgba(148, 163, 184, 0.18));
+      --text: var(--text-primary, #f1f5f9);
+      --muted: var(--text-secondary, #94a3b8);
+      --acc: var(--accent, #38bdf8);
+      --acc-soft: var(--accent-soft, rgba(56, 189, 248, 0.16));
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--text);
+      background: transparent;
+      user-select: none;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .hero {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 14px 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--border-c);
+    }
+    .hero-left { display: flex; align-items: center; gap: 12px; }
+    .preview-orb {
+      width: 58px; height: 58px; border-radius: 50%;
+      border: 2px solid var(--acc); background: rgba(15, 23, 42, 0.9);
+      display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0;
+      box-shadow: 0 0 16px var(--acc-soft);
+    }
+    .preview-orb img { width: 48px; height: 48px; object-fit: contain; }
+    .hero h2 { margin: 0; font-size: 16px; font-weight: 700; }
+    .hero p { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      padding: 8px 13px; border-radius: 10px; border: 1px solid var(--border-c);
+      background: var(--row); color: var(--text); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--acc); background: var(--acc-soft); }
+    .btn.primary { background: var(--acc); color: #06101c; border-color: transparent; }
+    .btn.primary:hover { filter: brightness(1.08); }
+    .card {
+      padding: 14px 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--border-c);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .card-title { font-size: 13px; font-weight: 700; letter-spacing: 0.02em; display: flex; justify-content: space-between; align-items: center; }
+    .badge {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: var(--acc-soft); color: var(--acc); font-weight: 600;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 10px; background: var(--row); }
+    .row-info b { font-size: 13px; display: block; }
+    .row-info span { font-size: 11.5px; color: var(--muted); }
+    .switch { position: relative; width: 44px; height: 24px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; inset: 0; border-radius: 999px; cursor: pointer;
+      background: rgba(148, 163, 184, 0.3); transition: 0.18s;
+    }
+    .slider::before {
+      content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px;
+      border-radius: 50%; background: #fff; transition: 0.18s;
+    }
+    .switch input:checked + .slider { background: var(--acc); }
+    .switch input:checked + .slider::before { transform: translateX(20px); }
+    .forms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; }
+    .form-item {
+      padding: 10px 8px; border-radius: 12px; border: 1.5px solid var(--border-c);
+      background: var(--row); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px;
+      transition: all 0.15s ease; color: var(--text);
+    }
+    .form-item:hover { border-color: var(--acc); }
+    .form-item.active { border-color: var(--acc); background: var(--acc-soft); box-shadow: 0 0 0 1px var(--acc); }
+    .form-thumb { width: 52px; height: 52px; border-radius: 50%; background: rgba(15, 23, 42, 0.85); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .form-thumb img { width: 44px; height: 44px; object-fit: contain; }
+    .form-name { font-size: 12px; font-weight: 700; }
+    .form-sub { font-size: 10.5px; color: var(--muted); }
+    .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 8px; }
+    .persona-btn {
+      text-align: left; padding: 9px 11px; border-radius: 10px; border: 1.5px solid var(--border-c);
+      background: var(--row); color: var(--text); cursor: pointer; transition: 0.15s;
+    }
+    .persona-btn.active { border-color: var(--acc); background: var(--acc-soft); }
+    .persona-btn b { display: block; font-size: 12.5px; }
+    .persona-btn span { font-size: 11px; color: var(--muted); }
+    .range-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; background: var(--row); }
+    .range-row label { font-size: 12px; width: 78px; color: var(--muted); }
+    .range-row input[type=range] { flex: 1; accent-color: var(--acc); }
+    .range-row strong { width: 44px; text-align: right; font-size: 12px; }
+    .status-line { font-size: 11.5px; color: var(--muted); text-align: right; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <div class="hero-left">
+        <div class="preview-orb" id="heroPreview"></div>
+        <div>
+          <h2>星环桌宠 · Halo Pet</h2>
+          <p>悬浮快捷入口 · 零 WebView2 额外进程 · 全屏游戏自动 0% 休眠</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="btnOpenChat">✨ 打开 Halo AI</button>
+        <button class="btn" id="btnOpenVoice">🎙 语音提问</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>悬浮窗与休眠策略</span>
+        <span class="badge">官方 ECDSA 签名认证</span>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <b>显示星环桌宠悬浮入口</b>
+          <span>单击互动并展开 5 键迷你控台（切功耗 / OSD / 侧栏 / AI / 语音），双击直达 Halo AI，支持拖边吸附</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="chkEnabled" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <b>显示实时温度 / 功耗小胶囊</b>
+          <span>在桌宠下方以极简数字常驻显示当前温度、功耗或电量，高温 / 低电自动变色提醒</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="chkShowVitals" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <b>全屏游戏自动休眠隐藏</b>
+          <span>检测到游戏运行时自动隐藏桌宠，实现游戏内 0% CPU / GPU 占用</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="chkAutoHide" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="range-row">
+        <label>形象大小</label>
+        <input type="range" id="rngScale" min="75" max="135" value="100" />
+        <strong id="lblScale">100%</strong>
+      </div>
+      <div class="range-row">
+        <label>窗口透明度</label>
+        <input type="range" id="rngOpacity" min="55" max="100" value="95" />
+        <strong id="lblOpacity">95%</strong>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>选择桌宠形象</span></div>
+      <div class="forms-grid" id="formsGrid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Halo AI 对话人设（仅调语气，不影响工具安全边界）</span></div>
+      <div class="persona-grid" id="personaGrid"></div>
+    </div>
+
+    <div class="status-line" id="statusLine">正在连接 HaloDeck 插件宿主…</div>
+  </div>
+
+  <script>
+    (function () {
+      const FORMS = [
+        { id: "gentleman-cat", name: "绅士大橘", sub: "礼帽单片镜", img: "assets/pet-gentleman-cat.png" },
+        { id: "doodle-puppy", name: "线条小狗", sub: "简笔治愈系", img: "assets/pet-doodle-puppy.png" },
+        { id: "doodle-kitten", name: "线条团子猫", sub: "软萌挂机款", img: "assets/pet-doodle-kitten.png" },
+        { id: "cyber-orb", name: "赛博战术核", sub: "矢量霓虹球", vector: "orb" },
+        { id: "ink-seal", name: "水墨印灵", sub: "宋瓷朱砂印", vector: "seal" }
+      ];
+
+      const PERSONAS = [
+        { id: "concise-pro", name: "硬核极客副官", sub: "直奔重点、数据清晰", prompt: "专业简练的掌机硬件工程师口吻，直奔结论。" },
+        { id: "gentleman-cat", name: "绅士大橘猫", sub: "优雅略带傲娇", prompt: "用优雅带点幽默的绅士猫咪口吻简短回复，但所有硬件数据和建议保持绝对专业准确。" },
+        { id: "cheerful-puppy", name: "元气小狗搭子", sub: "热情轻快陪伴", prompt: "热情轻快的游戏好搭子口吻，鼓励玩家，回答依然简洁干练。" },
+        { id: "tactical-hud", name: "机甲战术中枢", sub: "冷静指令播报", prompt: "冷静克制的机甲战术副官口吻，条理分明地汇报遥测和调校建议。" }
+      ];
+
+      const state = {
+        companionEnabled: true,
+        autoHideInGame: true,
+        showVitalsBadge: true,
+        petForm: "gentleman-cat",
+        petScale: 1.0,
+        petOpacity: 0.95,
+        personaId: "concise-pro"
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      function renderVectorHtml(kind, size) {
+        if (kind === "seal") {
+          return `<div style="width:${size}px;height:${size}px;border-radius:10px;background:#f6f1e7;border:2px solid #b91c1c;display:flex;align-items:center;justify-content:center;color:#b91c1c;font-weight:800;font-size:${Math.round(size * 0.5)}px;">灵</div>`;
+        }
+        return `<div style="width:${size}px;height:${size}px;border-radius:50%;background:radial-gradient(circle,#38bdf8,#0369a1 70%,#082f49);border:2px solid #7dd3fc;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:${Math.round(size * 0.3)}px;">HD</div>`;
+      }
+
+      function render() {
+        $("chkEnabled").checked = !!state.companionEnabled;
+        $("chkAutoHide").checked = !!state.autoHideInGame;
+        $("chkShowVitals").checked = state.showVitalsBadge !== false;
+        $("rngScale").value = String(Math.round(state.petScale * 100));
+        $("lblScale").textContent = Math.round(state.petScale * 100) + "%";
+        $("rngOpacity").value = String(Math.round(state.petOpacity * 100));
+        $("lblOpacity").textContent = Math.round(state.petOpacity * 100) + "%";
+
+        const curForm = FORMS.find((f) => f.id === state.petForm) || FORMS[0];
+        $("heroPreview").innerHTML = curForm.img
+          ? `<img src="${curForm.img}" alt="${curForm.name}" />`
+          : renderVectorHtml(curForm.vector, 38);
+
+        $("formsGrid").innerHTML = FORMS.map((f) => `
+          <button type="button" class="form-item ${state.petForm === f.id ? "active" : ""}" data-form="${f.id}">
+            <div class="form-thumb">${f.img ? `<img src="${f.img}" alt="${f.name}" />` : renderVectorHtml(f.vector, 36)}</div>
+            <span class="form-name">${f.name}</span>
+            <span class="form-sub">${f.sub}</span>
+          </button>
+        `).join("");
+
+        $("personaGrid").innerHTML = PERSONAS.map((p) => `
+          <button type="button" class="persona-btn ${state.personaId === p.id ? "active" : ""}" data-persona="${p.id}">
+            <b>${p.name}</b>
+            <span>${p.sub}</span>
+          </button>
+        `).join("");
+      }
+
+      async function saveAndNotify(note) {
+        const sdk = window.HaloDeckPlugin;
+        if (!sdk) return;
+        const pObj = PERSONAS.find((p) => p.id === state.personaId) || PERSONAS[0];
+        try {
+          await Promise.all([
+            sdk.storage.set("companionEnabled", state.companionEnabled),
+            sdk.storage.set("autoHideInGame", state.autoHideInGame),
+            sdk.storage.set("showVitalsBadge", state.showVitalsBadge),
+            sdk.storage.set("petForm", state.petForm),
+            sdk.storage.set("petScale", state.petScale),
+            sdk.storage.set("petOpacity", state.petOpacity),
+            sdk.storage.set("personaId", state.personaId),
+            sdk.storage.set("personaPrompt", pObj.prompt)
+          ]);
+          await sdk.companion.notifyConfigUpdated();
+          $("statusLine").textContent = note || "设置已实时同步到桌面悬浮伴侣";
+        } catch (err) {
+          $("statusLine").textContent = "同步失败：" + (err && err.message ? err.message : String(err));
+        }
+      }
+
+      // Immediate synchronous render before async bridge ready
+      render();
+
+      $("formsGrid").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-form]");
+        if (!btn) return;
+        state.petForm = btn.dataset.form;
+        render();
+        saveAndNotify("已切换桌宠形象");
+      });
+
+      $("personaGrid").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-persona]");
+        if (!btn) return;
+        state.personaId = btn.dataset.persona;
+        render();
+        saveAndNotify("已切换 Halo AI 人设语气");
+      });
+
+      $("chkEnabled").addEventListener("change", () => {
+        state.companionEnabled = $("chkEnabled").checked;
+        saveAndNotify(state.companionEnabled ? "已开启星环桌宠悬浮入口" : "已隐藏星环桌宠悬浮入口");
+      });
+
+      $("chkAutoHide").addEventListener("change", () => {
+        state.autoHideInGame = $("chkAutoHide").checked;
+        saveAndNotify("已更新游戏休眠策略");
+      });
+
+      $("chkShowVitals").addEventListener("change", () => {
+        state.showVitalsBadge = $("chkShowVitals").checked;
+        saveAndNotify(state.showVitalsBadge ? "已开启实时温度/功耗胶囊" : "已隐藏实时温度/功耗胶囊");
+      });
+
+      $("rngScale").addEventListener("input", () => {
+        state.petScale = Number($("rngScale").value) / 100;
+        $("lblScale").textContent = $("rngScale").value + "%";
+      });
+      $("rngScale").addEventListener("change", () => saveAndNotify("已更新桌宠缩放尺寸"));
+
+      $("rngOpacity").addEventListener("input", () => {
+        state.petOpacity = Number($("rngOpacity").value) / 100;
+        $("lblOpacity").textContent = $("rngOpacity").value + "%";
+      });
+      $("rngOpacity").addEventListener("change", () => saveAndNotify("已更新桌宠透明度"));
+
+      $("btnOpenChat").addEventListener("click", () => window.HaloDeckPlugin?.agent?.openDrawer("chat"));
+      $("btnOpenVoice").addEventListener("click", () => window.HaloDeckPlugin?.agent?.openDrawer("voice"));
+
+      (async () => {
+        const sdk = window.HaloDeckPlugin;
+        if (!sdk) {
+          $("statusLine").textContent = "未检测到 HaloDeckPlugin SDK 桥接";
+          return;
+        }
+        try {
+          await sdk.ready();
+          const [en, ah, sv, fm, sc, op, pid] = await Promise.all([
+            sdk.storage.get("companionEnabled"),
+            sdk.storage.get("autoHideInGame"),
+            sdk.storage.get("showVitalsBadge"),
+            sdk.storage.get("petForm"),
+            sdk.storage.get("petScale"),
+            sdk.storage.get("petOpacity"),
+            sdk.storage.get("personaId")
+          ]);
+          if (typeof en === "boolean") state.companionEnabled = en;
+          if (typeof ah === "boolean") state.autoHideInGame = ah;
+          if (typeof sv === "boolean") state.showVitalsBadge = sv;
+          if (typeof fm === "string" && fm) state.petForm = fm;
+          if (typeof sc === "number") state.petScale = sc;
+          if (typeof op === "number") state.petOpacity = op;
+          if (typeof pid === "string" && pid) state.personaId = pid;
+          render();
+          $("statusLine").textContent = "已连接宿主 · 修改立即生效";
+        } catch (err) {
+          $("statusLine").textContent = "读取配置失败：" + (err && err.message ? err.message : String(err));
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

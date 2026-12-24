@@ -159,7 +159,7 @@
 | `await HaloDeckPlugin.shell.openUrl(url)` / `.openUrl(url)` | 打开安全 `https://` 网页（需 `shell:openUrl`） |
 | `await HaloDeckPlugin.theme.applyVariables(vars)` / `.setVariables(vars)` / `.reset()` | 覆写或还原白名单主题 CSS 变量（需 `ui:theme`） |
 | `await HaloDeckPlugin.theme.setBackdrop(mode)` | 申请 Win11 原生毛玻璃背景：`"none" \| "acrylic-dark" \| "acrylic-light" \| "mica-dark" \| "mica-light"`（需 `ui:theme`，`v0.8.0+`） |
-| `await HaloDeckPlugin.agent.openDrawer(mode?)` | 唤起 Halo AI 对话抽屉，默认 `"chat"`（需 `agent:invoke`，`v0.8.0+`） |
+| `await HaloDeckPlugin.agent.openDrawer(mode?)` | 唤起 Halo AI 抽屉，支持 `"chat"`（默认）或 `"voice"`（需 `agent:invoke`，`v0.8.0+`） |
 | `await HaloDeckPlugin.companion.getState()` | 获取伴侣实时状态快照（设备型号/温度/功耗/FPS/运行游戏等，需 `overlay:companion`，`v0.8.0+`） |
 | `await HaloDeckPlugin.companion.notifyConfigUpdated()` | 通知桌面伴侣悬浮窗刷新配置（需 `overlay:companion` 且仅限官方/已认证签名插件，`v0.8.0+`） |
 | `await HaloDeckPlugin.sendKey(vk)` | 发送白名单虚拟键码（需 `input:sendKey`） |
@@ -376,7 +376,7 @@ Build a zero-external-dependency HaloDeck Plugin SDK v1 (v0.8.5+) handheld plugi
 
 ## 9. 实时调试与打包 / Live Testing & Packaging
 
-1. **起步模板**：直接复制仓库内的 `plugins/template/` 作为起点（已内置 `agentSkill` + `agentTools` 声明示例）。
+1. **起步模板与参考示例**：直接复制 `plugins/template/`（内置 `agentSkill` + `agentTools`）作为起点；可参考 `examples/plugins/halodeck.pet-companion/`（`overlay:companion` + `agent:invoke`）、`examples/plugins/halodeck.backend-demo/`（`agentTools` 读写声明）及 `examples/plugins/halodeck.lan-drop/`（C# `.NET 8` 后端）。
 2. **HaloDeck 实机热调试**：
    - 打开 HaloDeck → **插件扩展** → 开启顶部 **「开发者模式」**；
    - C# 后端先运行 `.\scripts\pack-plugin.ps1 -PluginDir <目录> -BuildInPlace` 原地编译到 `backend/`；

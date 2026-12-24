@@ -105,7 +105,7 @@ Create `<plugin-id>/` where the folder name **exactly matches** `plugin.json`'s 
    - UI & Focus: `ui.toast(msg, kind)`, `ui.hideQam()`, `ui.hideAndFocusGame(options?)`.
    - Shell & Input: `shell.openDataFolder()`, `shell.openUrl(httpsUrl)`, `sendKey(vk)`.
    - Theme & Backdrop: `theme.applyVariables(vars)`, `theme.setBackdrop(mode)` (`"none"|"acrylic-dark"|"acrylic-light"|"mica-dark"|"mica-light"`), `theme.reset()`.
-   - Halo AI & Companion (`v0.8.0+`): `agent.openDrawer(mode?)`, `companion.getState()`, `companion.notifyConfigUpdated()`.
+   - Halo AI & Companion (`v0.8.0+`): `agent.openDrawer(mode?)` (`"chat"|"voice"`), `companion.getState()`, `companion.notifyConfigUpdated()`.
 4. Guard empty/uninstalled states gracefully: disable unavailable action buttons and show an actionable hint + Re-check trigger.
 
 ### Step 4: Build Optional Backend (C# `.NET 8` Recommended or Lightweight `.ps1`)
@@ -165,6 +165,8 @@ Run all four gates before shipping:
 - Full SDK spec (permissions, Halo AI 3-tier discovery, ECDSA trust model): `docs/PLUGIN_SDK.md`
 - Single-file AI prompt guide & CSS token cheatsheet: `docs/AI_PLUGIN_GUIDE.md`
 - Minimal zero-compile starter template (`.ps1` + `agentTools` + `-AutoGenAgentTools`): `plugins/template/`
+- Reference companion & AI drawer plugin (`overlay:companion` + `agent:invoke`): `examples/plugins/halodeck.pet-companion/`
+- Reference PowerShell backend + `agentTools` read/write example: `examples/plugins/halodeck.backend-demo/`
 - Reference C# plugin (async `HttpListener` + zero-dep WinRT Wi-Fi Direct hotspot + temp firewall + offline QR): `examples/plugins/halodeck.lan-drop/`
 - Reference C# plugin (`XDocument` XML patching + hotkey + per-game scope + uninstalled guard): `examples/plugins/halodeck.lossless-scaling/`
 - Local compliance audit & clean-room packager: `scripts/pack-plugin.ps1`
