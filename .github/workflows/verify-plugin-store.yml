@@ -84,7 +84,8 @@ jobs:
 
           $allowedPerms = @(
             'games:read','telemetry:read','events:game','storage',
-            'shell:openFolder','shell:openUrl','ui:theme','backend','input:sendKey'
+            'shell:openFolder','shell:openUrl','ui:theme','backend','input:sendKey',
+            'overlay:companion','agent:invoke'
           )
           $forbiddenBinaryExts = @('.exe','.dll','.sys','.ocx','.scr','.com','.msi','.pyd','.so','.dylib')
           $suspiciousPatterns = @(
@@ -154,6 +155,45 @@ jobs:
                 }
               }
 
+              # 2b. Validate Halo AI agentTools & agentSkill declarations (v0.8.0+)
+              $agentToolCount = 0
+              if ($null -ne $manifest.agentTools) {
+                $agentTools = @($manifest.agentTools)
+                $agentToolCount = $agentTools.Count
+                if ($agentToolCount -gt 12) {
+                  throw "Submission $($sub.id) declares $agentToolCount agentTools (max 12)."
+                }
+                if ($agentToolCount -gt 0 -and -not ($manifest.backend -and $manifest.backend.executable)) {
+                  throw "Submission $($sub.id) declares agentTools without a backend.executable."
+                }
+                foreach ($tool in $agentTools) {
+                  $tName = if ($null -ne $tool.name) { ([string]$tool.name).Trim() } else { "" }
+                  if ([string]::IsNullOrWhiteSpace($tName) -or $tName.Length -gt 48 -or -not ($tName -match '^[a-z0-9_.-]+$')) {
+                    throw "Invalid agentTools name '$tName' in $($sub.id)."
+                  }
+                  if ([string]::IsNullOrWhiteSpace([string]$tool.backendMethod)) {
+                    throw "agentTools '$tName' in $($sub.id) missing backendMethod."
+                  }
+                  if ($null -ne $tool.riskTier -and -not [string]::IsNullOrWhiteSpace([string]$tool.riskTier)) {
+                    $rt = ([string]$tool.riskTier).Trim().ToLowerInvariant()
+                    if ($rt -notin @('read', 'write')) {
+                      throw "Invalid riskTier '$($tool.riskTier)' on agentTools '$tName' in $($sub.id)."
+                    }
+                  }
+                  if ($null -ne $tool.parametersJsonSchema -and -not [string]::IsNullOrWhiteSpace([string]$tool.parametersJsonSchema)) {
+                    try { $null = ([string]$tool.parametersJsonSchema) | ConvertFrom-Json } catch {
+                      throw "Invalid JSON in parametersJsonSchema for agentTools '$tName' in $($sub.id)."
+                    }
+                  }
+                }
+              }
+              if ($null -ne $manifest.agentSkill -and -not [string]::IsNullOrWhiteSpace([string]$manifest.agentSkill.skillFile)) {
+                $sfRel = ([string]$manifest.agentSkill.skillFile).Trim().Replace('\', '/')
+                if ($sfRel.StartsWith('/') -or $sfRel.Contains(':') -or $sfRel.Contains('..') -or -not (Test-Path (Join-Path $pluginDir ($sfRel -replace '/', '\')))) {
+                  throw "Invalid or missing agentSkill.skillFile '$sfRel' in $($sub.id)."
+                }
+              }
+
               # 3. Static heuristic scan on all script/code files
               $textFiles = Get-ChildItem -Path $pluginDir -Recurse -File |
                 Where-Object { $_.Extension.ToLowerInvariant() -in @('.js','.ts','.html','.ps1','.cmd','.bat','.cs','.py') }
@@ -171,6 +211,10 @@ jobs:
               $backendType = "纯前端沙箱"
               $csproj = Get-ChildItem -Path $pluginDir -Filter "*.csproj" -Recurse | Select-Object -First 1
               if ($csproj) {
+                $csprojRaw = Get-Content $csproj.FullName -Raw -Encoding UTF8
+                if ($csprojRaw -match '(?i)<UseWindowsForms>\s*true\s*</UseWindowsForms>') {
+                  throw "Submission $($sub.id) enables <UseWindowsForms>true</UseWindowsForms> in $($csproj.Name), which is unsupported in HaloDeck v0.8.5+."
+                }
                 $backendType = "C# 源码编译"
                 Write-Host "Building backend from source: $($csproj.FullName)"
                 $isDllBackend = $manifest.backend -and $manifest.backend.executable -and $manifest.backend.executable.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)
@@ -181,6 +225,9 @@ jobs:
                 }
               } elseif ($manifest.backend -and $manifest.backend.executable) {
                 $backendType = "脚本后端 ($($manifest.backend.executable))"
+              }
+              if ($agentToolCount -gt 0) {
+                $backendType = "$backendType · AI工具×$agentToolCount"
               }
 
               # 5. Package clean-room zip & print SHA-256

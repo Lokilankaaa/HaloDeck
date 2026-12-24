@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "yourname",
   "category": "utility",
-  "description": "HaloDeck Plugin SDK v1 最小化起步模板（支持双主题、中英双语、440px QAM 与独立 JSON-RPC 后端）。",
+  "description": "HaloDeck Plugin SDK v1 最小化起步模板（支持四主题、中英双语、440px QAM、Halo AI agentTools 与独立 JSON-RPC 后端）。",
   "homepage": "https://github.com/Lokilankaaa/HaloDeck/blob/main/docs/AI_PLUGIN_GUIDE.md",
   "minHaloDeckVersion": "0.6.4",
   "mount": ["console", "qam"],
@@ -16,5 +16,20 @@
     "executable": "backend/worker.ps1",
     "idleTimeoutSeconds": 300
   },
-  "permissions": ["storage", "shell:openFolder", "backend"]
+  "permissions": ["storage", "shell:openFolder", "backend"],
+  "agentSkill": {
+    "title": "起步模板插件 · Starter Template",
+    "summary": "HaloDeck 模板插件示例：测试独立 JSON-RPC 后端连通性（ping）并回显消息。",
+    "instructions": "## 使用规范\n- `ping` 为只读连通性测试，可直接调用并向用户汇报后端进程 PID 与时间戳。"
+  },
+  "agentTools": [
+    {
+      "name": "ping",
+      "description": "测试模板插件独立 JSON-RPC 后端进程连通性并可选回显文本",
+      "backendMethod": "ping",
+      "parametersJsonSchema": "{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\",\"description\":\"可选：回显测试文本\"}}}",
+      "riskTier": "read",
+      "intentTags": ["ping", "模板插件", "后端测试"]
+    }
+  ]
 }

@@ -58,7 +58,8 @@ jobs:
           $forbiddenBinaryExts = @('.exe','.dll','.sys','.ocx','.scr','.com','.msi','.pyd','.so','.dylib')
           $allowedPerms = @(
             'games:read','telemetry:read','events:game','storage',
-            'shell:openFolder','shell:openUrl','ui:theme','backend','input:sendKey'
+            'shell:openFolder','shell:openUrl','ui:theme','backend','input:sendKey',
+            'overlay:companion','agent:invoke'
           )
 
           foreach ($sf in $subFiles) {
@@ -87,6 +88,10 @@ jobs:
 
               $csproj = Get-ChildItem -Path $pluginDir -Filter "*.csproj" -Recurse | Select-Object -First 1
               if ($csproj) {
+                $csprojRaw = Get-Content $csproj.FullName -Raw -Encoding UTF8
+                if ($csprojRaw -match '(?i)<UseWindowsForms>\s*true\s*</UseWindowsForms>') {
+                  throw "Submission $($sub.id) enables <UseWindowsForms>true</UseWindowsForms> in $($csproj.Name), which is unsupported in HaloDeck v0.8.5+."
+                }
                 $isDllBackend = $manifest.backend -and $manifest.backend.executable -and $manifest.backend.executable.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)
                 if ($isDllBackend) {
                   dotnet publish $csproj.FullName -c Release --self-contained false -p:UseAppHost=false -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $pluginDir "backend")

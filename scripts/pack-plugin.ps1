@@ -58,7 +58,9 @@ $allowedPerms = @(
     'shell:openUrl',
     'ui:theme',
     'backend',
-    'input:sendKey'
+    'input:sendKey',
+    'overlay:companion',
+    'agent:invoke'
 )
 $perms = @($manifest.permissions)
 foreach ($perm in $perms) {
@@ -81,6 +83,65 @@ $backendIsDll = $hasBackend -and $manifest.backend.executable.EndsWith('.dll', [
 $sourceCsproj = Get-ChildItem -Path $resolvedDir -Filter "*.csproj" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($backendIsDll -and -not $sourceCsproj -and -not $AllowBuiltBackend) {
     throw "声明了 .NET 插件后端 '$($manifest.backend.executable)'，但源码目录中未找到 *.csproj 文件"
+}
+if ($sourceCsproj) {
+    $csprojRaw = Get-Content $sourceCsproj.FullName -Raw -Encoding UTF8
+    if ($csprojRaw -match '(?i)<UseWindowsForms>\s*true\s*</UseWindowsForms>') {
+        throw "插件项目 '$($sourceCsproj.Name)' 启用了 <UseWindowsForms>true</UseWindowsForms>：HaloDeck v0.8.5+ 主程序已移除 System.Windows.Forms 运行时，请改用 .NET 8 BCL 或 Win32 P/Invoke"
+    }
+}
+
+# 1b. Halo AI agentTools & agentSkill validation (v0.8.0+)
+if ($null -ne $manifest.agentTools) {
+    $agentTools = @($manifest.agentTools)
+    if ($agentTools.Count -gt 12) {
+        throw "单个插件最多声明 12 个 agentTools 工具（当前：$($agentTools.Count)）"
+    }
+    if ($agentTools.Count -gt 0 -and -not $hasBackend) {
+        throw "声明了 agentTools 时必须配置独立后端 (backend.executable) 并申请 'backend' 权限"
+    }
+    $seenToolNames = @{}
+    foreach ($tool in $agentTools) {
+        $tName = if ($null -ne $tool.name) { ([string]$tool.name).Trim() } else { "" }
+        if ([string]::IsNullOrWhiteSpace($tName) -or $tName.Length -gt 48 -or -not ($tName -match '^[a-z0-9_.-]+$')) {
+            throw "agentTools 工具名 '$tName' 不合法（需 1–48 位小写字母/数字/_.-）"
+        }
+        if ($seenToolNames.ContainsKey($tName)) {
+            throw "agentTools 存在重复的工具名：'$tName'"
+        }
+        $seenToolNames[$tName] = $true
+
+        $tMethod = if ($null -ne $tool.backendMethod) { ([string]$tool.backendMethod).Trim() } else { "" }
+        if ([string]::IsNullOrWhiteSpace($tMethod)) {
+            throw "agentTools 工具 '$tName' 必须指定非空的 backendMethod"
+        }
+
+        if ($null -ne $tool.riskTier -and -not [string]::IsNullOrWhiteSpace([string]$tool.riskTier)) {
+            $rt = ([string]$tool.riskTier).Trim().ToLowerInvariant()
+            if ($rt -notin @('read', 'write')) {
+                throw "agentTools 工具 '$tName' 的 riskTier '$($tool.riskTier)' 非法（仅允许 'read' 或 'write'）"
+            }
+        }
+
+        if ($null -ne $tool.parametersJsonSchema -and -not [string]::IsNullOrWhiteSpace([string]$tool.parametersJsonSchema)) {
+            try {
+                $null = ([string]$tool.parametersJsonSchema) | ConvertFrom-Json
+            } catch {
+                throw "agentTools 工具 '$tName' 的 parametersJsonSchema 不是合法 JSON 字符串：$($_.Exception.Message)"
+            }
+        }
+    }
+}
+
+if ($null -ne $manifest.agentSkill -and -not [string]::IsNullOrWhiteSpace([string]$manifest.agentSkill.skillFile)) {
+    $sfRel = ([string]$manifest.agentSkill.skillFile).Trim().Replace('\', '/')
+    if ($sfRel.StartsWith('/') -or $sfRel.Contains(':') -or $sfRel.Contains('..')) {
+        throw "agentSkill.skillFile 路径 '$sfRel' 非法（必须为插件目录内的安全相对路径）"
+    }
+    $sfFull = Join-Path $resolvedDir ($sfRel -replace '/', '\')
+    if (-not (Test-Path $sfFull)) {
+        throw "未找到 agentSkill.skillFile 指定的文件：$sfRel"
+    }
 }
 
 # 2. Decky zero-binary rule check (reject pre-compiled opaque binaries in source tree)
