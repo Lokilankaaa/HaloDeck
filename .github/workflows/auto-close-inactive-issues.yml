@@ -1,0 +1,133 @@
+name: Auto-Close Inactive Issues
+
+on:
+  schedule:
+    # Twice daily: 09:00 and 21:00 CST (01:00 and 13:00 UTC)
+    - cron: '0 1 * * *'
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview eligible issues without commenting or closing'
+        required: false
+        type: boolean
+        default: false
+      inactive_days:
+        description: 'Days after maintainer reply before auto-closing'
+        required: false
+        type: string
+        default: '7'
+
+permissions:
+  issues: write
+
+concurrency:
+  group: auto-close-inactive-issues
+  cancel-in-progress: false
+
+jobs:
+  close-inactive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check and close inactive issues waiting on author reply
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          INACTIVE_DAYS: ${{ inputs.inactive_days || '7' }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const dryRun = process.env.DRY_RUN === 'true';
+            const parsedDays = Number(process.env.INACTIVE_DAYS);
+            const inactiveDays = Number.isFinite(parsedDays) && parsedDays >= 1 ? parsedDays : 7;
+            const thresholdMs = inactiveDays * 24 * 60 * 60 * 1000;
+            const exemptLabels = new Set(['keep-open', 'pinned', 'roadmap', 'wontclose', 'tracking']);
+
+            core.info(`Scanning ${owner}/${repo} open issues (inactiveDays=${inactiveDays}, dryRun=${dryRun})`);
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100
+            });
+
+            let inspected = 0;
+            let closed = 0;
+
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+              inspected++;
+
+              const labels = (issue.labels || [])
+                .map((l) => (typeof l === 'string' ? l : l.name || '').toLowerCase());
+              if (labels.some((l) => exemptLabels.has(l))) {
+                core.info(`#${issue.number}: skipped (exempt label: ${labels.join(', ')})`);
+                continue;
+              }
+
+              if ((issue.user?.login || '').toLowerCase() === owner.toLowerCase()) {
+                core.info(`#${issue.number}: skipped (opened by maintainer ${owner})`);
+                continue;
+              }
+
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: issue.number,
+                per_page: 100
+              });
+
+              if (comments.length === 0) {
+                core.info(`#${issue.number}: skipped (no replies yet)`);
+                continue;
+              }
+
+              const last = comments[comments.length - 1];
+              const lastLogin = (last.user?.login || '').toLowerCase();
+              const assoc = (last.author_association || '').toUpperCase();
+              const isMaintainerReply =
+                lastLogin === owner.toLowerCase() ||
+                assoc === 'OWNER' ||
+                assoc === 'MEMBER' ||
+                assoc === 'COLLABORATOR';
+
+              if (!isMaintainerReply) {
+                core.info(`#${issue.number}: skipped (last comment by ${last.user?.login || 'unknown'}, waiting on maintainer)`);
+                continue;
+              }
+
+              const idleMs = Date.now() - Date.parse(last.created_at);
+              const idleDays = (idleMs / (24 * 60 * 60 * 1000)).toFixed(2);
+              if (idleMs < thresholdMs) {
+                const remainHrs = ((thresholdMs - idleMs) / (60 * 60 * 1000)).toFixed(1);
+                core.info(`#${issue.number}: active (${idleDays}d since maintainer reply, ${remainHrs}h remaining)`);
+                continue;
+              }
+
+              if (dryRun) {
+                core.info(`[DRY RUN] Would close #${issue.number} "${issue.title}" (${idleDays}d since maintainer reply at ${last.created_at})`);
+                closed++;
+                continue;
+              }
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `由于在维护者回复后已超过 ${inactiveDays} 天未收到进一步反馈，本 Issue 暂先自动关闭。\n\n如果后续仍有复现或需要补充信息，欢迎随时在本帖留言，我们会继续跟进处理。`
+              });
+
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'completed'
+              });
+
+              core.info(`Closed #${issue.number} "${issue.title}" (${idleDays}d since maintainer reply at ${last.created_at})`);
+              closed++;
+            }
+
+            core.info(`Done: inspected=${inspected}, ${dryRun ? 'wouldClose' : 'closed'}=${closed}`);
